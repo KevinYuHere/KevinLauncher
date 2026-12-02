@@ -4,27 +4,27 @@
   <head>
     <meta charset="utf-8" />
     <meta content="width=device-width, initial-scale=1" name="viewport" />
-    <meta content="#0b1024" name="theme-color" />
-    <title>KevinLauncher 开源 Windows 游戏启动器 · KevinLauncher</title>
+    <meta content="#102b49" name="theme-color" />
+    <title>KevinLauncher · 开源 Windows 游戏启动器</title>
     <meta
       content="KevinLauncher 将游戏、桌面应用和脚本集中管理。体验玻璃材质、灵动 HUD 和主题，下载 Windows 版本。"
       name="description"
     />
     <meta content="website" property="og:type" />
-    <meta content="KevinLauncher 开源 Windows 游戏启动器 · KevinLauncher" property="og:title" />
+    <meta content="KevinLauncher · 开源 Windows 游戏启动器" property="og:title" />
     <meta
       content="KevinLauncher 将游戏、桌面应用和脚本集中管理。体验玻璃材质、灵动 HUD 和主题，下载 Windows 版本。"
       property="og:description"
     />
     <meta content="https://kevinyuhere.github.io/KevinLauncher/" property="og:url" />
-    <meta content="https://kevinyuhere.github.io/KevinLauncher/assets/social.jpg" property="og:image" />
+    <meta content="https://kevinyuhere.github.io/KevinLauncher/assets/launcher-share.jpg" property="og:image" />
     <meta content="1200" property="og:image:width" />
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="./assets/icon.png" rel="icon" />
     <script src="./assets/theme.js"></script>
-    <link href="./assets/site.css" rel="stylesheet" />
-    <link href="./assets/layout.css" rel="stylesheet" />
+    <link href="./assets/site.css?v=2" rel="stylesheet" />
+    <link href="./assets/layout.css?v=2" rel="stylesheet" />
   </head>
   <body data-page="home">
     <a class="skip" href="#main">跳到正文</a>
@@ -50,7 +50,7 @@
               <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#palette"></use></svg>
             </button>
             <div class="popover" hidden="" id="theme-panel">
-              <span>网站主题</span><button data-theme-choice="blue"><i></i>默认光学蓝</button
+              <span>网站主题</span><button data-theme-choice="blue"><i></i>启动器蓝</button
               ><button data-theme-choice="winter"><i></i>凛冬霜冕</button
               ><button data-theme-choice="orbit"><i></i>星轨手记</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
@@ -81,9 +81,9 @@
     <main id="main" tabindex="-1">
       <section class="hero wrap">
         <div class="hero-copy">
-          <h1>重构你的<br /><em>桌面游戏入口</em></h1>
+          <h1>KevinLauncher</h1>
           <p class="hero-lede">
-            把游戏、应用和脚本收进一个开源 Windows 启动器，用玻璃材质和灵动 HUD 调出自己的桌面。
+            一个开源的 Windows 游戏启动器。在同一个主页启动游戏、查看更新，搭配自己的壁纸和 HUD。
           </p>
           <div class="cta-row">
             <a class="btn primary" href="download/"
@@ -91,38 +91,19 @@
               Windows 版
               <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#arrow"></use></svg></a
             ><a class="btn secondary" href="showcase/"
-              >在线体验展厅
+              >主题展厅
               <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#diagonal"></use></svg
             ></a>
           </div>
         </div>
-        <figure class="instrument" data-view="optics">
-          <div class="instrument-frame" data-parallax="">
-            <div class="frame-grid"></div>
-            <div class="target-ring"></div>
-            <img
-              alt="蓝青色精密镜组的分解视图，中央有一个金色焦点"
-              class="lens-art"
-              fetchpriority="high"
-              height="800"
-              src="./assets/optics.webp"
-              width="1200"
-            /><img
-              alt="KevinLauncher 原神主页，左侧导航、上方游戏切换栏，右下方有启动按钮"
-              class="app-art"
-              height="640"
-              loading="lazy"
-              src="./assets/launcher.webp"
-              width="1000"
-            /><b aria-hidden="true" class="focus-mark"></b>
-            <div aria-hidden="true" class="instrument-side"></div>
-          </div>
-          <figcaption>
-            <div class="figure-switch">
-              <button aria-pressed="true" data-view-choice="optics">品牌镜组</button
-              ><button aria-pressed="false" data-view-choice="app">启动器实览</button>
-            </div>
-          </figcaption>
+        <figure class="launcher-preview">
+          <img
+            alt="KevinLauncher 游戏主页，包含游戏切换栏、主页卡片和启动按钮"
+            src="./assets/launcher-home.webp"
+            width="900"
+            height="602"
+            fetchpriority="high"
+          />
         </figure>
       </section>
       <div class="index-rail">
@@ -148,13 +129,13 @@
         </div>
         <div class="bento">
           <article class="card material-card">
-            <h3>多材质光学引擎</h3>
-            <p>同一块玻璃，换一种光。</p>
+            <h3>玻璃材质</h3>
+            <p>切换材质，预览卡片的质感。</p>
             <div class="glass-demo" data-glass="frost">
               <div class="material-ribbon"></div>
               <div class="glass-tile"><i></i><b>玻璃</b></div>
             </div>
-            <div aria-label="选择光学材质" class="controls materials"></div>
+            <div aria-label="选择玻璃材质" class="controls materials"></div>
           </article>
           <article class="card depth-card">
             <h3>双层景深视差</h3>
@@ -193,7 +174,7 @@
           </article>
           <article class="card">
             <h3>更新前，先留一份快照</h3>
-            <p>原子写入保存配置，版本切换前检查数据备份。轻量更新只替换应用载荷。</p>
+            <p>升级前自动备份配置和应用数据。运行库版本相同时，可以只下载启动器的应用包。</p>
           </article>
         </div>
       </section>

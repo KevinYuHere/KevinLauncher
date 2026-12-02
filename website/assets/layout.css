@@ -35,7 +35,7 @@
 .game-choices [aria-pressed='true'] i {
   width: 9px;
   height: 9px;
-  background: var(--gold);
+  background: var(--accent);
   border: 2px solid var(--bg);
   outline: 1px solid var(--accent);
 }
@@ -61,6 +61,7 @@
 }
 .chip:before {
   content: '';
+  border-radius: 50%;
   width: 4px;
   height: 4px;
   background: var(--accent);
@@ -112,10 +113,6 @@
   position: relative;
   max-width: 47%;
   z-index: 1;
-}
-.gallery-copy .kicker {
-  color: var(--edge);
-  font-size: 10px;
 }
 .gallery-copy h3 {
   margin: 12px 0 7px;
@@ -324,7 +321,7 @@ pre code {
 .footer {
   border-top: 1px solid var(--line);
   background: var(--surface);
-  padding: 42px 0 18px;
+  padding: 46px 0;
 }
 .foot-grid {
   display: grid;
@@ -349,30 +346,22 @@ pre code {
   font-size: 12px;
   margin-top: 9px;
 }
-.footer-line {
-  margin-top: 32px;
-  padding-top: 13px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  justify-content: space-between;
-  gap: 20px;
-  font-size: 11px;
-  color: var(--quiet);
-}
 .page-head,
 .docs-top {
-  padding-block: 63px 35px;
+  padding-block: clamp(54px, 6vw, 96px) clamp(28px, 3.4vw, 50px);
 }
 .page-head h1,
 .docs-top h1,
 .missing h1 {
-  font-size: clamp(39px, 4.6vw, 72px);
-  line-height: 1.2;
-  letter-spacing: -0.065em;
-  margin: 14px 0;
+  font-size: clamp(38px, 4vw, 62px);
+  line-height: 1.16;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  margin: 0 0 14px;
 }
 .page-head p {
-  max-width: 760px;
+  max-width: 700px;
+  line-height: 1.85;
 }
 .lab-layout .card {
   padding: 26px;
@@ -406,9 +395,6 @@ pre code {
 }
 .release-card.beta {
   border-top: 2px solid var(--blue);
-}
-.release-card .kicker {
-  font-size: 10px;
 }
 .release-card h2 {
   font: 600 clamp(25px, 3.3vw, 46px) / 1.32 var(--mono);
@@ -586,34 +572,16 @@ pre code {
 .missing .cta-row {
   margin-top: 24px;
 }
-@media (min-width: 1600px) {
-  .wrap {
-    max-width: 1360px;
-  }
-  .hero {
-    gap: 65px;
-  }
-}
 @media (max-width: 1100px) {
-  .wrap {
-    width: calc(100% - 64px);
-  }
+  .wrap,
   .nav-shell {
-    width: calc(100% - 44px);
+    width: 92%;
   }
   .hero {
-    grid-template-columns: 0.93fr 1fr;
-    gap: 25px;
+    gap: 24px;
   }
   .hero h1 {
-    font-size: clamp(47px, 5.4vw, 62px);
-  }
-  .hero-lede {
-    font-size: 15px;
-  }
-  .hero .btn {
-    padding: 10px 13px;
-    font-size: 13px;
+    font-size: clamp(40px, 4.85vw, 54px);
   }
   .nav-end {
     gap: 6px;
@@ -635,9 +603,6 @@ pre code {
   .card {
     padding: 20px;
   }
-  .instrument figcaption {
-    font-size: 9px;
-  }
   .rail-inner a {
     font-size: 13px;
   }
@@ -652,52 +617,27 @@ pre code {
   #nav-toggle {
     display: inline-flex;
   }
-  .mast {
-    padding-top: 9px;
+  .wrap,
+  .nav-shell {
+    width: calc(100% - 40px);
   }
   .nav-shell {
-    width: calc(100% - 26px);
-    min-height: 54px;
-    padding: 6px 9px 6px 13px;
-  }
-  .wrap {
-    width: calc(100% - 38px);
+    min-height: 62px;
+    gap: 12px;
   }
   .hero {
-    grid-template-columns: 1fr;
-    gap: 26px;
-    padding-block: 40px 32px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 39px;
+    padding-block: clamp(45px, 8vw, 72px) 43px;
   }
   .hero h1 {
-    font-size: clamp(48px, 9vw, 68px);
-  }
-  .hero-en {
-    margin: 23px 0 9px;
+    font-size: clamp(36px, 8.9vw, 66px);
   }
   .hero-lede {
-    max-width: 620px;
-    margin-top: 15px;
+    margin-top: 16px;
   }
   .hero .cta-row {
-    margin-top: 20px;
-  }
-  .hero-meta {
-    margin-top: 12px;
-  }
-  .instrument {
-    max-width: 680px;
-    width: 100%;
-    margin: auto;
-  }
-  .instrument-frame {
-    aspect-ratio: 2.2;
-  }
-  .instrument-top {
-    padding: 15px 17px 0;
-    font-size: 9px;
-  }
-  .instrument figcaption {
-    padding: 5px 15px 11px;
+    margin-top: 23px;
   }
   .section {
     margin-block: 59px;
@@ -815,24 +755,8 @@ pre code {
   .nav-download .icon {
     width: 13px;
   }
-  .hero-copy .release-line {
-    font-size: 10px;
-  }
-  .hero-en {
-    font-size: 10px;
-  }
-  .hero h1 {
-    letter-spacing: -0.065em;
-  }
-  .hero-meta {
-    font-size: 10px;
-    gap: 7px;
-  }
-  .hero-meta span + span {
-    padding-left: 7px;
-  }
-  .instrument-frame {
-    aspect-ratio: 1.85;
+  .launcher-preview {
+    border-radius: 11px;
   }
   .section-top h2 {
     font-size: 29px;
@@ -849,9 +773,6 @@ pre code {
   .card,
   .lab-layout .card {
     padding: 18px;
-  }
-  .card-head {
-    margin-bottom: 12px;
   }
   .game-choices {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -885,10 +806,6 @@ pre code {
   }
   .foot-grid {
     grid-template-columns: repeat(2, 1fr);
-  }
-  .footer-line {
-    flex-direction: column;
-    gap: 4px;
   }
   .credit-list a {
     grid-template-columns: 1fr auto;
@@ -942,8 +859,6 @@ pre code {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .lens-art,
-  .app-art,
   .plane,
   .preview-frame img {
     --x: 0 !important;
@@ -967,13 +882,9 @@ pre code {
   font: 16px/1.6 var(--mono);
   margin: 5px 0 16px;
 }
-.figure-switch button,
 .controls button {
   min-height: 34px;
   font-size: 14px;
-}
-.instrument-frame {
-  margin-top: 10px;
 }
 .game-choices button[aria-pressed='true'] {
   border-left-color: var(--accent);

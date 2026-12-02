@@ -56,15 +56,6 @@ for (const scene of document.querySelectorAll('[data-parallax]')) {
     if (range) range.value = '0'
   })
 }
-for (const figure of document.querySelectorAll('.instrument')) {
-  const views = [...figure.querySelectorAll('[data-view-choice]')]
-  views.forEach((button) =>
-    button.addEventListener('click', () => {
-      figure.dataset.view = button.dataset.viewChoice
-      views.forEach((other) => other.setAttribute('aria-pressed', String(button === other)))
-    }),
-  )
-}
 for (const button of document.querySelectorAll('.play-hud')) {
   const demo = button.parentElement.querySelector('.hud-demo')
   const label = demo.querySelector('.hud span')
