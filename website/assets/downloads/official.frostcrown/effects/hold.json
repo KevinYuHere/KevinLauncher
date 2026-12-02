@@ -1,0 +1,8 @@
+{
+  "kind": "frost",
+  "color": "#9BE8FF",
+  "count": 8,
+  "trail": true,
+  "sweepMs": 720,
+  "svg": "assets/flake.svg"
+}

@@ -1,4 +1,8 @@
 {
+  "shape": "crystal",
+  "standardControls": [
+    "background"
+  ],
   "cut": 9,
   "color": "#9BE8FF",
   "material": "cryo",

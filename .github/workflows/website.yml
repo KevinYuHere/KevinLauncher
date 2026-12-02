@@ -6,7 +6,6 @@ on:
       - 'website/**'
       - 'CHANGELOG.md'
       - 'theme-sdk/**'
-      - 'src/shared/specialTheme.ts'
       - '.github/workflows/website.yml'
   release:
     types: [published, edited, released, unpublished, deleted]

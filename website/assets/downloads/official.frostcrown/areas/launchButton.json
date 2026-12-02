@@ -1,7 +1,0 @@
-{
-  "shape": "crystal",
-  "color": "#9BE8FF",
-  "cut": 22,
-  "css": "areas/ice.css",
-  "shader": "materials/crystal.frag"
-}

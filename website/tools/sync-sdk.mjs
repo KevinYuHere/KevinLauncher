@@ -6,7 +6,7 @@ export async function syncSdk(source,website) {
   const dest=join(website,'assets','downloads')
   const content=join(website,'content','creator')
   await Promise.all([mkdir(content,{recursive:true}),mkdir(dest,{recursive:true})])
-  for(const name of ['KevinLauncher-Theme-SDK.zip','official.frostcrown.kltheme','manifest.schema.json','official.frostcrown']){
+  for(const name of ['KevinLauncher-Theme-SDK.zip','official.frostcrown.kltheme','manifest.schema.json','parameters.schema.json','official.frostcrown','examples']){
     await cp(join(source,name),join(dest,name),{recursive:true})
   }
   for(const file of await readdir(join(source,'docs'))){

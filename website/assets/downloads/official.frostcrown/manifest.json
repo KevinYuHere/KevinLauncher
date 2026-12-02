@@ -1,8 +1,8 @@
 {
   "id": "official.frostcrown",
-  "schemaVersion": 1,
-  "minLauncherVersion": "3.0.0-beta.19",
-  "version": "1.0.0",
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.0.0-beta.20",
+  "version": "2.0.0",
   "name": "凛冬霜冕",
   "description": "TSARITSA · SNEZHNAYA",
   "author": "KevinLauncher",
@@ -14,6 +14,7 @@
     "ambience",
     "effects",
     "transitions",
-    "hud"
+    "hud",
+    "parameters"
   ]
 }

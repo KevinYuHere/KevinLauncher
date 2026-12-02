@@ -11,25 +11,26 @@ async function read(url){
   if(!res.ok)throw Error('读取工具数据失败，可刷新重试。')
   return res.json()
 }
-async function regions(root){
-  const items=await read(dataURL('areas'))
-  const board=node('div',null,{class:'ct-map','aria-label':'启动器区域示意图'})
+async function recipes(root){
+  const items=await read(dataURL('recipes'))
+  const board=node('div',null,{class:'ct-map','aria-label':'范例中的配方'})
   const info=node('div',null,{class:'ct-info','aria-live':'polite'})
   const selections=[]
   function choose(item){
-    for(const el of selections)el.setAttribute('aria-pressed',String(el.dataset.id===item.id))
-    const copy=node('button','复制区域 ID',{type:'button'})
+    for(const el of selections)el.setAttribute('aria-pressed',String(el.dataset.key===item.group+'/'+item.id))
+    const copy=node('button','复制标识',{type:'button'})
     copy.onclick=async()=>{try{await navigator.clipboard.writeText(item.id);copy.textContent='已复制'}catch{copy.textContent=item.id}}
-    const title=node('strong',item.label)
-    info.replaceChildren(title,node('p',item.hint),node('code','areas/'+item.id+'.json'),node('p','区域配方可用 color、cut、radius、material、svg、css 和 shader；主玻璃以 glass、rim、sheen 配色。'),copy)
+    const code=node('pre'), title=node('strong',item.label??item.id)
+    code.append(node('code',JSON.stringify(item.value,null,2)))
+    const source=node('a','打开源文件',{href:new URL('downloads/'+item.path,import.meta.url).href})
+    info.replaceChildren(title,copy,code,source)
   }
   for(const group of [...new Set(items.map(a=>a.group))]){
     const panel=node('div',null,{class:'ct-zone'})
     panel.append(node('strong',group))
     for(const item of items.filter(a=>a.group===group)){
-      const button=node('button',item.label,{type:'button','data-id':item.id,'aria-pressed':'false'})
+      const button=node('button',item.label??item.id,{type:'button','data-key':item.group+'/'+item.id,'aria-pressed':'false'})
       button.onclick=()=>choose(item);button.onfocus=()=>choose(item)
-      button.onpointerenter=event=>{if(event.pointerType==='mouse')choose(item)}
       selections.push(button);panel.append(button)
     }
     board.append(panel)
@@ -81,7 +82,7 @@ function validate(value,schema,defs,path='manifest'){
 async function manifest(root){
   const schema=await read(schemaURL)
   const input=node('textarea',null,{'aria-label':'主题清单 JSON',spellcheck:'false',rows:'13'})
-  input.value=JSON.stringify({schemaVersion:1,id:'studio.first-snow',name:'初雪',version:'1.0.0',minLauncherVersion:'3.0.0-beta.19',author:'Studio',license:'MIT',capabilities:['materials','areas']},null,2)
+  input.value=JSON.stringify({schemaVersion:2,id:'studio.first-snow',name:'初雪',version:'1.0.0',minLauncherVersion:'3.0.0-beta.20',author:'Studio',license:'MIT',capabilities:['materials','areas','parameters']},null,2)
   const result=node('output',null,{'aria-live':'polite'}),pick=node('input',null,{type:'file',accept:'.json,application/json','aria-label':'选择本机清单文件'})
   const run=()=>{try{const issues=validate(JSON.parse(input.value),schema,schema.$defs);result.textContent=issues.length?issues.join('\n'):'清单字段通过。导入启动器时还会检查实际资源、兼容版本和着色器。'}catch(e){result.textContent='JSON 无法解析。'+e.message}}
   async function load(file){if(!file)return;if(file.size>65536){result.textContent='请选择小于 64 KB 的清单文件。';return}input.value=await file.text();run()}
@@ -94,5 +95,5 @@ export async function mountCreatorTool(root,kind){
   if(!document.querySelector('link[data-creator-styles]')){
     const css=node('link',null,{rel:'stylesheet',href:new URL('creator-tools.css',import.meta.url).href,'data-creator-styles':''});document.head.append(css)
   }
-  try{if(kind==='areas')await regions(root);else if(kind==='tokens')colors(root);else if(kind==='manifest')await manifest(root)}catch(e){root.textContent=e.message}
+  try{if(kind==='recipes')await recipes(root);else if(kind==='tokens')colors(root);else if(kind==='manifest')await manifest(root)}catch(e){root.textContent=e.message}
 }

@@ -15,21 +15,5 @@
       "opacity": 0.48,
       "rotate": true
     }
-  ],
-  "sliders": [
-    {
-      "id": "u_custom_frost",
-      "name": "霜花浓度",
-      "min": 0,
-      "max": 1,
-      "value": 0.22
-    },
-    {
-      "id": "u_custom_refraction",
-      "name": "冰棱折射",
-      "min": 0,
-      "max": 1,
-      "value": 0.6
-    }
   ]
 }

@@ -1,52 +1,28 @@
-# 28 个区域怎样对应到界面
+# 点选混搭与修改页面
 
-```text
-┌ 标题栏与窗口按钮 ──── 游戏栏 / 关联头像 ─────┐
-│ 导航 │ 首页 → 卡片 · 启动按钮 · 启动方式面板 │
-│ 更新 │ 更新页 → 进度环 · 下载详情           │
-│ 设置 │ 表单 → 分段选择 · 滑块 · 开关 · 输入 │
-└ 图库 → 缩略图 / 骨架占位    浮动提示 / 弹窗 ┘
+先给启动器选整套主题，再进入混搭并点选想改变的文字、按钮或卡片。沿着所选元素上方的层级可以回到所属模块或整页。只改启动按钮时，其他控件继续跟随上层主题；恢复跟随后，这个按钮会从例外列表消失。点击、长按、切页和启动四种效果可直接在同一面板选择。
+
+## 给元素命名
+
+一个目标标识描述页面、模块或其中的元素，例如 `page.home`。在你自己的页面和模块中使用稳定的标识，更新作品时尽量保留名字，已有的本地搭配会继续指向它。实际目标可在启动器里点选查看。以下是「凛冬霜冕」的两个配方，材质与色彩可以继续和其他包混搭。
+
+```json
+{
+  "targets": {
+    "launchButton": { "shape": "crystal", "cut": 22, "color": "#9BE8FF" },
+    "cards": { "shape": "crystal", "cut": 8, "color": "#9BE8FF" }
+  }
+}
 ```
 
-每个区域使用 `areas/<标识>.json`。先在管理中心应用一个全局主题，再单独为某个区域指定另一个包。手动设置的应用品牌色、材质和 HUD 配置会影响最终外观。原有区域主题仍可单独使用。
+把上面的内容放进 `areas/targets.json`，并在清单的 capabilities 中加入 `areas`。目标数量随页面和模块扩展。面向整页的修改、在模块前添加内容或移除一行，则用 `patches/`，其中 target 指向要修改的元素。
 
-| 标识 | 区域 | 在哪里看效果 |
-| --- | --- | --- |
-| `titlebar` | 标题栏 / 窗口按钮 | 窗口顶部、最小化与关闭按钮 |
-| `focusRing` | Tab 键定位框 | 按 Tab 键切换按钮或输入框时，当前项外显示的定位框 |
-| `textAccent` | 文字选中 / 链接 | 选中的文字与可点击的链接 |
-| `toast` | 浮动提示 | 右下角短暂出现、随后自动消失的提示条 |
-| `transition` | 页面过渡 / 启动画面 | 页面切换与启动时的动画 |
-| `sidebar` | 侧边栏 | 左侧导航栏的底色与材质 |
-| `navSelected` | 侧边栏当前页 | 侧边栏中表示当前所在页面的高亮标记 |
-| `updateIndicator` | 设置与更新图标 | 侧边栏底部、设置按钮上方的下载更新图标 |
-| `cards` | 游戏卡片 | 主页的信息卡与游戏图标卡 |
-| `launchButton` | 启动按钮 | 启动 / 更新主按钮及其左侧的圆形光点 |
-| `gamesBar` | 游戏栏 | 顶部游戏图标条的展开与收起 |
-| `avatars` | 头像行 | 游戏栏右侧的关联启动项 |
-| `emptyState` | 无内容提示 | 没有应用、截图等占位画面 |
-| `updatePage` | 更新页 | 游戏更新的整页界面 |
-| `downloadOverlay` | 下载详情面板 | 鼠标停在进度环上时显示详细进度的小面板 |
-| `downloadRing` | 下载进度环 | 侧边栏更新图标的圆形进度环（启动按钮内的进度环不受影响） |
-| `dialogs` | 弹窗 | 确认框、更新弹窗和图片查看器 |
-| `forms` | 表单 | 输入框、路径和设置表单 |
-| `dropdowns` | 下拉菜单 | 点开下拉按钮后出现的选项列表 |
-| `drawer` | 启动方式面板 | 从启动按钮展开的启动方式选择面板 |
-| `segmented` | 分段选择 | 一组并排的选项，点击或拖动高亮标记切换当前选项 |
-| `slider` | 滑块 | 亮度、模糊等滑块 |
-| `switch` | 开关 | 自动主题等开关 |
-| `tabs` | 标签页 | 设置页顶部的标签页 |
-| `inputs` | 输入框 | 文本输入与就地改名 |
-| `clickEffect` | 点击特效 | 点击时从鼠标位置散开的几何碎片 |
-| `gallery` | 图库 | 截图网格与全屏查看器 |
-| `skeleton` | 加载占位 | 图片加载完成前显示的占位块 |
+## 修改内容与布局
 
-### 调色与装饰层
+`modules/<id>.json` 定义模块内容、控件和状态。`pages/<id>.json` 按顺序列出本包模块。`patches/<id>.json` 可在目标之前、之后或内部插入模块，也可以替换、移除或移动目标。计时器范例演示在同一包内同时声明这三类资源。调整外观时保留模块的 id 和状态字段名，计时和位置可在下次打开时继续使用。
 
-tokens.json 中的 light、dark 各是一组十六进制颜色。可定义 brand、fg、fg2、fg3、chrome-fg、chrome-fg2、glass、rim、sheen。界面宿主的 `--fg*` 对应玻璃内部，`--chrome-fg*` 对应壁纸上的文字，`--brand` 与 `--on-brand` 对应品牌面及其文字。宿主用 `--glass-backdrop` 控制模糊，`--glass-rim` 与 `--glass-sheen` 控制边缘和高光。分别在浅色雪地和深色壁纸下检查标题、次级文字、进度数字与键盘焦点。
+## 让文字在壁纸上也清楚
 
-希望启动按钮使用多面冰晶轮廓时，配方可指定 `"shape":"crystal"`。区域配方可用 color、cut（0–32 px）、radius（0–48 px）、svg、css、shader。装饰 CSS 的插槽为 .surface、.rim、.facet、.mark。每个包的样式和 SVG 内的 ID 都会自动隔离。游戏启动与下载进度仍由启动器负责。
+在 `tokens.json` 的 light 和 dark 中可定义 brand、fg、fg2、fg3、chrome-fg、chrome-fg2、glass、rim 和 sheen。fg 系列用于玻璃内部，chrome-fg 系列用于直接覆盖在壁纸上的文字。请在深浅壁纸上分别看一次标题、进度文字和键盘焦点。
 
-`tokens.json` 的可选 `design` 对象可以设置本机已有的字体名 `font`、过渡曲线 `easing` 以及单层外阴影 `shadow`（例如 `0px 2px 8px #15223666`）。
-
-[启动按钮配方](../assets/downloads/official.frostcrown/areas/launchButton.json)
+[完整目标配方](../assets/downloads/official.frostcrown/areas/targets.json) · [模块和局部修改范例](../assets/downloads/examples/creators.timer.kltheme)

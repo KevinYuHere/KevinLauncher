@@ -1,17 +1,28 @@
-# 给环境添加飘雪与顶边积雪
+# 飘雪、交互、转场与 HUD
 
-在 ambience/ 下放一份 JSON。kind 可用 snow、petals、rain、fireflies、stars、leaves 或 digital。使用 sprite 指向透明小图，可以让近景粒子呈现雪花或叶片的轮廓。
+在 `ambience/snow.json` 中组合飘雪与顶边积雪，sprite 可指定随包提供的透明图片。
 
 ```json
 {"kind":"snow","density":80,"wind":0.4,"mouse":true,"accumulation":"dynamic","thickness":6,"seconds":32,"sprite":"assets/flake.svg"}
 ```
 
-density 控制场上粒子数量（0–300），wind 控制左右漂移（−3 到 3）。粒子分为轻慢的远景、清晰的中景和较大的近景；先调整密度和风向，再缩放素材。低功耗时绘制循环休眠，静态表面保留。
+density 控制粒子数量（0–300），wind 控制水平漂移（−3 到 3）。depth 可设置一至三层的相对粒子数。accumulation 可选 dynamic、static 或 off。thickness 是积雪最大厚度（0–14 px），seconds 是积聚时间（4–150 秒）。启用鼠标交互后从卡片上缘划过可拂落积雪。
 
-accumulation 取 dynamic、static 或 off。thickness 是顶边最大厚度（0–14 px），seconds 是积聚时间（4–150 秒）。建议先用 6 px 和 32 秒，在卡片上缘静候半分钟，再用鼠标沿顶边扫过。将 mouse 关掉可以保留积雪而关闭拂雪互动。滚动、拖动模块和缩放窗口时检查雪沿与组件是否对齐。
+## 独立的四种反馈
 
-点击效果在 effects/interaction.json 定义。kind 可选 frost、ring、spark，color 控制色彩，count 设为 1–40，trail 控制长按后是否留下轨迹。转场在 effects/transition.json 指定 shader，在片元中结合 u_origin、u_progress 绘制从启动位置扩散的图形。HUD 的 hud/skin.json 可指定 cut 和 color，分别控制切角与浅色边缘，HUD 自身的透明度仍然可调。
+| 触发时机 | 配方 |
+| --- | --- |
+| 点击 | `effects/click.json` |
+| 长按 | `effects/hold.json` |
+| 切换页面 | `effects/pageTransition.json` |
+| 启动应用 | `effects/launchTransition.json` |
 
-氛围配方可用 `depth` 定义一至三层的相对粒子数，如 `[2,3,1]`。`gravity`、`rotation`、`twinkle`、`swirl` 可从 0 调到 3。`attachment` 可选 `snow`、`petals` 或 `drops`；交互配方的 `sweepMs` 范围为 100–3500 毫秒。启动转场可在 `effects/transition.json` 写 `{"template":"bloom"}`，另有 `ripple` 和 `fade`，或用 `shader` 指向自己的包内片元。
+点击和长按分别选择 frost、ring 或 spark，设置 color、count、trail，也可引用包内 SVG。转场支持 fade、bloom、ripple 或自定义片元。sweepMs 以毫秒控制时长；自绘转场可读取 u_origin 和 u_progress。用户能在混搭面板逐一选择、关闭或恢复跟随。
 
-[官方氛围配方](../assets/downloads/official.frostcrown/ambience/snow.json) · [点击配方](../assets/downloads/official.frostcrown/effects/interaction.json)
+## 为 HUD 声明自己的设置
+
+默认 HUD 提供背景、渐变、边框与圆角设置。第三方包在 `hud/skin.json` 中指定装饰和材质，在 `parameters.json` 的 hud 作用域声明可调能力。「凛冬霜冕」把积雪厚度作为滑块。每个应用保存自己的主题选择以及各主题的调整。背景透明度控制底色，文字与边框透明度控制前景；请在两者为零时检查自绘装饰。
+
+要给用户完整的渐变编辑器，可在 `hud/skin.json` 加入 `"standardControls": ["background"]`。还可组合 `border`（描边）和 `radius`（圆角）。这些控件与同一皮肤的自定义参数一起显示。
+
+[积雪配方](../assets/downloads/official.frostcrown/ambience/snow.json) · [点击反馈](../assets/downloads/official.frostcrown/effects/click.json) · [HUD 皮肤](../assets/downloads/official.frostcrown/hud/skin.json)

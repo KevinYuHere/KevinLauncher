@@ -1,0 +1,4 @@
+{
+  "shader": "effects/bloom.frag",
+  "sweepMs": 950
+}

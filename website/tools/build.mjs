@@ -55,9 +55,30 @@ function release(r) {
   return {tag:r.tag_name,name:r.name,url:r.html_url,publishedAt:r.published_at,assets:r.assets.filter(a=>a.state==='uploaded').map(a=>({name:a.name,url:a.browser_download_url,size:a.size}))}
 }
 await json('releases',{stable:release(latest),beta:release(betas[0]),stars:project.stargazers_count})
-const areasFile = await readFile(path.join(root,'src/shared/specialTheme.ts'),'utf8')
-const list = areasFile.slice(areasFile.indexOf('export const SPECIAL_AREAS'))
-const areas = [...list.matchAll(/id:\s*'([\w-]+)',\s*label:\s*'([^']+)',\s*group:\s*'([^']+)',\s*hint:\s*'([^']+)'/g)].map(([,id,label,group,hint])=>({id,label,group,hint}))
-if(areas.length!==28)throw Error('Review the documented theme region catalog: '+areas.length)
-await json('areas',areas)
-console.log('Built '+docs.length+' guides, '+areas.length+' theme regions, '+versions.length+' changelog entries')
+const examples = path.join(website, 'assets', 'downloads')
+const frost = path.join(examples, 'official.frostcrown')
+const recipe = async (folder, file) => JSON.parse(await readFile(path.join(folder, file), 'utf8'))
+const subjects = []
+for (const [id, value] of Object.entries((await recipe(frost, 'areas/targets.json')).targets)) {
+  subjects.push({ id, group: '界面元素', path: 'official.frostcrown/areas/targets.json', value })
+}
+for (const name of ['click', 'hold', 'pageTransition', 'launchTransition']) {
+  const file = 'effects/' + name + '.json'
+  subjects.push({ id: name, group: '交互与转场', path: 'official.frostcrown/' + file, value: await recipe(frost, file) })
+}
+for (const value of (await recipe(frost, 'parameters.json')).parameters) {
+  subjects.push({ id: value.scope + '/' + value.id, label: value.name, group: '可调参数', path: 'official.frostcrown/parameters.json', value })
+}
+for (const entry of await readdir(path.join(examples, 'examples'), { withFileTypes: true })) {
+  if (!entry.isDirectory()) continue
+  const dir = path.join(examples, 'examples', entry.name)
+  for (const [sub, group] of [['modules', '模块'], ['pages', '页面'], ['patches', '内容修改']]) {
+    const files = await readdir(path.join(dir, sub)).catch(error => { if (error.code === 'ENOENT') return []; throw error })
+    for (const name of files.filter(file => file.endsWith('.json')).sort()) {
+      const file = sub + '/' + name
+      subjects.push({ id: entry.name + '/' + name.slice(0, -5), group, path: 'examples/' + entry.name + '/' + file, value: await recipe(dir, file) })
+    }
+  }
+}
+await json('recipes', subjects)
+console.log('Built '+docs.length+' guides, '+subjects.length+' example recipes, '+versions.length+' changelog entries')

@@ -12,7 +12,7 @@ const input = document.getElementById('search-input')
 const hits = document.getElementById('search-hits')
 const count = document.getElementById('search-count')
 const tools = [
-  { kind: 'areas', title: '界面区域热区图', text: '28 区域 areaId 设计令牌 插槽' },
+  { kind: 'recipes', title: '主题配方浏览器', text: '页面 元素 目标 混搭 参数 模块 特效 配方 计时器' },
   { kind: 'tokens', title: '令牌色卡与对比度', text: '颜色 对比度 亮色 暗色 色卡 tokens' },
   { kind: 'manifest', title: '清单预检器', text: 'manifest.json schema 校验 导入 文件' },
 ]
@@ -91,7 +91,7 @@ async function render(focus = false) {
       const complement = {
         '01-sdk': 'manifest',
         '02-sdk': 'manifest',
-        '03-sdk': 'areas',
+        '03-sdk': 'recipes',
         '04-sdk': 'tokens',
       }[selected.slug]
       const tool = tools.find((item) => item.kind === complement)
