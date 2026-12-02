@@ -1,0 +1,20 @@
+{
+  "kind": "snow",
+  "density": 80,
+  "depth": [
+    50,
+    35,
+    15
+  ],
+  "gravity": 1,
+  "rotation": 1,
+  "twinkle": 0.28,
+  "swirl": 1,
+  "attachment": "snow",
+  "wind": 0.45,
+  "mouse": true,
+  "thickness": 6,
+  "seconds": 30,
+  "accumulation": "dynamic",
+  "sprite": "assets/flake.svg"
+}

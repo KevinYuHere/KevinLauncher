@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.0.0-beta.20",
+  "id": "creators.fieldnotes",
+  "version": "1.0.0",
+  "name": "截图手记",
+  "author": "KevinLauncher",
+  "license": "MIT",
+  "capabilities": [
+    "modules",
+    "patches"
+  ]
+}

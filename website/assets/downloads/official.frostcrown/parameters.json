@@ -1,0 +1,100 @@
+{
+  "parameters": [
+    {
+      "scope": "material.cryo",
+      "id": "frost",
+      "name": "霜花浓度",
+      "kind": "number",
+      "default": 0.22,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "bindings": [
+        {
+          "to": "uniform",
+          "property": "u_custom_frost"
+        },
+        {
+          "to": "material",
+          "property": "grain"
+        }
+      ],
+      "control": {
+        "kind": "surface",
+        "width": 200,
+        "height": 120,
+        "layers": [
+          {
+            "shape": "path",
+            "d": "M12 60 L100 8 L188 60 L100 112 Z M12 60 L188 60 M100 8 L100 112",
+            "stroke": "#89BDDA"
+          },
+          {
+            "shape": "ellipse",
+            "x": "frost",
+            "y": "refraction",
+            "width": 8,
+            "height": 8,
+            "fill": "#DBF8FF"
+          }
+        ],
+        "handles": [
+          {
+            "id": "facet",
+            "label": "霜花浓度与折射",
+            "x": "frost",
+            "y": "refraction"
+          }
+        ]
+      }
+    },
+    {
+      "scope": "material.cryo",
+      "id": "refraction",
+      "name": "冰棱折射",
+      "kind": "number",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "bindings": [
+        {
+          "to": "uniform",
+          "property": "u_custom_refraction"
+        }
+      ]
+    },
+    {
+      "scope": "ambience.snow",
+      "id": "density",
+      "name": "雪量",
+      "kind": "number",
+      "default": 80,
+      "min": 0,
+      "max": 300,
+      "step": 1,
+      "bindings": [
+        {
+          "to": "ambience",
+          "property": "density"
+        }
+      ]
+    },
+    {
+      "scope": "hud",
+      "id": "thickness",
+      "name": "积雪厚度",
+      "kind": "number",
+      "default": 6,
+      "min": 0,
+      "max": 14,
+      "step": 1,
+      "bindings": [
+        {
+          "to": "ambience",
+          "property": "thickness"
+        }
+      ]
+    }
+  ]
+}
