@@ -1,0 +1,165 @@
+<!doctype html>
+
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1" name="viewport" />
+    <meta content="#0b1024" name="theme-color" />
+    <title>文档中心 · KevinLauncher</title>
+    <meta
+      content="KevinLauncher 用户指南和创作者文档，提供本地全文检索、令牌色卡和清单预检。"
+      name="description"
+    />
+    <meta content="website" property="og:type" />
+    <meta content="文档中心 · KevinLauncher" property="og:title" />
+    <meta
+      content="KevinLauncher 用户指南和创作者文档，提供本地全文检索、令牌色卡和清单预检。"
+      property="og:description"
+    />
+    <meta content="https://kevinyuhere.github.io/KevinLauncher/docs/" property="og:url" />
+    <meta content="https://kevinyuhere.github.io/KevinLauncher/assets/social.jpg" property="og:image" />
+    <meta content="1200" property="og:image:width" />
+    <meta content="630" property="og:image:height" />
+    <meta content="summary_large_image" name="twitter:card" />
+    <link href="../assets/icon.png" rel="icon" />
+    <script src="../assets/theme.js"></script>
+    <link href="../assets/site.css" rel="stylesheet" />
+    <link href="../assets/layout.css" rel="stylesheet" />
+    <link href="../assets/docs.css" rel="stylesheet" />
+  </head>
+  <body data-page="docs">
+    <a class="skip" href="#main">跳到正文</a>
+    <header class="mast">
+      <div class="nav-shell">
+        <a aria-label="KevinLauncher 首页" class="wordmark" href="../"
+          ><img alt="" height="33" src="../assets/icon.png" width="33" />KevinLauncher</a
+        >
+        <nav aria-label="主导航" class="nav-desktop">
+          <a href="../#features">特性</a><a href="../showcase/">主题展厅</a
+          ><a aria-current="page" href="../docs/">文档</a><a href="../changelog/">更新日志</a>
+        </nav>
+        <div class="nav-end">
+          <div class="theme-wrap">
+            <button
+              aria-controls="theme-panel"
+              aria-expanded="false"
+              aria-label="体验主题"
+              class="iconbtn"
+              id="theme-toggle"
+              title="切换网站主题"
+            >
+              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
+            </button>
+            <div class="popover" hidden="" id="theme-panel">
+              <span>网站主题</span><button data-theme-choice="blue"><i></i>默认光学蓝</button
+              ><button data-theme-choice="winter"><i></i>凛冬霜冕</button
+              ><button data-theme-choice="orbit"><i></i>星轨手记</button
+              ><button data-theme-choice="light"><i></i>浅色霜白</button>
+            </div>
+          </div>
+          <a aria-label="GitHub 仓库" class="gh-link" href="https://github.com/KevinYuHere/KevinLauncher"
+            ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#github"></use></svg
+            ><span data-stars=""></span></a
+          ><a class="btn nav-download" href="../download/"
+            ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#download"></use></svg>下载</a
+          ><button
+            aria-controls="nav-mobile"
+            aria-expanded="false"
+            aria-label="打开导航"
+            class="iconbtn"
+            id="nav-toggle"
+          >
+            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#menu"></use></svg>
+          </button>
+        </div>
+        <nav aria-label="移动导航" hidden="" id="nav-mobile">
+          <a href="../#features">特性</a><a href="../showcase/">主题展厅</a
+          ><a aria-current="page" href="../docs/">文档</a><a href="../changelog/">更新日志</a
+          ><a href="../about/">关于项目</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <section class="wrap docs-top">
+        <div><h1>文档中心</h1></div>
+        <button class="search-trigger" id="open-search">
+          <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#search"></use></svg>
+          搜索全部文档 <kbd>Ctrl K</kbd>
+        </button>
+      </section>
+      <div class="wrap docs-modes">
+        <a data-doc-group="user" href="?group=user"
+          ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#book"></use></svg> 用户手册</a
+        ><a data-doc-group="creator" href="?group=creator"
+          ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#code"></use></svg>
+          创作者与开发者</a
+        >
+      </div>
+      <section class="wrap docs-layout">
+        <aside class="doc-nav">
+          <details id="doc-catalog" open="">
+            <summary>
+              章节目录
+              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#chevron"></use></svg>
+            </summary>
+            <nav aria-label="文档目录" id="docs-list"></nav>
+          </details>
+        </aside>
+        <article aria-live="polite" class="prose" id="doc-article">
+          <p>正在读取文档…</p>
+          <noscript
+            ><a href="https://github.com/KevinYuHere/KevinLauncher">在 GitHub 阅读项目说明</a></noscript
+          >
+        </article>
+        <aside class="doc-toc">
+          <strong>本页目录</strong>
+          <nav id="doc-outline"></nav>
+          <a hidden="" href="https://github.com/KevinYuHere/KevinLauncher" id="doc-edit"
+            >在 GitHub 编辑此页
+            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#diagonal"></use></svg
+          ></a>
+        </aside>
+      </section>
+      <dialog id="search-dialog">
+        <div class="search-head">
+          <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#search"></use></svg>
+          <input
+            aria-label="搜索文档"
+            id="search-input"
+            placeholder="搜索标题、正文或英文关键词"
+            type="search"
+          /><button aria-label="关闭搜索" class="iconbtn" id="close-search">
+            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#cross"></use></svg>
+          </button>
+        </div>
+        <p aria-live="polite" id="search-count"></p>
+        <div id="search-hits"></div>
+      </dialog>
+    </main>
+    <footer class="footer">
+      <div class="wrap foot-grid">
+        <div class="foot-brand">
+          <a class="wordmark" href="../"
+            ><img alt="" height="31" src="../assets/icon.png" width="31" />KevinLauncher</a
+          >
+          <p>开源 Windows 启动器</p>
+        </div>
+        <div><b>产品</b><a href="../showcase/">主题展厅</a><a href="../download/">下载中心</a></div>
+        <div>
+          <b>文档</b><a href="../docs/">用户手册</a><a href="../docs/?group=creator">创作者与开发者</a>
+        </div>
+        <div>
+          <b>开源与社区</b><a href="https://github.com/KevinYuHere/KevinLauncher">GitHub 仓库 ↗</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher/issues">提交反馈 ↗</a>
+        </div>
+        <div>
+          <b>关于</b><a href="../about/">安全与致谢</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher/blob/main/LICENSE">MIT 许可证 ↗</a>
+        </div>
+      </div>
+    </footer>
+    <script src="../assets/site.js" type="module"></script>
+    <script src="../assets/docs.js" type="module"></script>
+  </body>
+</html>

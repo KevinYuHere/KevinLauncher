@@ -1,0 +1,200 @@
+<!doctype html>
+
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1" name="viewport" />
+    <meta content="#0b1024" name="theme-color" />
+    <title>视觉与主题展厅 · KevinLauncher</title>
+    <meta content="在线体验玻璃材质、双层视差、HUD 模拟与主题包。" name="description" />
+    <meta content="website" property="og:type" />
+    <meta content="视觉与主题展厅 · KevinLauncher" property="og:title" />
+    <meta content="在线体验玻璃材质、双层视差、HUD 模拟与主题包。" property="og:description" />
+    <meta content="https://kevinyuhere.github.io/KevinLauncher/showcase/" property="og:url" />
+    <meta content="https://kevinyuhere.github.io/KevinLauncher/assets/social.jpg" property="og:image" />
+    <meta content="1200" property="og:image:width" />
+    <meta content="630" property="og:image:height" />
+    <meta content="summary_large_image" name="twitter:card" />
+    <link href="../assets/icon.png" rel="icon" />
+    <script src="../assets/theme.js"></script>
+    <link href="../assets/site.css" rel="stylesheet" />
+    <link href="../assets/layout.css" rel="stylesheet" />
+  </head>
+  <body data-page="showcase">
+    <a class="skip" href="#main">跳到正文</a>
+    <header class="mast">
+      <div class="nav-shell">
+        <a aria-label="KevinLauncher 首页" class="wordmark" href="../"
+          ><img alt="" height="33" src="../assets/icon.png" width="33" />KevinLauncher</a
+        >
+        <nav aria-label="主导航" class="nav-desktop">
+          <a href="../#features">特性</a><a aria-current="page" href="../showcase/">主题展厅</a
+          ><a href="../docs/">文档</a><a href="../changelog/">更新日志</a>
+        </nav>
+        <div class="nav-end">
+          <div class="theme-wrap">
+            <button
+              aria-controls="theme-panel"
+              aria-expanded="false"
+              aria-label="体验主题"
+              class="iconbtn"
+              id="theme-toggle"
+              title="切换网站主题"
+            >
+              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
+            </button>
+            <div class="popover" hidden="" id="theme-panel">
+              <span>网站主题</span><button data-theme-choice="blue"><i></i>默认光学蓝</button
+              ><button data-theme-choice="winter"><i></i>凛冬霜冕</button
+              ><button data-theme-choice="orbit"><i></i>星轨手记</button
+              ><button data-theme-choice="light"><i></i>浅色霜白</button>
+            </div>
+          </div>
+          <a aria-label="GitHub 仓库" class="gh-link" href="https://github.com/KevinYuHere/KevinLauncher"
+            ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#github"></use></svg
+            ><span data-stars=""></span></a
+          ><a class="btn nav-download" href="../download/"
+            ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#download"></use></svg>下载</a
+          ><button
+            aria-controls="nav-mobile"
+            aria-expanded="false"
+            aria-label="打开导航"
+            class="iconbtn"
+            id="nav-toggle"
+          >
+            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#menu"></use></svg>
+          </button>
+        </div>
+        <nav aria-label="移动导航" hidden="" id="nav-mobile">
+          <a href="../#features">特性</a><a aria-current="page" href="../showcase/">主题展厅</a
+          ><a href="../docs/">文档</a><a href="../changelog/">更新日志</a><a href="../about/">关于项目</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <header class="page-head wrap">
+        <h1>视觉与主题展厅</h1>
+        <p>切换材质、拖动视差滑块，或试试游戏启动时的 HUD。</p>
+      </header>
+      <section class="wrap lab-layout">
+        <div class="demo-main card">
+          <h2>启动器实览</h2>
+          <p>KevinLauncher 主页，使用示例配置。</p>
+          <div class="preview-frame" data-parallax="">
+            <img
+              alt="使用示例应用生成的真实启动器主页"
+              height="640"
+              src="../assets/launcher.webp"
+              width="1000"
+            />
+          </div>
+          <label class="range-label"
+            >窗口视角<input class="depth-range" max="100" min="-100" type="range" value="0"
+          /></label>
+        </div>
+        <div class="card">
+          <h2>材质实验台</h2>
+          <p>切换表面材质，再调整模糊半径，留意光带穿过玻璃的位置。</p>
+          <div class="glass-demo" data-glass="frost">
+            <div class="material-ribbon"></div>
+            <div class="glass-tile"><i></i><b>玻璃</b></div>
+          </div>
+          <div aria-label="选择光学材质" class="controls materials"></div>
+          <label class="range-label"
+            >模糊半径 <output data-blur="">12 px</output
+            ><input class="blur-range" max="36" min="0" type="range" value="12"
+          /></label>
+        </div>
+        <div class="card">
+          <h2>双层视差</h2>
+          <p>指针或滑块都能控制景深。</p>
+          <div class="depth-scene" data-parallax="">
+            <div class="plane plane-back"></div>
+            <div class="plane plane-mid"></div>
+            <div class="plane plane-front"></div>
+          </div>
+          <label class="range-label"
+            >视角偏移<input
+              aria-label="双层视差角度"
+              class="depth-range"
+              max="100"
+              min="-100"
+              type="range"
+              value="0"
+          /></label>
+        </div>
+        <div class="card" id="hud-lab">
+          <h2>灵动 HUD</h2>
+          <p>启动后观察窗口收束和指标播报。再次点击可以重播。</p>
+          <div class="hud-demo">
+            <div class="miniwin"><i></i><i></i><i></i></div>
+            <div aria-live="polite" class="hud"><i></i><b>KEVIN HUD</b><span>就绪</span></div>
+          </div>
+          <button class="mini-btn play-hud">
+            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#play"></use></svg> 模拟启动
+          </button>
+        </div>
+      </section>
+      <section class="section wrap">
+        <div class="section-top">
+          <div><h2>主题陈列室</h2></div>
+        </div>
+        <div class="theme-gallery" data-skin="winter" id="theme-gallery">
+          <div aria-hidden="true" class="gallery-art">
+            <div class="gallery-ellipse"></div>
+            <div class="gallery-gem"></div>
+            <div class="snowfield"></div>
+          </div>
+          <div class="gallery-copy">
+            <h3 id="skin-title">凛冬霜冕</h3>
+            <p id="skin-desc">冰晶折射与细雪。</p>
+            <a
+              class="text-link"
+              download=""
+              href="../assets/downloads/official.frostcrown.kltheme"
+              id="skin-link"
+              >下载主题范例
+              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#download"></use></svg
+            ></a>
+          </div>
+          <div aria-label="选择主题" class="gallery-select controls"></div>
+        </div>
+      </section>
+      <section class="endcap wrap">
+        <div>
+          <h2>分享你的主题</h2>
+          <p>在仓库提交作品、兼容版本和素材授权说明。</p>
+        </div>
+        <a class="btn secondary" href="https://github.com/KevinYuHere/KevinLauncher/issues"
+          >前往 GitHub Issues
+          <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#diagonal"></use></svg
+        ></a>
+      </section>
+    </main>
+    <footer class="footer">
+      <div class="wrap foot-grid">
+        <div class="foot-brand">
+          <a class="wordmark" href="../"
+            ><img alt="" height="31" src="../assets/icon.png" width="31" />KevinLauncher</a
+          >
+          <p>开源 Windows 启动器</p>
+        </div>
+        <div><b>产品</b><a href="../showcase/">主题展厅</a><a href="../download/">下载中心</a></div>
+        <div>
+          <b>文档</b><a href="../docs/">用户手册</a><a href="../docs/?group=creator">创作者与开发者</a>
+        </div>
+        <div>
+          <b>开源与社区</b><a href="https://github.com/KevinYuHere/KevinLauncher">GitHub 仓库 ↗</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher/issues">提交反馈 ↗</a>
+        </div>
+        <div>
+          <b>关于</b><a href="../about/">安全与致谢</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher/blob/main/LICENSE">MIT 许可证 ↗</a>
+        </div>
+      </div>
+    </footer>
+    <script src="../assets/site.js" type="module"></script>
+    <script src="../assets/lab.js" type="module"></script>
+  </body>
+</html>

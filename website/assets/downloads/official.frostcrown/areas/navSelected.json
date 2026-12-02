@@ -1,0 +1,7 @@
+{
+  "shape": "crystal",
+  "color": "#9BE8FF",
+  "cut": 8,
+  "css": "areas/ice.css",
+  "svg": "assets/flake.svg"
+}

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KevinLauncher 主题清单",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "minLauncherVersion",
+    "author",
+    "license",
+    "capabilities"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^([a-z][a-z0-9-]{0,31}\\.)+[a-z][a-z0-9-]{0,31}$"
+    },
+    "name": {
+      "$ref": "#/$defs/label"
+    },
+    "author": {
+      "$ref": "#/$defs/label"
+    },
+    "license": {
+      "$ref": "#/$defs/label"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "version": {
+      "$ref": "#/$defs/version"
+    },
+    "minLauncherVersion": {
+      "$ref": "#/$defs/version"
+    },
+    "preview": {
+      "type": "string",
+      "maxLength": 180,
+      "pattern": "^(preview\\.png|assets/[\\w./-]+\\.(png|jpg|jpeg|webp|svg))$"
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "materials",
+          "areas",
+          "ambience",
+          "effects",
+          "transitions",
+          "hud"
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "\\S"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    }
+  }
+}
