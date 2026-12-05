@@ -1391,13 +1391,13 @@ async function readFileTree(base, profile = '') {
 const shippedThemePacks = ['official.classics', 'official.kevinhud', 'creators.signal-deck']
 function assertThemePayloadScope(files, label) {
   const names = Object.keys(files)
-  for (const name of names) {
-    const base = name.split('/').pop() ?? ''
-    assert.ok(!/^official\.frostcrown(?:-.*)?\.kltheme$/.test(base),
-      label + '包含已退役主题包：' + name)
+  const baseNames = names.map(name => basename(name))
+  for (let index = 0; index < names.length; index += 1) {
+    assert.ok(!/^official\.frostcrown(?:-.*)?\.kltheme$/.test(baseNames[index]),
+      label + '包含已退役主题包：' + names[index])
   }
   for (const id of shippedThemePacks)
-    assert.ok(names.some(name => name.includes('/' + id + '-') && name.endsWith('.kltheme')),
+    assert.ok(baseNames.some(base => base.startsWith(id + '-') && base.endsWith('.kltheme')),
       label + '缺少随包主题：' + id)
 }
 
