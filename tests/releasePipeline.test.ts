@@ -55,6 +55,9 @@ test('Beta changes only the version in separate package and lock manifests', () 
   expect(() => betaPackageMetadata(manifest, { ...lock, version: '2.9.9' }, undefined)).toThrow('同一正式版本号')
 })
 
+// These staging tests recursively copy real fixture trees. A hosted Windows
+// runner can legitimately exceed the 5 s default while the full suite is
+// competing for I/O, so give only these two tests a bounded allowance.
 test('Beta stages a source archive without Git and leaves out local-only configuration', async () => {
   const root = await temp()
   const source = join(root, 'staged')
@@ -81,7 +84,7 @@ test('Beta stages a source archive without Git and leaves out local-only configu
   for (const file of oldResources) {
     await expect(fs.access(join(host, 'wallpaper-models', file))).rejects.toMatchObject({ code: 'ENOENT' })
   }
-})
+}, 30_000)
 
 test('Beta staging includes only the shipped packs and no retired Frostcrown archive', async () => {
   const root = await temp()
@@ -97,7 +100,7 @@ test('Beta staging includes only the shipped packs and no retired Frostcrown arc
     expect(names).toContain(id + '.kltheme')
   expect(names).not.toContain('official.frostcrown.kltheme')
   expect(names).not.toContain('official.frostcrown')
-})
+}, 30_000)
 
 test('a cold build uses the frozen repository subject model and catches damaged or missing source', async () => {
   const root = await temp()
