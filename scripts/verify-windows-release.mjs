@@ -413,6 +413,126 @@ async function featureIntroApplied(data, version) {
     config.launcher.featureIntroApplied.includes(version)
 }
 
+/**
+ * Read-only, redacted state for a timed-out introduction wait.
+ *
+ * The popup is delivered only after the renderer's normal bootstrap asks for it,
+ * so a bare "not visible" timeout cannot tell a selector/DOM problem from a
+ * visibility, receipt, migration or renderer gate. This snapshot reports
+ * presence and marker status only: no config values, dialog text, app names or
+ * paths. It never calls consume/complete and never changes app state.
+ */
+async function featureIntroWaitDiagnostics(ui, data, version, label) {
+  const page = await ui.run(`(() => {
+    const visible = element => {
+      if (!element) return false
+      const rect = element.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0 && element.checkVisibility({ visibilityProperty: true })
+    }
+    const title = document.querySelector('#feature-intro-title')
+    const dialog = title?.closest('[role="dialog"]')
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')].slice(0, 6).map(element => ({
+      role: element.getAttribute('role'),
+      visible: visible(element),
+      featureTitle: !!element.querySelector('#feature-intro-title'),
+      updateNotes: !!element.querySelector('.update-notes')
+    }))
+    return {
+      documentVisibility: document.visibilityState,
+      documentHidden: document.hidden,
+      documentFocused: document.hasFocus(),
+      rootChildren: document.querySelector('#root')?.childElementCount ?? 0,
+      upgradeWorkspace: !!document.querySelector('.upgrade-loading'),
+      taskWorkspace: !!document.querySelector('.task-workspace'),
+      welcomeDiscovery: !!document.querySelector('.welcome-discovery'),
+      modalMasks: document.querySelectorAll('.modal-mask').length,
+      featureTitle: !!title,
+      featureDialog: !!dialog,
+      featureDialogVisible: visible(dialog),
+      updateNotes: !!document.querySelector('.update-notes'),
+      visualPaused: document.documentElement.hasAttribute('data-visual-paused'),
+      dialogs
+    }
+  })()`, 5000).catch(error => ({ error: String(error?.message ?? error).slice(0, 300) }))
+  // Only pure reads: no status call that could prepare a migration/discovery.
+  const bridge = await ui.run(`(async () => {
+    const read = async operation => {
+      try {
+        return await operation()
+      } catch (error) {
+        return { error: String(error?.message ?? error).slice(0, 200) }
+      }
+    }
+    const [version, activity] = await Promise.all([
+      read(() => window.api.appVersion()),
+      read(() => window.api.windowActivity())
+    ])
+    return { version, windowForeground: activity }
+  })()`, 8000).catch(error => ({ error: String(error?.message ?? error).slice(0, 300) }))
+
+  // Presence/status only; config contents, copy and candidate names stay out.
+  const state = { receipt: { present: false }, marker: { present: false }, journal: { present: false } }
+  try {
+    const receipt = JSON.parse(await readFile(join(data, 'upgrade-source.json'), 'utf8'))
+    state.receipt = {
+      present: true,
+      schema: receipt?.schema ?? null,
+      from: typeof receipt?.from === 'string' ? receipt.from : null,
+      to: typeof receipt?.to === 'string' ? receipt.to : null,
+      source: typeof receipt?.source === 'string' ? receipt.source : null,
+      targetsRunningVersion: receipt?.to === version
+    }
+  } catch (error) {
+    state.receipt = { present: error.code !== 'ENOENT', unreadable: error.code !== 'ENOENT' }
+  }
+  try {
+    const config = JSON.parse(await readFile(join(data, 'config.json'), 'utf8'))
+    const introHistory = config?.launcher?.featureIntroApplied
+    const themeHistory = config?.launcher?.themePolicyApplied
+    state.marker = {
+      present: true,
+      introRecordedForVersion: Array.isArray(introHistory) && introHistory.includes(version),
+      introMarkerCount: Array.isArray(introHistory) ? introHistory.length : null,
+      themePolicyRecordedForVersion: Array.isArray(themeHistory) && themeHistory.includes(version)
+    }
+  } catch (error) {
+    state.marker = { present: error.code !== 'ENOENT', unreadable: error.code !== 'ENOENT' }
+  }
+  try {
+    const journal = JSON.parse(await readFile(join(data, `upgrade-migration-${version}.json`), 'utf8'))
+    state.journal = {
+      present: true,
+      target: journal?.target ?? null,
+      phase: journal?.phase ?? null,
+      tasks: Array.isArray(journal?.tasks) ? journal.tasks.length : null,
+      operations: Array.isArray(journal?.operations)
+        ? journal.operations.map(operation => operation && typeof operation === 'object'
+          ? { id: operation.id ?? null, phase: operation.phase ?? null }
+          : null)
+        : null
+    }
+  } catch (error) {
+    state.journal = { present: error.code !== 'ENOENT', unreadable: error.code !== 'ENOENT' }
+  }
+  try {
+    const log = await readFile(join(data, 'launcher.log'), 'utf8')
+    state.policyLog = log.split(/\r?\n/)
+      .filter(line => line.includes('themePolicy:') || line.includes('recorded introduction'))
+      .slice(-10)
+      .map(line => line
+        .replace(/^\[[^\]]*\]\s*/, '')
+        .split(data).join('<data>')
+        .replace(/[A-Za-z]:\\[^\s"']+/g, '<path>')
+        .slice(0, 300))
+  } catch (error) {
+    state.policyLog = { error: error.code ?? String(error?.message ?? error).slice(0, 200) }
+  }
+
+  console.error(label + ' 功能介绍等待超时诊断（只读，已脱敏）\n' + JSON.stringify({
+    version, page, bridge, ...state
+  }, null, 2))
+}
+
 async function assertNoFeatureIntro(ui, label, quiet = 4000) {
   await until(async () => (await ui.run('(document.querySelector("#root")?.childElementCount ?? 0) > 0')) === true,
     label + '界面完成渲染', 30_000)
@@ -489,7 +609,17 @@ function assertVisibleFeatureIntro(visible, expected, version, label) {
 /** Capture the visible dialog and wait for its durable one-time marker. */
 async function captureFeatureIntro(ui, data, version, expected, label) {
   const policy = expectedFeatureIntro(expected, version, label)
-  const intro = await until(() => visibleFeatureIntro(ui), label + '功能介绍可见', 120_000)
+  let intro
+  try {
+    intro = await until(() => visibleFeatureIntro(ui), label + '功能介绍可见', 120_000)
+  } catch (error) {
+    try {
+      await featureIntroWaitDiagnostics(ui, data, version, label)
+    } catch (diagnosticError) {
+      console.error(label + ' 功能介绍诊断失败：' + (diagnosticError?.message ?? diagnosticError))
+    }
+    throw error
+  }
   assertVisibleFeatureIntro(intro, policy, version, label)
   console.log(label + ' showed the real one-time introduction: ' + JSON.stringify(intro))
   await until(() => featureIntroApplied(data, version), label + '功能介绍应用记录持久化', 30_000)
