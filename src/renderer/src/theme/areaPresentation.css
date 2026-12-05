@@ -1,0 +1,101 @@
+/* Native, enum-only treatments. Scope limits keep the host's other owners and protected UI intact. */
+@scope ([data-kl-text]) to ([data-kl-area], [data-kl-mix-boundary], .theme-rescue, .is-critical, .win-controls) {
+  :scope[data-kl-text="compact"] { --kl-heading-face: Consolas, "Microsoft YaHei UI", sans-serif; --kl-heading-weight: 750; --kl-heading-spacing: -.025em; }
+  :scope[data-kl-text="sans"] { --kl-heading-face: "Segoe UI", "Microsoft YaHei UI", sans-serif; --kl-heading-weight: 560; --kl-heading-spacing: 0; }
+  :scope[data-kl-text="serif"] { --kl-heading-face: Georgia, SimSun, serif; --kl-heading-weight: 500; --kl-heading-spacing: .01em; }
+  :is(h1,h2,h3,.page-title,.hi-title,.settings-group-title,.modal-title,.settings-name,.start-label,.toast-text,.tab-pill) {
+    font-family:var(--kl-heading-face); font-weight:var(--kl-heading-weight); letter-spacing:var(--kl-heading-spacing);
+  }
+}
+@scope ([data-kl-numbers]) to ([data-kl-area], [data-kl-mix-boundary], .theme-rescue, .is-critical) {
+  :scope[data-kl-numbers="mono"] { --kl-readout:Consolas, "Microsoft YaHei UI", monospace; }
+  :scope[data-kl-numbers="narrow"] { --kl-readout:"Arial Narrow", "Microsoft YaHei UI", sans-serif; }
+  :scope[data-kl-numbers="dial"] { --kl-readout:Georgia, SimSun, serif; }
+  :is(.stat-value,.hi-stats,.playtime-pill > span,.range-value,.rail-ring-percent,.khud-number,time) {
+    font-family:var(--kl-readout); font-variant-numeric:tabular-nums;
+  }
+}
+html:has(#kevin-launcher-font-faces) [data-kl-text] { --kl-heading-face:var(--app-font); }
+html:has(#kevin-launcher-font-faces) [data-kl-numbers] { --kl-readout:var(--app-font); }
+@scope ([data-kl-icons="wire"]) to ([data-kl-area], [data-kl-mix-boundary], .theme-rescue, .is-critical, .win-controls) {
+  .kl-line-icon { stroke-width:1.5; }
+}
+@scope ([data-kl-icons="solid"]) to ([data-kl-area], [data-kl-mix-boundary], .theme-rescue, .is-critical, .win-controls) {
+  .kl-line-icon { fill:currentColor; stroke-width:2.15; }
+}
+@scope ([data-kl-icons="double"]) to ([data-kl-area], [data-kl-mix-boundary], .theme-rescue, .is-critical, .win-controls) {
+  .kl-line-icon { stroke-width:1.5; }
+  .kl-icon-inner { display:inline; }
+}
+:is([data-kl-area="cards"],[data-kl-area="dialogs"],[data-kl-area="drawer"],[data-kl-area="downloadOverlay"],[data-kl-area="toast"],[data-kl-area="dropdowns"]) > .kl-ornament > .surface { border-radius:inherit; }
+[data-kl-finish="lightguide"] > .kl-ornament > .surface {
+  background-image:linear-gradient(122deg,color-mix(in srgb,var(--kl-accent) 60%,white) 0%,transparent 36% 78%,color-mix(in srgb,var(--kl-accent) 40%,white));
+  opacity:.17;
+}
+[data-kl-finish="matte"] > .kl-ornament > .surface { background:var(--kl-accent);opacity:.055; }
+[data-kl-finish="scan"] > .kl-ornament > .surface {
+  background-image:repeating-linear-gradient(0deg,transparent 0 6px,color-mix(in srgb,var(--kl-accent) 55%,transparent) 6px 7px);
+  opacity:.26;
+}
+[data-kl-treatment="thin"] > .kl-ornament > .rim { border:1px solid color-mix(in srgb,var(--kl-accent) 47%,var(--fg));opacity:.43; }
+[data-kl-treatment="double"] > .kl-ornament > .rim { border:3px double color-mix(in srgb,var(--kl-accent) 55%,var(--fg));opacity:.63; }
+[data-kl-treatment="markers"] > .kl-ornament > .rim {
+  border:0; background:linear-gradient(var(--kl-accent),var(--kl-accent)) left top / 16px 2px no-repeat,
+    linear-gradient(var(--kl-accent),var(--kl-accent)) left top / 2px 12px no-repeat,
+    linear-gradient(var(--kl-accent),var(--kl-accent)) right bottom / 16px 2px no-repeat,
+    linear-gradient(var(--kl-accent),var(--kl-accent)) right bottom / 2px 12px no-repeat;
+}
+[data-kl-area="navSelected"][data-kl-treatment="rail"] { border-radius:3px; }
+.rail:has(> [data-kl-area="navSelected"][data-kl-treatment="rail"]) > :is(.rail-bar,.rail-thumb) { opacity:0; }
+.rail > [data-kl-area="navSelected"][data-kl-treatment="rail"] { background:color-mix(in srgb,var(--brand) 70%,transparent); }
+[data-kl-area="navSelected"][data-kl-treatment="rail"] > .kl-ornament > .rim {
+  border:0;opacity:1;background:linear-gradient(color-mix(in srgb,var(--kl-accent) 28%,var(--contrast-selection-fg,var(--chrome-fg))),color-mix(in srgb,var(--kl-accent) 45%,var(--contrast-selection-fg,var(--chrome-fg)))) left center / 3px 88% no-repeat;
+}
+[data-kl-area="navSelected"][data-kl-treatment="badge"] > .kl-ornament > .rim { border:1px solid var(--kl-accent);border-radius:8px; }
+[data-kl-area="navSelected"][data-kl-treatment="diamond"] > .kl-ornament > .rim { border:1px solid var(--kl-accent);inset:15%;width:70%;height:70%;transform:rotate(45deg);border-radius:3px; }
+[data-kl-area="launchButton"][data-kl-treatment="lit"].start-btn {
+  color:var(--on-brand); background-color:var(--brand); border:1px solid color-mix(in srgb,var(--brand) 58%,var(--on-brand));
+  box-shadow:inset 0 1px color-mix(in srgb,var(--on-brand) 27%,transparent);
+}
+[data-kl-area="launchButton"][data-kl-treatment="inset"].start-btn { box-shadow:inset 0 0 0 3px var(--glass),inset 0 0 0 4px var(--kl-accent); }
+[data-kl-area="launchButton"][data-kl-treatment="bevel"].start-btn { --kl-cut:10px; }
+:is([data-kl-area="switch"],[data-kl-area="segmented"],[data-kl-area="tabs"])[data-kl-treatment="round"] { border-radius:999px; }
+[data-kl-area="slider"][data-kl-treatment="round"]::-webkit-slider-thumb { border-radius:50%; }
+:is([data-kl-area="switch"],[data-kl-area="segmented"],[data-kl-area="tabs"])[data-kl-treatment="square"] { border-radius:3px; }
+[data-kl-area="slider"][data-kl-treatment="square"]::-webkit-slider-thumb { border-radius:2px; }
+/* Ticks belong on tall track-like controls. A range input's track is only a few
+   pixels high, where the same stripes read as vertical scratches *inside* the
+   slider, so the slider keeps its stock track and only the thumb treatment. */
+[data-kl-treatment="stepped"]:is([data-kl-area="switch"],[data-kl-area="segmented"]) {
+  background-image:repeating-linear-gradient(90deg,transparent 0 11px,color-mix(in srgb,var(--fg) 30%,transparent) 11px 12px);
+}
+[data-kl-keyboard-focus="corners"] { anchor-name:--kl-keyboard-anchor; }
+html[data-kl-focus-style] .app [data-kl-keyboard-focus="corners"]:focus-visible { outline-color:transparent; }
+.kl-keyboard-corners {
+  --kl-corner:linear-gradient(color-mix(in srgb,var(--kl-keyboard-color,var(--brand)) 58%,var(--fg)),color-mix(in srgb,var(--kl-keyboard-color,var(--brand)) 58%,var(--fg)));
+  position:fixed;position-anchor:--kl-keyboard-anchor;position-visibility:anchors-visible;
+  left:calc(anchor(left) - 2px);top:calc(anchor(top) - 2px);width:calc(anchor-size(width) + 4px);height:calc(anchor-size(height) + 4px);
+  z-index:10010;pointer-events:none;
+  background:var(--kl-corner) left top / 9px 2px,var(--kl-corner) left top / 2px 8px,
+    var(--kl-corner) right top / 9px 2px,var(--kl-corner) right top / 2px 8px,
+    var(--kl-corner) left bottom / 9px 2px,var(--kl-corner) left bottom / 2px 8px,
+    var(--kl-corner) right bottom / 9px 2px,var(--kl-corner) right bottom / 2px 8px;
+  background-repeat:no-repeat;
+}
+html[data-kl-focus-style] .app [data-kl-keyboard-focus="underline"]:focus-visible {
+  outline-color:transparent;box-shadow:inset 0 -3px var(--kl-keyboard-color,var(--brand));
+}
+[data-kl-area="downloadRing"][data-kl-treatment="stepped"] .ring-track { stroke-dasharray:1.3 3.2;stroke-opacity:.55; }
+[data-kl-area="downloadRing"][data-kl-treatment="stepped"] circle:last-child,
+[data-kl-area="updateIndicator"][data-kl-icons="wire"] .rail-update-dot { color:inherit; }
+@media (prefers-reduced-motion:no-preference) {
+  [data-kl-entry="rise"] > .kl-ornament > .rim { animation:kl-rim-rise 240ms ease-out both; }
+  [data-kl-entry="slide"] > .kl-ornament > .rim { animation:kl-rim-slide 260ms ease-out both; }
+  [data-kl-entry="trace"] > .kl-ornament > .rim { animation:kl-rim-trace 280ms ease-out both; }
+}
+@keyframes kl-rim-rise { from { opacity:0; transform:translateY(5px); } }
+@keyframes kl-rim-slide { from { opacity:0; transform:translateX(-7px); } }
+@keyframes kl-rim-trace { from { clip-path:inset(0 99% 0 0); } to { clip-path:inset(0); } }
+@media (forced-colors:active) {
+  html[data-kl-focus-style] .app [data-kl-keyboard-focus]:focus-visible { outline:2px solid Highlight; }
+}

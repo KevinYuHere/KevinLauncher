@@ -1,0 +1,145 @@
+/* Pack-specific HUD decoration (imported by kevinHudOverlay.css).
+   Signal Deck's code-rain choice is host-painted with the scene signal field:
+   the same glyphs, 11 CSS px foreground size, speed, colour, head/tail fade and
+   mutation, only travelling horizontally. The package CSS keeps the static
+   signal wash; the host canvas owns every moving glyph and respects
+   prefers-reduced-motion / [data-visual-paused] in its own frame loop. */
+
+.kevin-hud-surface[data-pack-glyph-flow='rain'] .khud-pack-art > .facet,
+.kevin-hud-surface[data-pack-glyph-flow='rain'] .khud-pack-art > .rim {
+  opacity: 0;
+}
+
+.khud-rain {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Real entrance/exit for the built-in Signal Deck HUD only. The transient
+   sweep is the game-bar expand recipe: the same foreground glyphs travel with
+   the same band, while the HUD's own background/foreground groups are revealed
+   by the band's leading edge. The stable skin (`hud/rain.css` wash or
+   `hud/glow.css` edge light) and the persistent `.khud-rain` canvas are not
+   touched; this layer disappears once the transition is over. */
+.kevin-hud-sweep {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.kevin-hud-surface[data-hud-sweep] {
+  --khud-sweep-feather: 20px;
+  --khud-sweep-edge: 0px;
+}
+
+.kevin-hud-surface[data-hud-sweep] :is(.kevin-hud-background, .kevin-hud-foreground) {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 0,
+    #000 max(0px, calc(var(--khud-sweep-edge) - var(--khud-sweep-feather))),
+    transparent var(--khud-sweep-edge)
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 0,
+    #000 max(0px, calc(var(--khud-sweep-edge) - var(--khud-sweep-feather))),
+    transparent var(--khud-sweep-edge)
+  );
+}
+
+/* A finished entrance removes the mask (values are fully readable). A finished
+   exit keeps the closed edge until the native host is destroyed, so the HUD
+   cannot flash back between the sweep end and the real hide. */
+.kevin-hud-surface[data-hud-sweep][data-hud-sweep-done='exit']
+  :is(.kevin-hud-background, .kevin-hud-foreground) {
+  --khud-sweep-edge: 0px;
+}
+
+/* Reduced motion never mounts the sweep; the whole HUD is static. */
+@media (prefers-reduced-motion: reduce) {
+  .kevin-hud-sweep {
+    display: none !important;
+  }
+
+  .kevin-hud-surface[data-hud-sweep]
+    :is(.kevin-hud-background, .kevin-hud-foreground) {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+}
+
+/* Hacker HUD glow: exactly one inward light on the selected edge. The strip is
+   a background layer inside the existing decoration layer, so metrics, text,
+   foreground opacity and the HUD's own background opacity are untouched. */
+.kevin-hud-surface
+  .khud-pack-art[data-theme-pkg='creators.signal-deck'][data-pack-css='hud/glow.css']
+  > :is(.surface, .rim) {
+  background-image: none;
+  opacity: 0;
+}
+.kevin-hud-surface
+  .khud-pack-art[data-theme-pkg='creators.signal-deck'][data-pack-css='hud/glow.css']
+  > .facet {
+  background-image:
+    linear-gradient(var(--kl-accent), var(--kl-accent)),
+    linear-gradient(180deg, color-mix(in oklch, var(--kl-accent) 34%, transparent), transparent 72%);
+  background-size: 100% 2px, 100% 46%;
+  background-position: center top, center top;
+  background-repeat: no-repeat;
+  opacity: 0.92;
+}
+.kevin-hud-surface[data-pack-edge='right']
+  .khud-pack-art[data-theme-pkg='creators.signal-deck'][data-pack-css='hud/glow.css']
+  > .facet {
+  background-image:
+    linear-gradient(var(--kl-accent), var(--kl-accent)),
+    linear-gradient(270deg, color-mix(in oklch, var(--kl-accent) 34%, transparent), transparent 72%);
+  background-size: 2px 100%, 46% 100%;
+  background-position: right center, right center;
+}
+.kevin-hud-surface[data-pack-edge='bottom']
+  .khud-pack-art[data-theme-pkg='creators.signal-deck'][data-pack-css='hud/glow.css']
+  > .facet {
+  background-image:
+    linear-gradient(var(--kl-accent), var(--kl-accent)),
+    linear-gradient(0deg, color-mix(in oklch, var(--kl-accent) 34%, transparent), transparent 72%);
+  background-size: 100% 2px, 100% 46%;
+  background-position: center bottom, center bottom;
+}
+.kevin-hud-surface[data-pack-edge='left']
+  .khud-pack-art[data-theme-pkg='creators.signal-deck'][data-pack-css='hud/glow.css']
+  > .facet {
+  background-image:
+    linear-gradient(var(--kl-accent), var(--kl-accent)),
+    linear-gradient(90deg, color-mix(in oklch, var(--kl-accent) 34%, transparent), transparent 72%);
+  background-size: 2px 100%, 46% 100%;
+  background-position: left center, left center;
+}
+
+/* The Signal Deck HUD is always square, even when the user's shared HUD
+   radius setting is not the default. This selector is scoped by the pack id so
+   other HUD skins keep their own corners. */
+.kevin-hud-surface:has(.khud-pack-art[data-theme-pkg='creators.signal-deck']),
+.kevin-hud-surface:has(.khud-pack-art[data-theme-pkg='creators.signal-deck'])
+  :is(
+    .kevin-hud-background,
+    .kevin-hud-fill,
+    .kevin-hud-material,
+    .kevin-hud-foreground,
+    .kevin-hud-content,
+    .khud-pack-art,
+    .khud-pack-art > .surface,
+    .khud-pack-art > .rim,
+    .khud-pack-art > .facet
+  ) {
+  border-radius: 0 !important;
+  clip-path: none !important;
+}

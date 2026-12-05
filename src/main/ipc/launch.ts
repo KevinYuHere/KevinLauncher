@@ -1,6 +1,7 @@
 import { handleIpc } from './access'
 import { BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { basename, dirname, isAbsolute } from 'path'
+import { promises as fs } from 'node:fs'
 import { defaultLaunchMethod, launchMethodById } from '@shared/appEntry'
 import type { LaunchResult } from '@shared/types'
 import { AppStore } from '../services/appStore'
@@ -8,6 +9,8 @@ import { Launcher, type LaunchSpec } from '../services/launcher'
 import { gameInstallDirectory } from '../services/gameInstallDirectory'
 import { isFileSystemRoot, realDirectoryPath } from '../services/directoryPath'
 import { arknightsRecoveryPending } from '../update/arknightsCommit'
+import { endfieldRecoveryPending } from '../update/endfieldCommit'
+import { nteRecoveryPending } from '../update/nteCommit'
 import { log } from '../services/logger'
 import { playTime, runtime, updates } from './context'
 import { prepareAppLaunchHud, prepareLinkedLaunchHud } from './kevinHud'
@@ -47,7 +50,11 @@ async function launchTracked(
   try {
     const { observation, ...result } = await Launcher.launch(spec, name)
     if (!result.ok) return result
-    const directory = monitorRoot || dirname(observation.targetExecutable ?? spec.targetPath)
+    // Identity V's launch target is idv-login's BAT/embedded Python. Its own
+    // directory is not a game directory; only an explicitly configured game
+    // directory may supply the dwrg.exe location.
+    const directory = monitorRoot ||
+      (gameId === 'identityv' ? '' : dirname(observation.targetExecutable ?? spec.targetPath))
     if (isAbsolute(directory) && !isFileSystemRoot(directory)) {
       observation.monitorDirectory = await realDirectoryPath(directory).catch(() => undefined)
     }
@@ -55,6 +62,51 @@ async function launchTracked(
     return result
   } finally {
     release()
+  }
+}
+
+function launchError(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : '无法确认游戏目录状态，已阻止启动'
+}
+
+/**
+ * A launched game must never read a directory whose transaction is still being
+ * applied. All transactional updaters are checked regardless of the bound add-on:
+ * one installation directory can back several launcher entries, so a launch
+ * through another entry (or another game's add-on) must not bypass the gate.
+ *
+ * The journals are resolved through the same reparse-point guards as the
+ * updaters. A malformed record, a linked work tree, or a pending journal blocks
+ * the launch; a normal directory without a journal still launches.
+ */
+export async function assertGameLaunchAllowed(directory: string): Promise<void> {
+  if (!directory || !isAbsolute(directory) || isFileSystemRoot(directory)) return
+  const root = await realDirectoryPath(directory).catch(() => directory)
+  const stat = await fs.lstat(root).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  })
+  // A missing directory cannot hold a transaction; the launcher will report the
+  // target problem without changing its normal launch behavior. A directory
+  // that still resolves to a link cannot be trusted to expose the real journal,
+  // so it fails closed instead of bypassing the check.
+  if (!stat) return
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error('游戏目录不是实体目录，已阻止启动')
+  }
+  if (await updates.isUpdatingInstall(root)) {
+    throw new Error('游戏正在更新，请等更新完成后再启动')
+  }
+
+  for (const [game, check] of [
+    ['明日方舟', arknightsRecoveryPending],
+    ['终末地', endfieldRecoveryPending],
+    ['异环', nteRecoveryPending]
+  ] as const) {
+    const pending = await check(root).catch((error) => {
+      throw new Error(game + '更新提交记录无效，已阻止启动：' + launchError(error))
+    })
+    if (pending) throw new Error('请先完成上次中断的' + game + '更新')
   }
 }
 
@@ -72,16 +124,19 @@ export function registerLaunchIpc(): void {
         error: '尚未配置启动文件，请在「模块管理 → 启动按钮」中设置'
       }
     }
-    if (entry.addonId === 'arknights') {
-      const directory = gameInstallDirectory(entry)
-      if (directory) {
-        try {
-          if (await updates.isUpdatingInstall(directory)) throw new Error('游戏正在更新，请等更新完成后再启动')
-          if (await arknightsRecoveryPending(directory)) throw new Error('请先完成上次中断的明日方舟更新')
-        } catch (error) {
-          return { ok: false, pid: null, elevated: false, error: (error as Error).message }
-        }
-      }
+    // Check both the configured installation and the selected launch target.
+    // They may differ (an official launcher in another directory, or a stale
+    // entry), and either one can point at a directory with an unfinished
+    // transaction. This also covers several entries sharing one installation.
+    const directories = new Set<string>()
+    for (const candidate of [gameInstallDirectory(entry), dirname(method.targetPath)]) {
+      if (!candidate || !isAbsolute(candidate) || isFileSystemRoot(candidate)) continue
+      directories.add(await realDirectoryPath(candidate).catch(() => candidate))
+    }
+    try {
+      for (const directory of directories) await assertGameLaunchAllowed(directory)
+    } catch (error) {
+      return { ok: false, pid: null, elevated: false, error: launchError(error) }
     }
 
     const spec: LaunchSpec = {
@@ -119,6 +174,11 @@ export function registerLaunchIpc(): void {
       }
     }
 
+    try {
+      await assertGameLaunchAllowed(dirname(entry.targetPath))
+    } catch (error) {
+      return { ok: false, pid: null, elevated: false, error: launchError(error) }
+    }
     const spec: LaunchSpec = {
       targetPath: entry.targetPath,
       arguments: entry.arguments,

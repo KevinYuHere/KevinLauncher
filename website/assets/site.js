@@ -1,3 +1,5 @@
+import './ambience.js'
+
 export const repository = 'https://github.com/KevinYuHere/KevinLauncher'
 export const siteRoot = new URL('../', import.meta.url)
 export function element(tag, value, className) {
@@ -64,7 +66,7 @@ themeToggle.addEventListener('click', () => togglePopup(panel, themeToggle, menu
 menuToggle.addEventListener('click', () => togglePopup(menu, menuToggle, panel, themeToggle))
 const themeOptions = [...panel.querySelectorAll('[data-theme-choice]')]
 function markTheme() {
-  const selected = document.documentElement.dataset.theme || 'blue'
+  const selected = document.documentElement.dataset.theme || 'hacker'
   themeOptions.forEach((item) =>
     item.setAttribute('aria-pressed', String(item.dataset.themeChoice === selected)),
   )

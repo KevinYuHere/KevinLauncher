@@ -1,14 +1,27 @@
 import type { GachaGame, GachaRecord } from '@shared/types'
 import { isObject } from '../services/configValidation'
 import { sourceRecordId } from './gachaIndex'
-import { MIHOYO, topRankFor, type MiHoYoGame } from './metadata'
+import {
+  isMiHoYoGame,
+  maxRankFor,
+  MIHOYO,
+  topRankFor,
+  type MiHoYoGame
+} from './metadata'
+import { asGachaGame, isGachaGameId, isNewGachaGame, type NewGachaGame } from './newGames'
+import {
+  decodeNewGameArchive,
+  detectNewGameArchive
+} from './newGameFormats'
 import { gachaTimeWithOffset, gachaTimezoneOffset, gachaWallTime, isGachaInstant } from './gachaTime'
 
 const NATIVE_FORMAT = 'kevinlauncher-gacha'
-const GAMES = ['genshin', 'starrail', 'zzz', 'arknights'] as const
 const UID_PATTERN = /^\d+$/
 const UPLINK_ID = /^\d{1,19}$/
 const MAX_RECORDS = 500_000
+const MAX_ID = 512
+const MAX_UID = 128
+const MAX_COUNT = 9999
 const LOCALES = new Set(['de-de', 'en-us', 'es-es', 'fr-fr', 'id-id', 'it-it', 'ja-jp', 'ko-kr',
   'pt-pt', 'ru-ru', 'th-th', 'tr-tr', 'vi-vn', 'zh-cn', 'zh-tw'])
 const UIGF_KEYS = { genshin: 'hk4e', starrail: 'hkrpg', zzz: 'nap' } as const
@@ -25,18 +38,45 @@ function decimal(value: unknown): string | undefined {
 }
 
 function isGame(value: unknown): value is GachaGame {
-  return typeof value === 'string' && (GAMES as readonly string[]).includes(value)
+  return isGachaGameId(value)
 }
 
 function rank(value: unknown, game: GachaGame): number {
-  if (value === undefined) return 0 // UIGF leaves rarity optional.
-  const text = decimal(value)
-  if (text === undefined || Number(text) > topRankFor(game)) return invalid('稀有度')
-  return Number(text)
+  if (value === undefined || value === null) return 0 // UIGF/native leaves rarity optional.
+  const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value
+  if (typeof text !== 'string' || !/^\d+$/.test(text)) return invalid('稀有度')
+  const parsed = Number(text)
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > maxRankFor(game)) return invalid('稀有度')
+  return parsed
 }
 
-function claimCapacity(records: GachaRecord[], count: number): void {
-  if (records.length + count > MAX_RECORDS) throw new Error(`抽卡文件超过 ${MAX_RECORDS} 条记录上限`)
+function count(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined
+  const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value
+  if (typeof text !== 'string' || !/^\d+$/.test(text)) return invalid('数量')
+  const parsed = Number(text)
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_COUNT) return invalid('数量')
+  return parsed
+}
+
+function sourceExtra(value: unknown): Record<string, string | number | boolean> | undefined {
+  if (value === undefined || value === null) return undefined
+  if (!isObject(value)) return invalid('来源附加字段')
+  const entries = Object.entries(value)
+  if (entries.length > 32) return invalid('来源附加字段')
+  const result: Record<string, string | number | boolean> = {}
+  for (const [key, entry] of entries) {
+    if (!key || key.length > 64 || /[\u0000-\u001f]/.test(key)) return invalid('来源附加字段')
+    if (typeof entry === 'string' && entry.length <= 512) result[key] = entry
+    else if (typeof entry === 'boolean') result[key] = entry
+    else if (typeof entry === 'number' && Number.isFinite(entry)) result[key] = entry
+    else return invalid('来源附加字段')
+  }
+  return Object.keys(result).length ? result : undefined
+}
+
+function claimCapacity(records: GachaRecord[], additions: number): void {
+  if (records.length + additions > MAX_RECORDS) throw new Error(`抽卡文件超过 ${MAX_RECORDS} 条记录上限`)
 }
 
 /** Accept v4.0–v4.2 for the three games supported by this launcher. */
@@ -47,11 +87,12 @@ function readUigf(
   expectedGame?: GachaGame
 ): GachaRecord[] {
   if (!['v4.0', 'v4.1', 'v4.2'].includes(version)) return invalid(`不支持的 UIGF 版本 ${version}`)
-  if (expectedGame === 'arknights') return invalid('UIGF 不包含明日方舟记录')
+  if (expectedGame && !isMiHoYoGame(expectedGame)) return invalid('UIGF 不包含这个游戏的记录')
+  const expectedMiHoYo = expectedGame as MiHoYoGame | undefined
   const records: GachaRecord[] = []
   let matched = false
   for (const [game, key] of Object.entries(UIGF_KEYS) as [MiHoYoGame, string][]) {
-    if (expectedGame && game !== expectedGame || !Object.hasOwn(file, key)) continue
+    if (expectedMiHoYo && game !== expectedMiHoYo || !Object.hasOwn(file, key)) continue
     matched = true
     const accounts = file[key]
     if (!Array.isArray(accounts)) return invalid(`${key} 不是账号列表`)
@@ -102,16 +143,38 @@ function readNative(
   return list.map((row, index) => {
     if (!isObject(row)) return invalid(`第 ${index + 1} 条记录结构`)
     const game = row.game === undefined ? expectedGame : row.game
+    if (!isGame(game) || (expectedGame && game !== expectedGame)) {
+      return invalid(`第 ${index + 1} 条记录的游戏`)
+    }
+    const newGame = isNewGachaGame(game)
     const id = row.id ?? row.recordId
-    const uid = row.uid === undefined ? legacyUid ?? '' : typeof row.uid === 'string' ? row.uid : decimal(row.uid)
+    // Native backups written before the new-game formats existed could omit
+    // the UID and source order. Keep those records readable instead of
+    // rejecting the whole file or inventing an account: the empty UID makes
+    // pity explicitly unknown downstream.
+    const rawUid = row.uid === undefined ? legacyUid ?? '' : row.uid
+    const uid = typeof rawUid === 'string' ? rawUid : decimal(rawUid)
     const time = row.time
     const gachaType = row.gachaType ?? row.gacha_type
-    if (!isGame(game) || (expectedGame && game !== expectedGame) || typeof id !== 'string' ||
-        !id.trim() || id.length > 512 || uid === undefined || uid.length > 128 ||
+    if (typeof id !== 'string' || !id.trim() || id.length > MAX_ID ||
+        uid === undefined || uid.length > MAX_UID ||
         typeof time !== 'string' || (!knownSource && gachaWallTime(time) === undefined) ||
-        typeof gachaType !== 'string' || !gachaType.trim() ||
-        (!knownSource && game !== 'arknights' && !MIHOYO[game].gachaTypes.some(({ type }) => type === gachaType))) {
+        typeof gachaType !== 'string' || !gachaType.trim() || gachaType.length > 128) {
       return invalid(`第 ${index + 1} 条记录的游戏、UID、ID、时间或卡池`)
+    }
+    // Known native archives (including the historical flat `hk4e` export)
+    // predate strict validation and deliberately kept any supplied time and
+    // Arknights pool ids. New-game native archives are produced here, so they
+    // still have to carry a canonical wall clock.
+    if (newGame ? gachaWallTime(time) === undefined : !knownSource && gachaWallTime(time) === undefined) {
+      return invalid(`第 ${index + 1} 条记录的时间`)
+    }
+    // Arknights has its own pool categories (normal/limited/...), and native
+    // backups are already trusted for their source pool ids. UIGF rows never
+    // reach this function.
+    if (!newGame && !knownSource && isMiHoYoGame(game) &&
+        !MIHOYO[game].gachaTypes.some(({ type }) => type === gachaType)) {
+      return invalid(`第 ${index + 1} 条记录的卡池`)
     }
     const poolId = row.poolId ?? row.pool_id
     const itemId = row.itemId ?? row.item_id
@@ -129,9 +192,37 @@ function readNative(
       isUp: typeof row.isUp === 'boolean' ? row.isUp : undefined,
       gachaId: typeof row.gachaId === 'string' ? row.gachaId : undefined,
       uigfGachaType: typeof row.uigfGachaType === 'string' ? row.uigfGachaType : undefined,
-      lang: typeof row.lang === 'string' ? row.lang : undefined
+      lang: typeof row.lang === 'string' ? row.lang : undefined,
+      count: count(row.count),
+      sourceExtra: sourceExtra(row.sourceExtra)
     }
   })
+}
+
+function newGameLabel(game: NewGachaGame): string {
+  return game === 'petitplanet' ? '星布谷地' : game === 'endfield' ? '终末地' : '异环'
+}
+
+function decodeExpectedNewGame(
+  document: Record<string, unknown>,
+  appId: string,
+  expected: NewGachaGame
+): GachaRecord[] {
+  const info = isObject(document.info) ? document.info : undefined
+  if (typeof info?.version === 'string' && info.version.startsWith('v4.')) {
+    return invalid('UIGF 不包含这个游戏的记录')
+  }
+  const detected = detectNewGameArchive(document)
+  if (detected && detected !== expected) {
+    return invalid(`这是${newGameLabel(detected)}的记录文件，当前游戏是${newGameLabel(expected)}`)
+  }
+  if (detected === expected) {
+    const records = decodeNewGameArchive(document, appId, expected)
+    if (records) return records
+  }
+  if (Array.isArray(document.list)) return readNative(document.list, appId, asGachaGame(expected))
+  if (Array.isArray(document.records)) return readNative(document.records, appId, asGachaGame(expected))
+  return invalid('找不到当前游戏可识别的记录列表')
 }
 
 export function decodeGachaArchive(raw: string, appId: string, expectedGame?: GachaGame): GachaRecord[] {
@@ -141,8 +232,32 @@ export function decodeGachaArchive(raw: string, appId: string, expectedGame?: Ga
   } catch {
     return invalid('不是有效的 JSON')
   }
+  const expectedNew = expectedGame && isNewGachaGame(expectedGame) ? expectedGame : undefined
   if (Array.isArray(document)) return readNative(document, appId, expectedGame)
   if (!isObject(document)) return invalid('根对象无效')
+
+  if (expectedNew) {
+    if (document.format === NATIVE_FORMAT) {
+      if (document.version !== 1 || !Array.isArray(document.records)) return invalid('KevinLauncher 备份版本')
+      return readNative(document.records, appId, asGachaGame(expectedNew), true)
+    }
+    return decodeExpectedNewGame(document, appId, expectedNew)
+  }
+
+  // Without a game hint, documented new-game files still carry their own game.
+  if (!expectedGame) {
+    const detected = detectNewGameArchive(document)
+    if (detected) {
+      const records = decodeNewGameArchive(document, appId, detected)
+      if (records) return records
+    }
+  } else {
+    const detected = detectNewGameArchive(document)
+    if (detected) {
+      return invalid(`这是${newGameLabel(detected)}的记录文件，当前游戏不是这个游戏`)
+    }
+  }
+
   if (document.format === NATIVE_FORMAT) {
     if (document.version !== 1 || !Array.isArray(document.records)) return invalid('KevinLauncher 备份版本')
     return readNative(document.records, appId, expectedGame, true)
@@ -178,7 +293,9 @@ export function exportGachaArchive(records: readonly GachaRecord[], version: str
   if (!records.length) return native()
   const games: Partial<Record<(typeof UIGF_KEYS)[MiHoYoGame], Map<string, UigfAccount>>> = {}
   for (const record of records) {
-    if (record.game === 'arknights') return native()
+    // New games (and Arknights) have no UIGF representation here. Never label
+    // their records as UIGF or convert them into a miHoYo-shaped document.
+    if (!isMiHoYoGame(record.game)) return native()
     const game = record.game
     const id = sourceRecordId(record)
     const timezone = gachaTimezoneOffset(record.timezone)

@@ -2,9 +2,12 @@ import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'path'
 import { promises as fs } from 'fs'
-import type { GachaGame, UpdateMode, UpdateStatus } from '@shared/types'
+import type { AddonId, AppEntry, UpdateMode, UpdateStatus } from '@shared/types'
 import { compareVersions } from '@shared/version'
 import { directoriesOverlap } from '@shared/paths'
+import {
+  hoyoUpdateGame, isHoYoUpdateAddon, isIdentityVAddon, isNativeGameAddon, runNativeGameUpdate
+} from './nativeGameUpdate'
 import { downloadFile } from '../services/downloader'
 import { isFileSystemRoot, realDirectoryPath } from '../services/directoryPath'
 import { requireDiskSpace } from '../services/diskSpace'
@@ -27,14 +30,14 @@ import arknightsWorkerPath from '../workers/arknightsWorker?modulePath'
 import { createDownloadWorker } from '../services/rateLimit'
 import { log } from '../services/logger'
 import { akStageFiles, akStageRoot, arknightsRecoveryPending, createArknightsCommit, finishArknightsCommit } from './arknightsCommit'
-import { arknightsFileName, arknightsPath } from './arknightsPaths'
+import { arknightsFileName, arknightsPath, requireArknightsInstallation } from './arknightsPaths'
 import { arknightsFullVolumes, arknightsPackageDirectory, cacheArknightsVolume, missingVolumeBytes, validateArknightsPackages } from './arknightsPackages'
 import { extractHoYoArchive, gameArchiveBytes } from './hoyoArchive'
 
 interface Job {
   controller: AbortController
   status: UpdateStatus
-  installation?: { game: GachaGame; directory: string }
+  installation?: { game: AddonId; directory: string }
   simulated?: boolean
   simulatedStopAt?: number
   /** Timestamp of the last progress broadcast (download throttling). */
@@ -63,10 +66,10 @@ const IDLE = (appId: string): UpdateStatus => ({
   totalBytes: 0
 })
 
-/** Orchestrates game update / pre-download (miHoYo + Arknights). */
+/** Orchestrates game update / pre-download (miHoYo + Arknights + native games). */
 export class UpdateManager {
   private readonly jobs = new Map<string, Job>()
-  private readonly activeInstalls = new Map<string, { job: Job; game: GachaGame; directory: string; finished: Promise<void> }>()
+  private readonly activeInstalls = new Map<string, { job: Job; game: AddonId; directory: string; finished: Promise<void> }>()
   private readonly stopSimulation = new Map<string, () => void>()
   private stopping = false
   private readonly listeners = new Set<(status: UpdateStatus) => void>()
@@ -142,7 +145,9 @@ export class UpdateManager {
     this.stopping = false
   }
 
-  async start(appId: string, mode: UpdateMode, game: GachaGame, gameDir: string): Promise<void> {
+  async start(
+    appId: string, mode: UpdateMode, game: AddonId, gameDir: string, entry?: AppEntry
+  ): Promise<void> {
     if (this.stopping) throw new Error('启动器正在退出')
     let existing = this.jobs.get(appId)
     // Resuming a simulated preview keeps simulating.
@@ -150,9 +155,25 @@ export class UpdateManager {
       this.simulate(appId, mode, existing.simulatedStopAt)
       return
     }
-    if (!gameDir.trim()) throw new Error('请先设置游戏安装目录')
-    const actualDirectory = await realDirectoryPath(resolve(gameDir))
-    if (isFileSystemRoot(actualDirectory)) throw new Error('不能更新磁盘根目录')
+    const native = isNativeGameAddon(game)
+    // Identity V updates its selected idv-login executable; the game install
+    // directory is not required and need not exist.
+    const identityV = isIdentityVAddon(game)
+    if (native && !entry) throw new Error('缺少应用信息，无法更新')
+    if (!native && game !== 'arknights' && !isHoYoUpdateAddon(game)) {
+      throw new Error('这个游戏暂不支持由本启动器更新')
+    }
+    if (identityV && mode === 'preDownload') throw new Error('第三方启动器不支持预下载')
+    if (!gameDir.trim() && !identityV) throw new Error('请先设置游戏安装目录')
+    let actualDirectory = ''
+    if (gameDir.trim()) {
+      // For Identity V a stale/nonexistent game directory must not block the
+      // idv-login update; keep the resolved path for conflict checks only.
+      actualDirectory = identityV
+        ? await realDirectoryPath(resolve(gameDir)).catch(() => resolve(gameDir))
+        : await realDirectoryPath(resolve(gameDir))
+    }
+    if (actualDirectory && isFileSystemRoot(actualDirectory)) throw new Error('不能更新磁盘根目录')
     const directory = actualDirectory.toLowerCase()
     while (!this.stopping) {
       const conflict = [...this.activeInstalls.values()].find(run => directoriesOverlap(run.directory, directory))
@@ -201,10 +222,17 @@ export class UpdateManager {
     try {
       this.emit(status)
       log(`update: start ${mode} for ${appId} (${this.jobs.size} job(s) running)`)
-      if (game === 'arknights') {
+      if (native) {
+        if (!entry) throw new Error('缺少应用信息，无法更新')
+        await this.runNative(entry, mode, actualDirectory, controller, status)
+      } else if (game === 'arknights') {
         await this.runArknights(mode, actualDirectory, controller, status)
       } else {
-        await this.runHoYo(appId, mode, game, actualDirectory, controller, status)
+        // Only the HoYoPlay pipeline may reach the miHoYo downloader; every
+        // native game is dispatched above.
+        const hoyo = hoyoUpdateGame(game)
+        if (!hoyo) throw new Error('这个游戏暂不支持由本启动器更新')
+        await this.runHoYo(appId, mode, hoyo, actualDirectory, controller, status)
       }
       this.clearProgressTimer(job)
       status.phase = 'done'
@@ -340,6 +368,46 @@ export class UpdateManager {
     }))
   }
 
+  /**
+   * Forward a native adapter's partial status into the single task status.
+   * Adapters cannot change the app id / task id / mode, and a late "done" while
+   * the adapter is still running is ignored: only the manager finalizes tasks.
+   */
+  private async runNative(
+    entry: AppEntry, mode: UpdateMode, gameDir: string, controller: AbortController, status: UpdateStatus
+  ): Promise<void> {
+    const apply = (partial: Partial<UpdateStatus>): void => {
+      if (!partial || typeof partial !== 'object') return
+      const previousPhase = status.phase
+      const previousMessage = status.message
+      if (partial.phase === 'downloading' || partial.phase === 'extracting') status.phase = partial.phase
+      if (typeof partial.progress === 'number' && Number.isFinite(partial.progress)) {
+        status.progress = Math.min(1, Math.max(0, partial.progress))
+      }
+      if (typeof partial.downloadedBytes === 'number' && Number.isFinite(partial.downloadedBytes)) {
+        status.downloadedBytes = Math.max(0, partial.downloadedBytes)
+      }
+      if (typeof partial.totalBytes === 'number' && Number.isFinite(partial.totalBytes)) {
+        status.totalBytes = Math.max(0, partial.totalBytes)
+      }
+      if (typeof partial.message === 'string') status.message = partial.message
+      if (status.phase !== previousPhase || status.message !== previousMessage) this.emit(status)
+      else this.emitProgress(status)
+    }
+    await runNativeGameUpdate({
+      directory: gameDir,
+      userData: app.getPath('userData'),
+      mode,
+      signal: controller.signal,
+      onProgress: apply,
+      entry
+    })
+    // A non-cooperative adapter must not turn a cancelled task into a
+    // successful installation. Its return value has no trustworthy completion
+    // state after cancellation, so let the manager finalize the task as paused.
+    controller.signal.throwIfAborted()
+  }
+
   private async runHoYo(_appId: string, mode: UpdateMode, game: HoYoGame, gameDir: string,
     controller: AbortController, status: UpdateStatus): Promise<void> {
     const directory = resolve(gameDir).toLowerCase()
@@ -461,6 +529,7 @@ export class UpdateManager {
     status: UpdateStatus
   ): Promise<void> {
     const { signal } = controller
+    await requireArknightsInstallation(gameDir)
     if (await arknightsRecoveryPending(gameDir)) {
       if (mode !== 'update') throw new Error('请先完成上次中断的明日方舟更新')
       await this.runWorker(arknightsWorkerPath, { type: 'recover', gameDir }, controller, status)

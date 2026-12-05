@@ -10,7 +10,14 @@ export function useDebouncedEntitySave() {
     }
     pending.current.clear()
   }, [])
-  return useCallback((id: string, delay: number, save: () => void): void => {
+  const flush = useCallback((id: string): void => {
+    const task = pending.current.get(id)
+    if (!task) return
+    pending.current.delete(id)
+    window.clearTimeout(task.timer)
+    task.save()
+  }, [])
+  const schedule = useCallback((id: string, delay: number, save: () => void): void => {
     const previous = pending.current.get(id)
     if (previous) window.clearTimeout(previous.timer)
     const task = {
@@ -23,4 +30,5 @@ export function useDebouncedEntitySave() {
     }
     pending.current.set(id, task)
   }, [])
+  return Object.assign(schedule, { flush })
 }

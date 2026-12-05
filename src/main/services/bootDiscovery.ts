@@ -1,0 +1,322 @@
+import { app } from 'electron'
+import { join } from 'node:path'
+import {
+  isGameDiscoveryResult,
+  type GameDiscoveryResult
+} from '@shared/gameDiscovery'
+import type { BootDiscoveryState } from '@shared/bootDiscovery'
+import { currentAppVersion } from './appVersion'
+import { AppStore } from './appStore'
+import { loadJsonSafe, writeFileAtomic } from './atomicFile'
+import { knownPicturesDirectories } from './gameScreenshots'
+import { scanInstalledGames } from './installedGameScan'
+import { log } from './logger'
+
+/**
+ * First-use game lookup on a genuinely fresh profile.
+ *
+ * Only `quick` discovery is ever started here: registry, installed-program
+ * records and fixed known paths. No volume/disk enumeration happens unless the
+ * user explicitly asks for a deep scan later. Candidates are never imported
+ * automatically; the durable receipt lets an interrupted selection continue
+ * without turning a legitimate empty app list into a repeated first-run scan.
+ */
+
+const FILE = 'first-use-discovery.json'
+const MAX_ERROR = 2000
+
+interface BootJournal {
+  schema: 1
+  version: string
+  phase: 'scanning' | 'ready' | 'failed' | 'done' | 'skipped'
+  message: string
+  result: GameDiscoveryResult | null
+  error: string | null
+  reviewed: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+interface ActiveBoot {
+  dataDir: string
+  version: string
+  journal: BootJournal
+}
+
+let active: ActiveBoot | null = null
+let preparation: Promise<BootDiscoveryState> | undefined
+let scanning: Promise<void> | undefined
+let queue = Promise.resolve()
+const listeners = new Set<(state: BootDiscoveryState) => void>()
+
+export function onBootDiscoveryChanged(listener: (state: BootDiscoveryState) => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+function now(): string {
+  return new Date().toISOString()
+}
+
+function messageOf(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR)
+}
+
+function inactive(): BootDiscoveryState {
+  return {
+    active: false,
+    phase: 'inactive',
+    message: '无需首次使用查找',
+    result: null,
+    error: null,
+    reviewed: false
+  }
+}
+
+function pending(journal: BootJournal): boolean {
+  return !journal.reviewed &&
+    (journal.phase === 'scanning' || journal.phase === 'ready' || journal.phase === 'failed')
+}
+
+function publicState(): BootDiscoveryState {
+  if (!active || !pending(active.journal)) return inactive()
+  const journal = active.journal
+  return {
+    active: true,
+    phase: journal.phase,
+    message: journal.message,
+    result: journal.result,
+    error: journal.error,
+    reviewed: journal.reviewed
+  }
+}
+
+function serial<T>(action: () => Promise<T>): Promise<T> {
+  const next = queue.then(action)
+  queue = next.then(() => undefined, () => undefined)
+  return next
+}
+
+function broadcast(): void {
+  if (!listeners.size) return
+  const state = publicState()
+  for (const listener of listeners) listener(state)
+}
+
+async function writeReceipt(dataDir: string, journal: BootJournal): Promise<void> {
+  journal.updatedAt = now()
+  await writeFileAtomic(join(dataDir, FILE), JSON.stringify(journal, null, 2))
+}
+
+async function writeJournal(boot: ActiveBoot): Promise<void> {
+  await writeReceipt(boot.dataDir, boot.journal)
+  broadcast()
+}
+
+function validJournal(value: unknown): value is BootJournal {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const journal = value as Partial<BootJournal>
+  return journal.schema === 1 &&
+    typeof journal.version === 'string' &&
+    (journal.phase === 'scanning' || journal.phase === 'ready' ||
+      journal.phase === 'failed' || journal.phase === 'done' || journal.phase === 'skipped') &&
+    typeof journal.message === 'string' && journal.message.length <= 2000 &&
+    (journal.result === null || isGameDiscoveryResult(journal.result)) &&
+    (journal.error === null || (typeof journal.error === 'string' && journal.error.length <= MAX_ERROR)) &&
+    typeof journal.reviewed === 'boolean' &&
+    typeof journal.createdAt === 'string' && typeof journal.updatedAt === 'string'
+}
+
+function foundMessage(result: GameDiscoveryResult): string {
+  const available = result.candidates.filter(candidate => !candidate.alreadyAdded).length
+  if (!available) return '快速查找完成，没有发现可以添加的游戏。'
+  return `快速查找发现 ${available} 个可添加的游戏，请勾选要导入的项目。`
+}
+
+async function runScan(boot: ActiveBoot, refresh: boolean): Promise<void> {
+  const journal = boot.journal
+  journal.phase = 'scanning'
+  journal.message = '正在核对 Windows 安装记录和常见安装路径…'
+  journal.error = null
+  await serial(() => writeJournal(boot))
+  try {
+    const existingApps = await AppStore.load().then(
+      config => config.apps,
+      error => {
+        log('firstUseDiscovery: could not read the app list before scanning: ' + messageOf(error))
+        return []
+      }
+    )
+    const result = await scanInstalledGames({
+      mode: 'quick',
+      existingApps,
+      picturesDirectories: knownPicturesDirectories(),
+      // A manual retry bypasses a cached registry result; a normal first run
+      // reuses the short-lived cache.
+      refresh
+    })
+    if (!active || active !== boot || journal.phase !== 'scanning' || journal.reviewed) return
+    journal.phase = 'ready'
+    journal.result = result
+    journal.error = null
+    journal.message = foundMessage(result)
+    await serial(() => writeJournal(boot))
+    log(`firstUseDiscovery: ${result.candidates.length} verified candidate(s)`)
+  } catch (error) {
+    if (!active || active !== boot || journal.phase !== 'scanning' || journal.reviewed) return
+    journal.phase = 'failed'
+    journal.error = messageOf(error)
+    journal.message = '快速查找未能完成：' + journal.error
+    await serial(() => writeJournal(boot)).catch(writeError =>
+      log('firstUseDiscovery: could not save the failure: ' + messageOf(writeError))
+    )
+    log('firstUseDiscovery: failed: ' + journal.error)
+  }
+}
+
+function startScan(boot: ActiveBoot, refresh = false): void {
+  if (scanning) return
+  scanning = runScan(boot, refresh)
+    .catch(error => log('firstUseDiscovery: could not start the scan: ' + messageOf(error)))
+    .finally(() => { scanning = undefined })
+}
+
+function createJournal(version: string): BootJournal {
+  const at = now()
+  return {
+    schema: 1,
+    version,
+    phase: 'scanning',
+    message: '正在核对 Windows 安装记录和常见安装路径…',
+    result: null,
+    error: null,
+    reviewed: false,
+    createdAt: at,
+    updatedAt: at
+  }
+}
+
+type Receipt =
+  | { status: 'ok'; journal: BootJournal }
+  | { status: 'missing' }
+  /** An unreadable/corrupt receipt must never be replaced by an automatic scan. */
+  | { status: 'blocked' }
+
+async function readReceipt(dataDir: string): Promise<Receipt> {
+  const loaded = await loadJsonSafe<unknown>(join(dataDir, FILE))
+  if (loaded.status === 'read-error' || loaded.status === 'parse-error') {
+    // Preserve an unreadable/corrupt receipt. Do not start another automatic
+    // scan that could overwrite the only copy of the user's pending choice.
+    log('firstUseDiscovery: receipt is unreadable; automatic lookup skipped')
+    return { status: 'blocked' }
+  }
+  if (loaded.status !== 'ok') return { status: 'missing' }
+  if (!validJournal(loaded.value)) {
+    log('firstUseDiscovery: unsupported receipt retained; automatic lookup skipped')
+    return { status: 'blocked' }
+  }
+  return { status: 'ok', journal: loaded.value }
+}
+
+/**
+ * Persist first-use eligibility **before** startup code can create `config.json`
+ * (the appearance snapshot imports the legacy pointer through `AppStore`).
+ *
+ * This only records the pending lookup; `prepareBootDiscovery` still starts the
+ * scan from its normal startup position. On the next launch the durable receipt
+ * resumes an interrupted initialization even though `config.json` now exists.
+ * Existing or unreadable receipts are left untouched.
+ */
+export function markFirstUseEligibility(fresh: boolean): Promise<void> {
+  if (!app.isPackaged || !fresh) return Promise.resolve()
+  return serial(async () => {
+    if (active && app.getPath('userData') === active.dataDir) return
+    const dataDir = app.getPath('userData')
+    if ((await readReceipt(dataDir)).status !== 'missing') return
+    await writeReceipt(dataDir, createJournal(currentAppVersion()))
+  })
+}
+
+/**
+ * Prepare the one-time first-use lookup. `fresh` must be computed **before**
+ * the app store creates a new config for a fresh profile.
+ */
+export function prepareBootDiscovery(fresh: boolean): Promise<BootDiscoveryState> {
+  if (preparation) return preparation
+  preparation = serial(async () => {
+    if (!app.isPackaged) return inactive()
+    if (active && app.getPath('userData') === active.dataDir) return publicState()
+    const dataDir = app.getPath('userData')
+    const version = currentAppVersion()
+    const receipt = await readReceipt(dataDir)
+    if (receipt.status === 'blocked') return inactive()
+    if (receipt.status === 'ok') {
+      const journal = receipt.journal
+      if (!pending(journal)) return inactive()
+      active = { dataDir, version, journal }
+      if (journal.phase === 'scanning') startScan(active, true)
+      return publicState()
+    }
+    if (!fresh) return inactive()
+    const journal = createJournal(version)
+    const boot = { dataDir, version, journal }
+    active = boot
+    try {
+      await writeReceipt(dataDir, journal)
+    } catch (error) {
+      // Do not leave an in-memory "scanning" state that can never start.
+      if (active === boot) active = null
+      throw error
+    }
+    startScan(boot)
+    return publicState()
+  }).finally(() => { preparation = undefined })
+  return preparation
+}
+
+export async function bootDiscoveryStatus(): Promise<BootDiscoveryState> {
+  if (!active) return prepareBootDiscovery(false)
+  return publicState()
+}
+
+export async function bootDiscoveryRetry(): Promise<BootDiscoveryState> {
+  if (!active) return prepareBootDiscovery(false)
+  const boot = active
+  return serial(async () => {
+    if (!pending(boot.journal) || boot.journal.phase !== 'failed') return publicState()
+    boot.journal.phase = 'scanning'
+    boot.journal.error = null
+    boot.journal.message = '正在重试快速查找…'
+    await writeJournal(boot)
+    startScan(boot, true)
+    return publicState()
+  })
+}
+
+export async function bootDiscoveryReview(): Promise<BootDiscoveryState> {
+  if (!active) return inactive()
+  const boot = active
+  return serial(async () => {
+    if (!pending(boot.journal)) return inactive()
+    boot.journal.reviewed = true
+    boot.journal.phase = 'done'
+    boot.journal.message = boot.journal.result
+      ? '首次使用查找已完成，未勾选的游戏不会自动添加。'
+      : '首次使用查找已完成。'
+    await writeJournal(boot)
+    return inactive()
+  })
+}
+
+export async function bootDiscoverySkip(): Promise<BootDiscoveryState> {
+  if (!active) return inactive()
+  const boot = active
+  return serial(async () => {
+    if (!pending(boot.journal)) return inactive()
+    boot.journal.reviewed = true
+    boot.journal.phase = 'skipped'
+    boot.journal.message = '已跳过首次使用查找，可稍后在欢迎页手动添加游戏。'
+    await writeJournal(boot)
+    return inactive()
+  })
+}

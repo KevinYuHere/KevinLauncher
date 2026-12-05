@@ -1,6 +1,6 @@
 {
   "name": "kevin-launcher",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "KevinLauncher - a multi-application launcher with game add-ons",
   "main": "./out/main/index.js",
   "author": "Kevin",
@@ -10,9 +10,10 @@
     "node": ">=24"
   },
   "scripts": {
-    "predev": "node scripts/build-native-tools.mjs",
-    "prebuild": "node scripts/build-native-tools.mjs",
-    "pretest": "node scripts/build-native-tools.mjs",
+    "build:native": "node scripts/build-native-tools.mjs && node scripts/kevin-hud/build-lens.mjs",
+    "predev": "npm run build:native",
+    "prebuild": "npm run build:native",
+    "pretest": "npm run build:native",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
@@ -29,7 +30,10 @@
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.1",
     "@electron-toolkit/utils": "^3.0.0",
+    "@xmldom/xmldom": "0.9.12",
+    "fflate": "0.8.2",
     "fzstd": "^0.1.1",
+    "postcss": "8.5.28",
     "react-colorful": "^5.8.1"
   },
   "devDependencies": {

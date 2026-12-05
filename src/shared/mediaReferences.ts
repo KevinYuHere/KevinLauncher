@@ -5,7 +5,7 @@ interface ConfigMedia {
   apps: readonly {
     iconFile?: unknown
     backgroundFile?: unknown
-    wallpapers?: readonly { file?: unknown }[]
+    wallpapers?: readonly { file?: unknown; depth?: {layers?: {front?: string; back?: string; mask?: string}} }[]
   }[]
   launcher?: { iconFile?: unknown }
 }
@@ -23,7 +23,10 @@ export function* configMediaReferences(config: ConfigMedia, legacyBackground = f
     if (legacyBackground && entry.backgroundFile != null && entry.wallpapers === undefined) {
       yield ['bg', entry.backgroundFile]
     }
-    for (const wallpaper of entry.wallpapers ?? []) yield ['bg', wallpaper.file]
+    for (const wallpaper of entry.wallpapers ?? []) {
+      yield ['bg', wallpaper.file]
+      for (const file of Object.values(wallpaper.depth?.layers ?? {})) yield ['bg', file]
+    }
   }
   if (config.launcher?.iconFile != null) yield ['brand', config.launcher.iconFile]
 }

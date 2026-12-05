@@ -11,6 +11,11 @@ const hash = window.location.hash
 const viewerMatch = /^#viewer=([^&]+)$/.exec(hash)
 
 async function loadRole(): Promise<React.ReactElement> {
+  if (hash.startsWith('#module=')) {
+    const [owner,id] = decodeURIComponent(hash.slice(8)).split('/')
+    const { FloatingModule } = await import('./theme/moduleRuntime')
+    return <FloatingModule owner={owner} id={id}/>
+  }
   if (viewerMatch) {
     const { default: Viewer } = await import('./Viewer')
     return <Viewer path={decodeURIComponent(viewerMatch[1])} />

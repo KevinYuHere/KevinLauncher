@@ -159,6 +159,22 @@ describe('GachaStore', () => {
     expect(await store.list('old')).toEqual([])
   })
 
+  it.each(['flush', 'add'])('retries the records and their checkpoint together via %s', async (retry) => {
+    const store = new GachaStore()
+    const pull = { ...record('4', ''), game: 'genshin' as const, uid: '100', gachaType: '301' }
+    const checkpoint = {
+      game: 'genshin' as const, uid: '100', pool: '301', boundaryId: '4', completedAt: 10, pages: 2
+    }
+    const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk full'))
+    await expect(store.addWithSync('old', [pull], [checkpoint])).rejects.toThrow('disk full')
+    rename.mockRestore()
+    if (retry === 'add') await store.add('old', [record('5', 'normal')])
+    else await store.flush()
+    const reloaded = new GachaStore()
+    expect(await reloaded.checkpoints('old')).toEqual([checkpoint])
+    expect(await reloaded.count('old', 'genshin')).toBe(1)
+  })
+
   it('keeps valid records when the optional sync section is malformed', async () => {
     const store = new GachaStore()
     const file = join(root, 'gacha', 'old.json')

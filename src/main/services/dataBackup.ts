@@ -1,7 +1,8 @@
 import { app } from 'electron'
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { BACKUP_DIR_NAME, isTransientEntry, migrateData, PREVIOUS_BACKUP_DIR_NAME } from './dataDir'
+import { renameWithRetry } from './atomicFile'
+import { BACKUP_DIR_NAME, migrateData, PREVIOUS_BACKUP_DIR_NAME } from './dataDir'
 import { hasPersistedSettings, verifySnapshot } from './settingsBackup'
 import { log } from './logger'
 
@@ -18,22 +19,6 @@ import { log } from './logger'
 
 let backupQueue = Promise.resolve()
 const CANDIDATE_PREFIX = `${BACKUP_DIR_NAME}.new-`
-
-/** Additional space for the new snapshot while the existing slot stays valid. */
-export async function estimateBackupBytes(directory: string, top = true): Promise<number> {
-  let total = 0
-  const entries = await fs.readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (top && error.code === 'ENOENT') return []
-    throw error
-  })
-  for (const entry of entries) {
-    if (top && isTransientEntry(entry.name) || entry.isFile() && entry.name.endsWith('.tmp')) continue
-    const file = join(directory, entry.name)
-    if (entry.isDirectory()) total += await estimateBackupBytes(file, false)
-    else if (entry.isFile()) total += (await fs.lstat(file)).size
-  }
-  return total
-}
 
 async function cleanAbandonedCandidates(directory: string): Promise<void> {
   for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
@@ -105,7 +90,7 @@ export async function backupDataDirectory(
       }
       else {
         await verifySnapshot(previous)
-        await fs.rename(previous, slot)
+        await renameWithRetry(previous, slot)
       }
     }
     tmp = await fs.mkdtemp(join(from, `${CANDIDATE_PREFIX}${process.pid}-`))
@@ -118,12 +103,12 @@ export async function backupDataDirectory(
     }
     await verifySnapshot(tmp)
     const hadPrevious = await exists(slot)
-    if (hadPrevious) await fs.rename(slot, previous)
+    if (hadPrevious) await renameWithRetry(slot, previous)
     try {
-      await fs.rename(tmp, slot)
+      await renameWithRetry(tmp, slot)
     } catch (error) {
       if (hadPrevious) {
-        await fs.rename(previous, slot).catch((rollback) => {
+        await renameWithRetry(previous, slot).catch((rollback) => {
           log(`backup: previous snapshot retained in ${previous} (${String(rollback)})`)
         })
       }

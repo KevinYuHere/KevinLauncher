@@ -15,6 +15,8 @@ import {
 } from '@shared/kevinHudMetricText'
 import { normalizeLauncherFontSelection } from '@shared/launcherFonts'
 import type { GlassAppearance, LauncherFontSelection } from '@shared/types'
+import type { ThemeParamValue } from '@shared/themePack'
+import { isAppWorkParameters } from '@shared/themeChoice'
 
 /**
  * Kevin HUD telemetry.
@@ -63,6 +65,8 @@ export interface KevinHudSessionInfo {
   fontFamily?: string | null
   launcherFonts?: LauncherFontSelection | null
   appGlass?: GlassAppearance | null
+  nativeBrand?:string|null
+  appParams?: Record<string, import('@shared/themePack').ThemeParamValue>
   sessionSeconds?: number | null
   totalSeconds?: number | null
 }
@@ -385,6 +389,10 @@ function normalizeSession(session: KevinHudSessionInfo | null | undefined): Kevi
     fontFamily: typeof session.fontFamily === 'string' ? session.fontFamily : null,
     launcherFonts: normalizeLauncherFontSelection(session.launcherFonts),
     appGlass: isRecord(session.appGlass) ? session.appGlass as unknown as GlassAppearance : null,
+    ...(typeof session.nativeBrand==='string' && /^#[\da-f]{6}$/i.test(session.nativeBrand) && {nativeBrand:session.nativeBrand}),
+    ...(isAppWorkParameters(session.appParams) && {
+      appParams: {...(session.appParams as Record<string, ThemeParamValue>)}
+    }),
     sessionSeconds: optionalSeconds(session.sessionSeconds),
     totalSeconds: optionalSeconds(session.totalSeconds)
   }
@@ -1108,6 +1116,9 @@ export class KevinHudMetricsService {
           }
         : {}),
       appGlass: session?.appGlass ?? null,
+      ...(session?.nativeBrand && {nativeBrand:session.nativeBrand}),
+      ...(session?.appParams && Object.keys(session.appParams).length &&
+        {appParams:session.appParams}),
       values: buildKevinHudValues({
         metrics: this.configValue.metrics,
         now: this.now(),

@@ -67,13 +67,70 @@ describe('Starward file transfer', () => {
     expect(Atomics.load(new BigUint64Array(hoyoPortBudget), 0) & 15n).toBe(2n)
   })
 
-  it('writes a resumed range at the local offset inside the selected patch slice', async () => {
-    server.route('/patch', { body: '0123456789' })
+  it.each(['honor', 'wrong-start'] as const)('appends a resumed patch slice when the CDN reports %s', async range => {
+    server.route('/patch', { body: '0123456789', range })
     const path = join(directory, 'patch_4')
     await fs.writeFile(path, '45')
     await downloadGameFile({ path, url: server.url + '/patch', size: 4, offset: 4 })
     expect(await fs.readFile(path, 'utf8')).toBe('4567')
     expect(server.requests.map(request => request.range)).toEqual(['bytes=6-7', 'bytes=6-7'])
+  })
+
+  it('re-checks the restart budget before a 200 overwrites the retained prefix', async () => {
+    server.route('/restart-check', { body: '0123456789', range: 'ignore' })
+    const path = join(directory, 'restart-check.tmp')
+    await fs.writeFile(path, '012')
+    const onRestart = vi.fn(async () => {
+      expect(await fs.readFile(path, 'utf8')).toBe('012')
+      throw new Error('空间不足')
+    })
+    await expect(downloadGameFile({
+      path, url: server.url + '/restart-check', size: 10, onRestart
+    })).rejects.toThrow('空间不足')
+    expect(onRestart).toHaveBeenCalledOnce()
+    expect(await fs.readFile(path, 'utf8')).toBe('012')
+  })
+
+  it('keeps the retained prefix when a 200 body disconnects during the restart', async () => {
+    Atomics.store(new BigUint64Array(hoyoPortBudget), 0, (BigInt(Date.now() + 60_000) << 4n) + 10n)
+    server.route('/restart-break', {
+      body: '0123456789', range: 'ignore', interrupt: { after: 4, mode: 'disconnect', delayMs: 150 }
+    })
+    const path = join(directory, 'restart-break.tmp')
+    await fs.writeFile(path, '012')
+    await expect(downloadGameFile({
+      path, url: server.url + '/restart-break', size: 10
+    })).rejects.toThrow()
+    expect(await fs.readFile(path, 'utf8')).toBe('0123')
+
+    server.route('/restart-break', { body: '0123456789' })
+    await downloadGameFile({ path, url: server.url + '/restart-break', size: 10 })
+    expect(await fs.readFile(path, 'utf8')).toBe('0123456789')
+    expect(server.requests.map(request => request.range)).toEqual(['bytes=3-', 'bytes=4-'])
+  })
+
+  it('rejects a 200 response for a nonzero patch offset without touching the slice', async () => {
+    server.route('/patch-ignore', { body: '0123456789', range: 'ignore' })
+    const path = join(directory, 'patch-ignore_4')
+    await fs.writeFile(path, '45')
+    await expect(downloadGameFile({
+      path, url: server.url + '/patch-ignore', size: 4, offset: 4
+    })).rejects.toThrow('Range')
+    expect(await fs.readFile(path, 'utf8')).toBe('45')
+    expect(server.requests.map(request => request.range)).toEqual(['bytes=6-7', 'bytes=6-7'])
+  })
+
+  it('rejects a short response and resumes it instead of treating it as complete', async () => {
+    server.route('/short', { body: '012' }, { body: '012' })
+    const path = join(directory, 'short.tmp')
+    await expect(downloadGameFile({ path, url: server.url + '/short', size: 5 }))
+      .rejects.toThrow('不完整')
+    expect(await fs.readFile(path, 'utf8')).toBe('012')
+
+    server.route('/short', { body: '01234' }, { body: '01234' })
+    await downloadGameFile({ path, url: server.url + '/short', size: 5 })
+    expect(await fs.readFile(path, 'utf8')).toBe('01234')
+    expect(server.requests.map(request => request.range)).toEqual([null, null, 'bytes=3-', 'bytes=3-'])
   })
 
   it('keeps a partial download after cancellation and resumes it on the next task', async () => {

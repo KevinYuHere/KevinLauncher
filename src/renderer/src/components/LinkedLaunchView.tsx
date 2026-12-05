@@ -101,7 +101,7 @@ export default function LinkedLaunchView({
   }
 
   return (
-    <div className="page" ref={pageRef}>
+    <div className="page linked-page" ref={pageRef}>
       <div className="page-header">
         <div>
           <h1 className="page-title">关联启动</h1>

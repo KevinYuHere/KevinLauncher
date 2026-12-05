@@ -42,7 +42,7 @@ function luminance(hex){
   return .2126*r+.7152*g+.0722*b
 }
 function colors(root){
-  const tokens={brand:'#3a67ea',fg:'#eef3fb',fg2:'#b9c3da',fg3:'#94a4c5','chrome-fg':'#eef3fb','chrome-fg2':'#b9c3da',glass:'#141c38',rim:'#44c4d8',sheen:'#f4df58'}
+  const tokens={brand:'#3778e5',fg:'#eef7ff',fg2:'#b9c3da',fg3:'#94a4c5','chrome-fg':'#eef7ff','chrome-fg2':'#b9c3da',glass:'#0b1d2e',rim:'#65d4ff',sheen:'#d6b96f'}
   const select=node('select',null,{'aria-label':'设计令牌'})
   for(const key of Object.keys(tokens))select.append(node('option',key,{value:key}))
   const picker=node('input',null,{type:'color','aria-label':'令牌颜色'})

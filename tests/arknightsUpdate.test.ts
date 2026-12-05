@@ -11,6 +11,7 @@ import {
   writeAkPredownloadState
 } from '../src/main/update/arknightsUpdate'
 import { arknightsFullVolumes } from '../src/main/update/arknightsPackages'
+import { akStageFiles, arknightsRecoveryPending, createArknightsCommit, finishArknightsCommit } from '../src/main/update/arknightsCommit'
 
 /** Same AES key/IV the Arknights client uses for `config.ini`. */
 const KEY = Buffer.from([
@@ -25,6 +26,12 @@ async function writeConfigIni(dir: string, version: string): Promise<void> {
   const cipher = createCipheriv('aes-256-cbc', KEY, IV)
   const body = Buffer.concat([cipher.update(`[Game]\nversion=${version}\n`), cipher.final()])
   await fs.writeFile(join(dir, 'config.ini'), body)
+}
+
+async function writeInstalledGame(dir: string, version: string): Promise<void> {
+  await fs.mkdir(join(dir, 'Arknights_Data'))
+  await fs.writeFile(join(dir, 'Arknights.exe'), 'game')
+  await writeConfigIni(dir, version)
 }
 
 const response = {
@@ -118,10 +125,38 @@ describe('getArknightsLatest', () => {
 })
 
 describe('getArknightsUpdateInfo', () => {
+  it('refuses an Endfield installation with a readable Hypergryph version file', async () => {
+    const dir = await fs.mkdtemp(join(tmpdir(), 'kl-ak-other-game-'))
+    try {
+      const fetch = vi.fn(async () => Response.json(response))
+      vi.stubGlobal('fetch', fetch)
+      await writeConfigIni(dir, '1.7.2')
+      await fs.writeFile(join(dir, 'Endfield.exe'), '')
+      await fs.mkdir(join(dir, 'Endfield_Data'))
+      expect(await getArknightsUpdateInfo(dir)).toMatchObject({ supported: false, hasUpdate: false })
+      expect(fetch).not.toHaveBeenCalled()
+    } finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('keeps a newer installed version when recovering an older commit', async () => {
+    const dir = await fs.mkdtemp(join(tmpdir(), 'kl-ak-stale-'))
+    try {
+      const stage = await akStageFiles(dir)
+      await fs.mkdir(stage, { recursive: true })
+      await writeConfigIni(dir, '79.0.0')
+      await writeConfigIni(stage, '78.0.0')
+      await fs.writeFile(join(dir, 'data.bin'), 'newer')
+      await fs.writeFile(join(stage, 'data.bin'), 'older')
+      await createArknightsCommit(dir, '78.0.0', [])
+      await expect(finishArknightsCommit(dir)).rejects.toThrow(/低于已安装版本/)
+      expect(await fs.readFile(join(dir, 'data.bin'), 'utf8')).toBe('newer')
+      expect(await arknightsRecoveryPending(dir)).toBe(true)
+    } finally { await fs.rm(dir, { recursive: true, force: true }) }
+  })
   it('reports the incremental download size', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(response))))
     const dir = await fs.mkdtemp(join(tmpdir(), 'kl-akinfo-'))
-    await writeConfigIni(dir, '77.0.0')
+    await writeInstalledGame(dir, '77.0.0')
     const info = await getArknightsUpdateInfo(dir)
     expect(info.hasUpdate).toBe(true)
     expect(info.latestVersion).toBe('78.0.0')
@@ -135,7 +170,7 @@ describe('getArknightsUpdateInfo', () => {
       vi.fn(async () => new Response(JSON.stringify(preDownloadResponse)))
     )
     const dir = await fs.mkdtemp(join(tmpdir(), 'kl-akpre-'))
-    await writeConfigIni(dir, '78.0.0')
+    await writeInstalledGame(dir, '78.0.0')
     const info = await getArknightsUpdateInfo(dir)
     expect(info.currentVersion).toBe('78.0.0')
     expect(info.preDownloadVersion).toBe('79.0.0')
@@ -151,7 +186,7 @@ describe('getArknightsUpdateInfo', () => {
       vi.fn(async () => new Response(JSON.stringify(preDownloadResponse)))
     )
     const dir = await fs.mkdtemp(join(tmpdir(), 'kl-akpre2-'))
-    await writeConfigIni(dir, '79.0.0')
+    await writeInstalledGame(dir, '79.0.0')
     const info = await getArknightsUpdateInfo(dir)
     expect(info.preDownloadVersion).toBeNull()
     await fs.rm(dir, { recursive: true, force: true })
@@ -182,7 +217,7 @@ describe('arknights predownload state', () => {
       vi.fn(async () => new Response(JSON.stringify(preDownloadResponse)))
     )
     const dir = await fs.mkdtemp(join(tmpdir(), 'kl-akdone-'))
-    await writeConfigIni(dir, '78.0.0')
+    await writeInstalledGame(dir, '78.0.0')
     await writeAkPredownloadState(dir, { version: '79.0.0', ready: true, total: 1, parts: [] })
     const info = await getArknightsUpdateInfo(dir)
     expect(info.preDownloadFinished).toBe(true)

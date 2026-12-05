@@ -1,11 +1,12 @@
 import { promises as fs } from 'fs'
 import { join, basename } from 'path'
-import { createDecipheriv } from 'crypto'
 import type { UpdateInfo } from '@shared/types'
 import { compareVersions } from '@shared/version'
 import { writeFileAtomic } from '../services/atomicFile'
 import { arknightsRecoveryPending } from './arknightsCommit'
-import { arknightsFileName, arknightsPath } from './arknightsPaths'
+import { arknightsFileName, arknightsPath, requireArknightsInstallation } from './arknightsPaths'
+import { readArknightsVersion as readLocalVersion } from './hypergryphConfig'
+export { readLocalVersion }
 
 const API_URL = 'https://launcher.hypergryph.com/api/proxy/batch_proxy'
 const APP_CODE = 'GzD1CpaWgmSq1wew'
@@ -14,14 +15,6 @@ const CHANNEL = '1'
 const SUB_CHANNEL = '1'
 const SEQ = '5'
 
-/** AES-256-CBC key/IV used by the Arknights client for its config files. */
-const AES_KEY = Buffer.from([
-  0xc0, 0xf3, 0x0e, 0x1c, 0xe7, 0x63, 0xbb, 0xc2, 0x1c, 0xc3, 0x55, 0xa3, 0x43, 0x03, 0xac, 0x50,
-  0x39, 0x94, 0x44, 0xbf, 0xf6, 0x8c, 0x4a, 0x22, 0xaf, 0x39, 0x8c, 0x0a, 0x16, 0x6e, 0xe1, 0x43
-])
-const AES_IV = Buffer.from([
-  0x33, 0x46, 0x78, 0x61, 0x19, 0x27, 0x50, 0x64, 0x95, 0x01, 0x93, 0x72, 0x64, 0x60, 0x84, 0x00
-])
 
 export interface AkPack {
   url: string
@@ -91,27 +84,6 @@ interface RawResponse {
   }[]
 }
 
-/** Decrypt an Arknights config file (AES-256-CBC) to a UTF-8 string. */
-function decryptConfig(buffer: Buffer): string {
-  try {
-    const decipher = createDecipheriv('aes-256-cbc', AES_KEY, AES_IV)
-    return Buffer.concat([decipher.update(buffer), decipher.final()]).toString('utf8')
-  } catch {
-    return ''
-  }
-}
-
-/** Read the installed client version from `<gameDir>/config.ini`. */
-export async function readLocalVersion(gameDir: string): Promise<string> {
-  try {
-    const raw = await fs.readFile(await arknightsPath(gameDir, 'config.ini'))
-    const text = decryptConfig(raw)
-    const match = /(?:^|\n)\s*version\s*=\s*([^\r\n]+)/i.exec(text)
-    return match ? match[1].trim() : ''
-  } catch {
-    return ''
-  }
-}
 
 export async function getArknightsLatest(localVersion: string, signal?: AbortSignal): Promise<AkLatest> {
   const body = {
@@ -243,6 +215,7 @@ export async function getArknightsUpdateInfo(gameDir: string): Promise<UpdateInf
   }
   try {
     if (!gameDir) throw new Error('请先设置游戏安装目录')
+    await requireArknightsInstallation(gameDir)
     if (await arknightsRecoveryPending(gameDir)) {
       info.hasUpdate = true
       info.message = '上次更新中断，继续更新后可启动游戏'

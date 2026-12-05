@@ -35,7 +35,7 @@ describe('specialTheme', () => {
   })
 
   it('keeps a stable, grouped area registry', () => {
-    expect(SPECIAL_AREAS.length).toBe(28)
+    expect(SPECIAL_AREAS.length).toBe(27)
     const ids = new Set(SPECIAL_AREAS.map((area) => area.id))
     expect(ids.size).toBe(SPECIAL_AREAS.length)
     for (const group of SPECIAL_AREA_GROUPS) {

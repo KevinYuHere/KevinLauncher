@@ -2,7 +2,8 @@
   "name": "截图手记",
   "state": {
     "caption": "",
-    "saved": 0
+    "saved": 0,
+    "goal": 8
   },
   "elements": [
     {
@@ -16,6 +17,12 @@
       "kind": "value",
       "text": "已整理组数",
       "bind": "saved"
+    },
+    {
+      "id": "goal",
+      "kind": "value",
+      "text": "整理目标",
+      "bind": "goal"
     },
     {
       "id": "record",

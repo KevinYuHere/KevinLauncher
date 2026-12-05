@@ -5,6 +5,7 @@ import type {
   AppEntry, AppSettingsPatch, FeatureIntro, LauncherSettings, LinkedLaunch, ThemePolicy
 } from '@shared/types'
 import { APP_SETTINGS_FIELDS, LAUNCHER_BEHAVIOR_FIELDS } from '@shared/types'
+import { isAppWorkParameters } from '@shared/themeChoice'
 import { currentWallpaper } from '@shared/appEntry'
 import { DataError } from '@shared/dataErrors'
 import { normalizeLauncherFontFamily, resolveLauncherFonts } from '@shared/launcherFonts'
@@ -16,7 +17,7 @@ import {
 } from '@shared/specialTheme'
 import { parseJsonLenient, writeFileAtomic } from './atomicFile'
 import { BACKUP_DIR_NAME, PREVIOUS_BACKUP_DIR_NAME } from './dataDir'
-import { ConfigValidationError, normalizeLauncherConfig, validateLauncherConfig, type LauncherConfig } from './configValidation'
+import { ConfigValidationError, normalizeLauncherConfig, retireRemovedOfficialSettings, validateLauncherConfig, type LauncherConfig } from './configValidation'
 import { collectOrphanMedia, collectReplacedMedia } from './mediaFiles'
 import { openJsonStore } from './jsonStore'
 import { configureRateLimit } from './rateLimit'
@@ -113,6 +114,7 @@ async function restoreConfig(file: string, freshQuarantine?: string): Promise<La
     let config: LauncherConfig
     try {
       config = normalizeLauncherConfig(parseJsonLenient(await fs.readFile(source, 'utf8')))
+      retireRemovedOfficialSettings(config)
     } catch {
       continue
     }
@@ -128,12 +130,16 @@ async function readConfig(file: string): Promise<LauncherConfig> {
   const result = await openJsonStore<unknown>(file, () => structuredClone(DEFAULT_CONFIG), 'appStore')
   if (!result.writable) throw new DataError('READ_FAILED', '启动器配置读取失败，已暂停写入', result.error)
   let config: LauncherConfig
+  let needsWrite = result.status !== 'ok'
   if (result.status === 'ok') {
     config = normalizeLauncherConfig(result.data)
   } else {
     const restored = await restoreConfig(file, result.quarantinePath)
     if (restored) {
       config = restored
+      // A recovered snapshot may itself contain retired selections; persist the
+      // sanitized copy so a later crash cannot restore them again.
+      needsWrite = true
     } else {
       const hasQuarantine = result.quarantinePath !== undefined ||
         (await quarantineCandidates(file)).length > 0
@@ -141,7 +147,8 @@ async function readConfig(file: string): Promise<LauncherConfig> {
       config = normalizeLauncherConfig(result.data)
     }
   }
-  if (result.status !== 'ok' || (result.data as LauncherConfig).version !== CURRENT_VERSION) {
+  if (retireRemovedOfficialSettings(config)) needsWrite = true
+  if (needsWrite || (result.data as LauncherConfig).version !== CURRENT_VERSION) {
     await writeConfig(file, config)
   }
   state = { file, config }
@@ -242,9 +249,23 @@ export class AppStore {
         Object.keys(patch).some((key) => !(APP_SETTINGS_FIELDS as readonly string[]).includes(key))) {
       throw new Error('应用设置字段无效')
     }
+    if (Object.hasOwn(patch, 'themeWorkParams') && !isAppWorkParameters(patch.themeWorkParams, true)) {
+      throw new Error('应用特效参数格式或范围无效')
+    }
     return this.mutateApp(appId, async (entry) => {
       await prepare?.(entry)
-      Object.assign(entry, patch)
+      const { themeWorkParams, ...fields } = patch
+      Object.assign(entry, fields)
+      if (themeWorkParams) {
+        const saved = { ...entry.themeWorkParams }
+        for (const [key, value] of Object.entries(themeWorkParams)) {
+          if (value === null) delete saved[key]
+          else saved[key] = value
+        }
+        if (!isAppWorkParameters(saved)) throw new Error('应用特效参数超过可保存范围')
+        if (Object.keys(saved).length) entry.themeWorkParams = saved
+        else delete entry.themeWorkParams
+      }
     })
   }
 
@@ -402,9 +423,11 @@ function launcherSettings(settings: LauncherConfig['launcher']): LauncherSetting
     afterLaunch: settings?.afterLaunch ?? 'none',
     autoStart: settings?.autoStart ?? 'off',
     sidebarMaterial: settings?.sidebarMaterial ?? true,
+    sceneAtmosphere: settings?.sceneAtmosphere ?? 'none',
     updateChannel: settings?.updateChannel === 'beta' ? 'beta' : 'stable',
     downloadLimitMbps: settings?.downloadLimitMbps ?? 0,
     themeAreas: settings?.themeAreas ?? {},
+    legacyClickWork: settings?.legacyClickWork,
     themeLocks: settings?.themeLocks ?? {},
     themePolicyVersion: settings?.themePolicyVersion ?? null,
     themePolicyApplied: appliedVersionHistory(settings?.themePolicyApplied, settings?.themePolicyVersion),

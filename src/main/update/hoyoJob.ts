@@ -23,7 +23,7 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
   const config = await getGameConfig(game, signal)
   if (!config) throw new Error('未找到该游戏的启动器配置')
   const flow = downloadMode(config)
-  const audio = await detectAudioLanguages(game, dir)
+  const audio = await detectAudioLanguages(game, dir, config)
   const scenario = await getScenario(dir, config)
   const predownload = mode === 'preDownload'
   const steps: HoYoStep[] = [ctx => prepareGameDirectory(dir, config, audio, scenario, ctx.signal)]
@@ -44,8 +44,11 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
   try {
     if (flow === 'chunk') {
       const branches = await getGameBranches(game, signal)
-      const target = predownload ? branches.preDownload : branches.main
-      if (!branches.main || !target) throw new Error('未找到对应的游戏分支')
+      if (!branches.main) throw new Error('未找到对应的游戏分支')
+      // A pre-download exists only when the official branch response carries a
+      // newer pre_download branch. Never synthesize one from the main branch.
+      if (predownload && !branches.preDownload) throw new Error('官方尚未发布预下载版本')
+      const target = predownload ? branches.preDownload! : branches.main
       const warm = await getSophonBuild(branches.main, undefined, signal)
       const { ignoreFields, blacklist } = await selectionFiles(game, dir, config)
       version = target.tag

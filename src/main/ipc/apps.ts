@@ -24,6 +24,10 @@ import { currentWallpaper, defaultLaunchMethod, isVideoFile } from '@shared/appE
 import { normalizeLauncherFontFamily } from '@shared/launcherFonts'
 import { ADDONS } from '../addons/registry'
 import { AppStore } from '../services/appStore'
+import { copyAppAppearance } from '../services/copyAppAppearance'
+import { coalescedSave } from '../services/coalescedSave'
+import type { KevinHudConfig } from '@shared/kevinHud'
+import type { AppearanceCopyGroup } from '@shared/types'
 import { applyAutoTheme } from '../services/accent'
 import { BgStore } from '../services/background'
 import { BrandStore } from '../services/brand'
@@ -32,7 +36,11 @@ import { IconStore } from '../services/icon'
 import { applyAutoStart } from '../services/autostart'
 import { applyLauncherIcon } from '../services/appIcon'
 import { setCloseToTray } from '../services/behavior'
-import { resolveScreenshotDirectoryChange } from '../services/mediaAccess'
+import {
+  rememberGalleryDirectory,
+  resolveScreenshotDirectoryChange
+} from '../services/mediaAccess'
+import { suggestScreenshotDirectoryForGame } from '../services/gameScreenshots'
 import { extractAccent } from '../services/theme'
 import { log } from '../services/logger'
 import { broadcast, notifyAppsChanged } from './context'
@@ -52,6 +60,16 @@ function readIconData(dataUrl: string): Buffer {
 }
 
 export function registerAppsIpc(): void {
+  const saveHud = coalescedSave(async (id: string, config: KevinHudConfig) => {
+    const entry = await AppStore.patchApp(id, { kevinHud: config })
+    notifyAppsChanged()
+    return entry
+  })
+  handleIpc('apps:copyAppearance', async (_e, target: string, source: string, group: AppearanceCopyGroup) => {
+    const updated = await copyAppAppearance(target, source, group)
+    notifyAppsChanged()
+    return updated
+  })
   // Export the launcher logs to a user-chosen directory (for support).
   handleIpc('logs:export', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog({
@@ -79,7 +97,21 @@ export function registerAppsIpc(): void {
 
   handleIpc('apps:add', async (_e, input: NewAppEntry) => {
     const now = new Date().toISOString()
-    const screenshotDirectory = await resolveScreenshotDirectoryChange(null, input.screenshotDirectory ?? null)
+    let screenshotDirectory: string | null
+    if (input.useSuggestedScreenshotDirectory === true) {
+      // Re-derive the trust decision here; the renderer only sent the explicit
+      // opt-in. A path from the candidate payload is never used for authorization.
+      screenshotDirectory = await suggestScreenshotDirectoryForGame(
+        input.addonId ?? null,
+        input.gameDirectory ?? null
+      )
+      if (!screenshotDirectory) throw new Error('没有找到可用的游戏截图目录，请手动选择')
+    } else {
+      screenshotDirectory = await resolveScreenshotDirectoryChange(
+        null,
+        input.screenshotDirectory ?? null
+      )
+    }
 
     const methods: LaunchMethod[] = (input.launchMethods ?? []).map((m, index) => ({
       id: randomUUID(),
@@ -151,15 +183,21 @@ export function registerAppsIpc(): void {
       await applyAutoTheme(entry)
       return entry
     })
+    if (screenshotDirectory) rememberGalleryDirectory(entry.id, screenshotDirectory)
     log(`apps: added "${entry.name}" (${methods[0].targetPath})`)
     notifyAppsChanged()
     return created
   })
 
   handleIpc('apps:update', async (_e, id: string, patch: AppSettingsPatch) => {
+    if (patch?.kevinHud && Object.keys(patch).length === 1) return saveHud(id, patch.kevinHud)
     // Validate against the stored entry inside the store queue so a concurrent
     // update cannot make the authorization decision use a stale directory.
     const updated = await AppStore.patchApp(id, patch, async (entry) => {
+      if (patch.themeWorkParams) {
+        const { validateInstalledThemeParams } = await import('../services/themeRegistry')
+        await validateInstalledThemeParams(patch.themeWorkParams, 'app')
+      }
       if (!Object.hasOwn(patch, 'screenshotDirectory')) return
       patch.screenshotDirectory = await resolveScreenshotDirectoryChange(
         entry.screenshotDirectory,
@@ -328,7 +366,10 @@ export function registerAppsIpc(): void {
   )
 
   handleIpc('apps:setLaunchEffect', (_e, appId: string, effect: LaunchEffect) =>
-    changeApp(appId, (entry) => { entry.launchEffect = effect })
+    changeApp(appId, (entry) => {
+      entry.launchEffect = effect
+      entry.launchWork = effect
+    })
   )
 
   handleIpc('apps:setModuleLabel', (_e, appId: string, label: string | null) =>

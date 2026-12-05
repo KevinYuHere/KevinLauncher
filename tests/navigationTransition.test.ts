@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 const css = readFileSync(
   new URL('../src/renderer/src/assets/main.css', import.meta.url),
   'utf8'
-)
+) + readFileSync(new URL('../theme-sdk/official.classics/areas/classics.css', import.meta.url), 'utf8')
 
 function topLevelRule(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

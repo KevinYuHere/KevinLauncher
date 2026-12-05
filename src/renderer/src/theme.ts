@@ -1,6 +1,11 @@
-import { DEFAULT_GLASS_APPEARANCE, type GlassAppearance } from '@shared/types'
-import { updateChromeContrast } from './contrast'
+import {
+  DEFAULT_GLASS_APPEARANCE,
+  type GlassAppearance,
+  type GlassMaterial
+} from '@shared/types'
+import { relativeLuminance, scheduleChromeContrast } from './contrast'
 import { setLiquidMaterial } from './liquidMaterial'
+import { materialTexturePageKey, materialTextureSession } from './theme/textureSession'
 
 function parseHex(hex: string): { r: number; g: number; b: number } | null {
   const match = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim())
@@ -17,15 +22,6 @@ function lighten(hex: string, amount: number): string {
       .toString(16)
       .padStart(2, '0')
   return `#${mix(color.r)}${mix(color.g)}${mix(color.b)}`
-}
-
-/** WCAG relative luminance (0 = black, 1 = white). */
-function relativeLuminance(color: { r: number; g: number; b: number }): number {
-  const channel = (value: number): number => {
-    const s = value / 255
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
-  }
-  return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
 }
 
 /** Default accent (matches the CSS `--brand`), used when an app has no theme colour. */
@@ -56,6 +52,7 @@ export function applyTheme(hex: string | null): void {
     root.style.removeProperty('--brand-line')
     root.style.removeProperty('--on-brand')
     root.style.removeProperty('--on-brand-soft')
+    scheduleChromeContrast()
     return
   }
   const color = parseHex(hex)
@@ -73,6 +70,9 @@ export function applyTheme(hex: string | null): void {
       light ? 'rgba(16, 19, 26, 0.6)' : 'rgba(255, 255, 255, 0.6)'
     )
   }
+  // `--chrome-fg*` above is only the immediate fallback; the sampled wallpaper /
+  // selection contrast must follow the new brand as soon as the frame settles.
+  scheduleChromeContrast()
 }
 
 /** A glass surface token: tint endpoints + the alpha at "no background" / "clear". */
@@ -260,83 +260,115 @@ function moleculeDataUri(grain: number, angle: number): string {
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
 }
 
-const TEXTURE_SELECTOR = [
-  '.glass',
-  '.panel',
-  '.settings',
-  '.modal',
-  '.home-info',
-  '.rail-glass',
-  '.select-menu',
-  '.glass-pop',
-  '.toast',
-  '.launch-drawer',
-  '.rail-pop',
-  '.dl-pop-glass',
-  '.confirm-modal',
-  '.card',
-  '.home-card',
-  '.stat-card',
-  '.gallery-thumb',
-  '.settings-row',
-  '.drawer-opt'
-].join(',')
+/**
+ * The page-scoped texture field lives on `.stage`; global chrome (rail, window
+ * controls, portals) keeps a separate material-only field on <html>. Page keys
+ * change only on navigation / app switches, so live settings previews and fresh
+ * IPC objects reuse the exact same field.
+ */
+const CHROME_TEXTURE_PAGE = materialTexturePageKey(null, 'chrome')
 
-let scattered = new WeakSet<HTMLElement>()
+let texturePage = CHROME_TEXTURE_PAGE
+let texturePageElement: HTMLElement | null = null
+let textureMaterial: GlassMaterial = DEFAULT_GLASS_APPEARANCE.material
+let textureGrain = DEFAULT_GLASS_APPEARANCE.grain
+let chromeTextureSignature = ''
+let pageTextureSignature = ''
+
+const TEXTURE_TOKENS = [
+  '--glass-sheen',
+  '--glass-repeat',
+  '--glass-size',
+  '--glass-texture-x',
+  '--glass-texture-y'
+] as const
+
+function setTextureToken(target: HTMLElement, name: string, value: string): void {
+  if (target.style.getPropertyValue(name) !== value) target.style.setProperty(name, value)
+}
 
 /**
- * Give every textured surface its own random tile origin — each card, panel and
- * popup gets a different one. Elements are only scattered once per material
- * application, so a click or a re-render never makes the texture jump.
+ * Write one texture field to a scope element. `grain` only changes the alpha
+ * inside the SVG; the angle and tile origin come from the session seed, page and
+ * material, so changing intensity never moves the pattern.
  */
-export function scatterTextureOffsets(roots?: ParentNode): void {
-  const nodes = roots
-    ? Array.from(roots.querySelectorAll<HTMLElement>(TEXTURE_SELECTOR))
-    : Array.from(document.querySelectorAll<HTMLElement>(TEXTURE_SELECTOR))
-  for (const el of nodes) {
-    if (scattered.has(el)) continue
-    scattered.add(el)
-    el.style.backgroundPosition = `${Math.round(Math.random() * 900)}px ${Math.round(
-      Math.random() * 900
-    )}px`
+function writeTextureField(
+  target: HTMLElement,
+  material: GlassMaterial,
+  grain: number,
+  page: string
+): void {
+  const angle = materialTextureSession.angle(material, page)
+  if (material === 'mica' && grain > 0) {
+    setTextureToken(target, '--glass-sheen', grainDataUri(grain))
+    setTextureToken(target, '--glass-repeat', 'repeat')
+    setTextureToken(target, '--glass-size', '140px 140px')
+  } else if (material === 'starfrost') {
+    setTextureToken(target, '--glass-sheen', frostDataUri(grain, angle))
+    setTextureToken(target, '--glass-repeat', 'repeat')
+    setTextureToken(target, '--glass-size', '360px 360px')
+  } else if (material === 'astral') {
+    setTextureToken(target, '--glass-sheen', moleculeDataUri(grain, angle))
+    setTextureToken(target, '--glass-repeat', 'repeat')
+    setTextureToken(target, '--glass-size', '900px 900px')
+  } else if (material === 'shine') {
+    setTextureToken(target, '--glass-sheen', SHEEN)
+    setTextureToken(target, '--glass-repeat', 'no-repeat')
+    setTextureToken(target, '--glass-size', 'cover')
+  } else {
+    setTextureToken(target, '--glass-sheen', 'none')
+    setTextureToken(target, '--glass-repeat', 'no-repeat')
+    setTextureToken(target, '--glass-size', 'auto')
   }
+
+  const offset = materialTextureSession.offset(material, page)
+  setTextureToken(target, '--glass-texture-x', `${offset.x}px`)
+  setTextureToken(target, '--glass-texture-y', `${offset.y}px`)
 }
 
-/** A new material / rotation invalidates every previous offset. */
-export function resetTextureScatter(): void {
-  scattered = new WeakSet()
+function clearTextureField(target: HTMLElement): void {
+  for (const name of TEXTURE_TOKENS) target.style.removeProperty(name)
+}
+
+/** Rebuild the current page's field only when its inputs changed. */
+function applyPageTexture(): void {
+  const element = texturePageElement
+  if (!element) {
+    pageTextureSignature = ''
+    return
+  }
+  const signature = `${textureMaterial}|${textureGrain}|${texturePage}`
+  if (signature === pageTextureSignature) return
+  pageTextureSignature = signature
+  writeTextureField(element, textureMaterial, textureGrain, texturePage)
+}
+
+/** Global chrome follows the material, not the current page. */
+function applyChromeTexture(): void {
+  const signature = `${textureMaterial}|${textureGrain}`
+  if (signature === chromeTextureSignature) return
+  chromeTextureSignature = signature
+  writeTextureField(
+    document.documentElement,
+    textureMaterial,
+    textureGrain,
+    CHROME_TEXTURE_PAGE
+  )
 }
 
 /**
- * Scatter only surfaces that appear later (page switch, dialog, dropdown).
- * The observer ignores pure re-renders and never re-randomises an existing
- * surface, which used to make the material flash on every click.
+ * Re-anchor the texture to a logical page (app + view). The page element owns
+ * the inherited CSS variables; returning to a page reproduces its original
+ * field. Global chrome keeps its own stable material field.
  */
-let textureObserver: MutationObserver | null = null
-export function installTextureScatter(): void {
-  if (textureObserver) return
-  let timer = 0
-  textureObserver = new MutationObserver((mutations) => {
-    const material = document.documentElement.dataset.material
-    if (material !== 'starfrost' && material !== 'astral') return
-    let found = false
-    for (const mutation of mutations) {
-      for (const node of mutation.addedNodes) {
-        if (
-          node instanceof HTMLElement &&
-          (node.matches(TEXTURE_SELECTOR) || node.querySelector(TEXTURE_SELECTOR))
-        ) {
-          found = true
-          break
-        }
-      }
-      if (found) break
-    }
-    if (!found) return
-    window.clearTimeout(timer)
-    timer = window.setTimeout(() => scatterTextureOffsets(), 90)
-  })
-  textureObserver.observe(document.body, { childList: true, subtree: true })
+export function applyMaterialTexturePage(page: string, element: HTMLElement | null): void {
+  if (element !== texturePageElement) {
+    if (texturePageElement) clearTextureField(texturePageElement)
+    texturePageElement = element
+    pageTextureSignature = ''
+  }
+  texturePage = page
+  applyPageTexture()
 }
 
 /**
@@ -390,40 +422,20 @@ export function applyGlass(appearance: GlassAppearance | null | undefined): void
   root.dataset.material = material
   root.style.colorScheme = lightUi ? 'light' : 'dark'
 
-  // Every textured material gets a fresh random rotation and, below, a random
-  // per-surface offset, so two surfaces on one page never look like a copy.
-  const angle = Math.round(Math.random() * 360)
-  // Surface texture: cloud/mica grain, star-frost shards, or the shine light band.
-  if (material === 'mica' && grain > 0) {
-    root.style.setProperty('--glass-sheen', grainDataUri(grain))
-    root.style.setProperty('--glass-repeat', 'repeat')
-    root.style.setProperty('--glass-size', '140px 140px')
-  } else if (material === 'starfrost') {
-    root.style.setProperty('--glass-sheen', frostDataUri(grain, angle))
-    root.style.setProperty('--glass-repeat', 'repeat')
-    root.style.setProperty('--glass-size', '360px 360px')
-  } else if (material === 'astral') {
-    root.style.setProperty('--glass-sheen', moleculeDataUri(grain, angle))
-    root.style.setProperty('--glass-repeat', 'repeat')
-    root.style.setProperty('--glass-size', '900px 900px')
-  } else if (material === 'shine') {
-    root.style.setProperty('--glass-sheen', SHEEN)
-    root.style.setProperty('--glass-repeat', 'no-repeat')
-    root.style.setProperty('--glass-size', 'cover')
-  } else {
-    root.style.setProperty('--glass-sheen', 'none')
-    root.style.setProperty('--glass-repeat', 'no-repeat')
-    root.style.setProperty('--glass-size', 'auto')
-  }
-  if (material === 'starfrost' || material === 'astral') {
-    resetTextureScatter()
-    scatterTextureOffsets()
-  }
+  // Texture: cloud/mica grain, star-frost shards, or the shine light band. The
+  // angle and tile origin are deterministic for this launch + page + material,
+  // so a slider drag or an IPC refresh never re-randomises the pattern.
+  textureMaterial = material
+  textureGrain = grain
+  applyChromeTexture()
+  applyPageTexture()
 
   // Liquid/shine need a per-surface SVG refraction filter (size + corner radius
   // dependent), so they are driven imperatively rather than by a CSS token.
   setLiquidMaterial({ ...{ ...DEFAULT_GLASS_APPEARANCE, ...appearance } })
 
   // The over-background foreground depends on the scrim (brightness) — recompute.
-  requestAnimationFrame(() => updateChromeContrast())
+  // Coalesced: dragging the brightness/opacity sliders must not resample the
+  // wallpaper on every rAF.
+  scheduleChromeContrast()
 }

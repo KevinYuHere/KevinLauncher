@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import type { UninstallerInfo } from '@shared/types'
 import { failureText, formatBytes } from '../format'
+import Checkbox from './Checkbox'
+import { Aurora } from './Installer'
 
 /**
  * Self-drawn uninstaller, opened by `KevinLauncher.exe --uninstall` — which is
@@ -42,12 +44,7 @@ export default function Uninstaller(): ReactElement {
 
   return (
     <div className="setup">
-      <div className="setup-aurora" aria-hidden="true">
-        <span className="aurora-a" />
-        <span className="aurora-b" />
-        <span className="aurora-c" />
-        <div className="setup-grid" />
-      </div>
+      <Aurora />
       <div className="setup-drag" />
 
       <header className="setup-top">
@@ -92,19 +89,18 @@ export default function Uninstaller(): ReactElement {
               </li>
             </ul>
 
-            <label className="setup-check">
-              <input
-                type="checkbox"
+            <div className="setup-check">
+              <Checkbox
                 checked={keepUserData}
-                onChange={(e) => setKeepUserData(e.target.checked)}
+                onChange={setKeepUserData}
+                label={<>
+                  保留用户数据{info
+                    ? `（${formatBytes(info.dataSize)}，含应用列表、使用时长、抽卡记录、图标与壁纸）`
+                    : '（正在计算大小…）'}
+                  {info && <em className="setup-check-path">{info.dataDir}</em>}
+                </>}
               />
-              <span>
-                保留用户数据{info
-                  ? `（${formatBytes(info.dataSize)}，含应用列表、使用时长、抽卡记录、图标与壁纸）`
-                  : '（正在计算大小…）'}
-                {info && <em className="setup-check-path">{info.dataDir}</em>}
-              </span>
-            </label>
+            </div>
             <p className="setup-note">默认保留。重新安装后可继续使用这些数据。</p>
 
             {!keepUserData && (
@@ -118,7 +114,7 @@ export default function Uninstaller(): ReactElement {
           <section className="setup-panel">
             <h1 className="setup-title-lg">正在卸载</h1>
             <p className="setup-sub">请不要关闭此窗口。移交完成后程序会自动退出。</p>
-            <div className="setup-bar">
+            <div className="setup-bar" role="progressbar" aria-label="卸载进度">
               <span className="setup-bar-indeterminate" />
             </div>
             <div className="setup-meta">

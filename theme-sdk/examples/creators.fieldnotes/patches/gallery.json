@@ -1,0 +1,5 @@
+{
+  "target": "page.gallery.body",
+  "op": "before",
+  "module": "caption"
+}

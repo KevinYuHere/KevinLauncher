@@ -76,8 +76,14 @@ it.skipIf(process.platform !== 'win32' || typeof zlib.zstdCompressSync !== 'func
     const script = join(root, 'sophon-worker.mjs')
     await build({ entryPoints: ['src/main/workers/sophonWorker.ts'], outfile: script, format: 'esm', platform: 'node', bundle: true,
       alias: { '@shared': resolve('src/shared') }, external: ['electron', 'node:sqlite'], logLevel: 'silent' })
-    const game = join(await fs.realpath(root), '游戏文件')
-    await fs.mkdir(game)
+    // Keep every component well below MAX_PATH while the private hpatchz
+    // arguments exceed it. Without the extended-length namespace the bundled
+    // ANSI-CRT hpatchz reports ENOENT for the long target path.
+    const game = join(await fs.realpath(root),
+      '中文 空格 目录 ' + '测试'.repeat(30),
+      '游戏 安装 路径 ' + '长目录'.repeat(25),
+      '补丁 验证 目录 ' + '深路径'.repeat(20))
+    await fs.mkdir(game, { recursive: true })
     const source = Buffer.from('old'), output = Buffer.from('changed')
     // A hand-encoded literal HDIFF13. The single RLE instruction describes unmodified literal output bytes.
     const noBase = format === 'empty-base-zstd'

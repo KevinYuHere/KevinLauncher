@@ -5,11 +5,14 @@ import type { PlaySessionRecord } from '../services/playTimeStore'
 import { broadcast, gacha, playTime, runtime, updates } from './context'
 import { isDataRecoveryRequired, runWithDataAccess, withShutdownDataAccess } from './dataAccess'
 import { registerAppsIpc } from './apps'
-import { registerAppearancePresetsIpc } from './appearancePresets'
+import { registerThemeIpc } from './appearance'
+import { registerThemeModulesIpc } from './themeModules'
+import { finishThemeSession } from '../services/themeRegistry'
 import { registerAppUpdateIpc } from './appUpdate'
 import { registerBackupIpc } from './backup'
 import { registerFontsIpc } from './fonts'
 import { cancelGachaFetches, registerGachaIpc } from './gacha'
+import { registerGameHistoryImportIpc } from './gameHistoryImport'
 import { registerGalleryIpc } from './gallery'
 import { registerGameDiscoveryIpc } from './gameDiscovery'
 import { registerHousekeepingIpc } from './housekeeping'
@@ -21,6 +24,8 @@ import { registerMediaIpc } from './media'
 import { registerUpdateIpc } from './update'
 import { registerWallpaperIpc } from './wallpaper'
 import { registerWindowIpc } from './window'
+import { registerUpgradeMigrationIpc } from './upgradeMigration'
+import { registerBootDiscoveryIpc } from './bootDiscovery'
 
 export { appUpdate, registerUpdatePreview, runtime, updates } from './context'
 export { warmUpFonts } from './fonts'
@@ -67,6 +72,7 @@ export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): void
         }
         await beforeDispose?.()
         const disposals = await Promise.allSettled([gacha.dispose(), runtime.dispose()])
+        await finishThemeSession()
         for (const result of disposals) {
           if (result.status === 'rejected') log(`shutdown: service disposal failed (${String(result.reason)})`)
         }
@@ -79,16 +85,20 @@ export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): void
   })
 
   registerAppsIpc()
-  registerAppearancePresetsIpc()
+  registerThemeIpc()
+  registerThemeModulesIpc()
   registerGameDiscoveryIpc()
+  registerBootDiscoveryIpc()
   registerFontsIpc()
   registerKevinHudIpc()
   registerLaunchIpc()
   registerLinkedLaunchIpc()
   registerWallpaperIpc()
   registerMediaIpc()
+  registerUpgradeMigrationIpc()
   registerBackupIpc()
   registerGachaIpc()
+  registerGameHistoryImportIpc()
   registerUpdateIpc()
   registerAppUpdateIpc()
   registerGalleryIpc()

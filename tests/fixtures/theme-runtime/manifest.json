@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.0.0",
+  "id": "tests.runtime",
+  "version": "1.0.0",
+  "name": "独立运行时验收",
+  "author": "KevinLauncher tests",
+  "license": "MIT",
+  "description": "An independently authored third-party package used to exercise the generic renderer, HUD, ambience, material and transition contracts without any retired official package.",
+  "capabilities": ["areas", "materials", "ambience", "effects", "transitions", "hud"]
+}

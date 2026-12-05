@@ -7,13 +7,14 @@ import { dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { shell } from 'electron'
 import {
-  applyPayload, closeRunningInstances, listFiles, normalizeInstallDir, processesUsingInstall, staleFiles,
+  applyPayload, closeRunningInstances, detectInstallation, listFiles, normalizeInstallDir, processesUsingInstall, staleFiles,
   uninstallShortcutCleanup
 } from '../src/main/services/install'
 import {
   directoryIdentity, managedUninstallPaths, startUninstallHelper, uninstallHelperScript
 } from '../src/main/services/uninstall'
 import { psDataLiteral, runPowerShell } from '../src/main/services/powershell'
+import * as powershell from '../src/main/services/powershell'
 import { launcherEntryPath } from '../src/main/services/buildIdentity'
 import { ProcessTree } from '../src/main/services/processTree'
 import { requestLauncherClose } from '../src/main/services/setupProcess'
@@ -57,6 +58,16 @@ describe('staleFiles', () => {
   it('returns nothing when the file set is unchanged', () => {
     expect(staleFiles(['a', 'b'], ['a', 'b'])).toEqual([])
   })
+})
+
+it('discovers an existing Unicode installation using the UTF-8 registry reader', async () => {
+  const dir = join(await temp(), '中文 目录 🌌')
+  await fs.mkdir(dir)
+  await fs.writeFile(join(dir, 'KevinLauncher.exe'), 'fixture')
+  const query = vi.spyOn(powershell, 'runPowerShell').mockResolvedValue(JSON.stringify({ directory: dir, version: '2.0.5' }))
+  await expect(detectInstallation()).resolves.toEqual({ dir, version: '2.0.5', source: 'registry' })
+  expect(query).toHaveBeenCalledTimes(1)
+  expect(query).toHaveBeenCalledWith(expect.stringContaining('Get-ItemProperty'), { systemOnly: true })
 })
 
 describe('managed uninstall', () => {
@@ -482,6 +493,13 @@ async function expectOldVersion(target: string): Promise<void> {
 }
 
 describe('applyPayload', () => {
+  it('keeps the prior installation when the staged offline host is missing or damaged',async()=>{
+    const {source,target}=await installFixture()
+    await writeTree(source,{'resources/release-compatibility.json':'{"installProtocol":3}',
+      'resources/wallpaper-models/subject-int8.onnx':'incomplete'})
+    await expect(applyPayload(source,target)).rejects.toThrow('壁纸处理组件')
+    await expectOldVersion(target)
+  })
   it('preserves the old tree on system setup failure and resumes the post-commit phase', async () => {
     const { root, source, target } = await installFixture()
     const afterCommit = vi.fn<() => Promise<void>>(async () => { throw new Error('shortcut write denied') })

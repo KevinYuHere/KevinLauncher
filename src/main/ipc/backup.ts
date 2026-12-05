@@ -10,6 +10,7 @@ import { setCloseToTray } from '../services/behavior'
 import { createSiblingWorkspace } from '../services/directoryPath'
 import { requireDiskSpace } from '../services/diskSpace'
 import { log } from '../services/logger'
+import { serialTheme, snapshot } from '../services/themeRegistry'
 import { psQuote, runPowerShell } from '../services/powershell'
 import { extractSettingsArchive, inspectSettingsArchive } from '../services/settingsBackupArchive'
 import {
@@ -27,7 +28,7 @@ import { errorText } from './util'
  * the user to confirm first.
  */
 export function registerBackupIpc(): void {
-  handleIpc('data:export', async () => {
+  handleIpc('data:export', async (_event, includeThemePacks = false) => {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
     const picked = await dialog.showSaveDialog({
       title: '导出设置备份',
@@ -41,7 +42,7 @@ export function registerBackupIpc(): void {
     try {
       await withExclusiveDataAccess(async () => {
         await checkpointData()
-        await stageSettingsBackup(app.getPath('userData'), stage)
+        await stageSettingsBackup(app.getPath('userData'), stage, includeThemePacks === true)
       })
       work = await createSiblingWorkspace(picked.filePath, '.kevin-export-')
       const zip = join(work, 'settings.zip')
@@ -114,11 +115,13 @@ export function registerBackupIpc(): void {
         setCloseToTray(settings.closeAction === 'tray')
         const results = await Promise.allSettled([
           applyAutoStart(settings.autoStart),
-          AppStore.synchronizeLauncherIcon((iconFile) => applyLauncherIcon({ iconFile, reportFailure: true }))
+          AppStore.synchronizeLauncherIcon((iconFile) => applyLauncherIcon({ iconFile, reportFailure: true })),
+          serialTheme(snapshot)
         ])
+        const labels = ['开机自启', '启动器图标', '外观与扩展']
         const warnings = results.flatMap((result, index) =>
           result.status === 'rejected'
-            ? [`${index === 0 ? '开机自启' : '启动器图标'}（${errorText(result.reason)}）`]
+            ? [`${labels[index]}（${errorText(result.reason)}）`]
             : []
         )
         for (const warning of warnings) log(`data: imported settings, but ${warning}`)
@@ -126,6 +129,8 @@ export function registerBackupIpc(): void {
         broadcast('playtime:changed')
         broadcast('gacha:changed', null)
         broadcast('launcher:changed')
+        broadcast('themes:changed')
+        broadcast('modules:changed')
         log(`data: imported (${config.apps.length} apps)`)
         return { apps: config.apps.length, warnings }
       })

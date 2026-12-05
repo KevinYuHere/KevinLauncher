@@ -3,8 +3,11 @@ import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { KevinHudFrame } from '@shared/kevinHud'
 import { log } from './logger'
+import { themedHudFrame } from './themeHudSkin'
+import { KevinHudLens } from './kevinHudLens'
 import {
-  measureKevinHudFrameWidth,
+  displayHintKey,
+  measureKevinHudStableFrameWidth,
   measureKevinHudTargetHeight,
   placeKevinHud,
   readKevinHudPositionMode,
@@ -19,6 +22,47 @@ import {
 
 /** The only channel this service uses. The HUD preload listens; main only sends. */
 export const KEVIN_HUD_FRAME_CHANNEL = 'kevinHud:frame'
+
+/**
+ * A game can enter fullscreen just after the HUD was shown and briefly settle
+ * its own top-level z-order afterwards. Re-assert the already non-activating
+ * topmost window a few times inside this short, finite window. These are not
+ * polls: a new transition starts a fresh burst and close/exit cancels it.
+ */
+const TOP_ORDER_SETTLE_DELAYS_MS = [0, 300, 1_200] as const
+
+/**
+ * A game can spend much longer than the entrance burst before its real window
+ * settles into fullscreen. Keep a finite, decaying settle after the entrance:
+ * one non-activating re-assert per step, no polling and no new window. The
+ * controller also re-asserts when the real game HWND appears or changes; this
+ * schedule covers a fullscreen switch that happens without a new rectangle
+ * (for example while the game is still loading). Close/exit cancels the rest.
+ */
+const LAUNCH_TOP_ORDER_SETTLE_DELAYS_MS = [
+  3_000,
+  3_000,
+  4_000,
+  5_000,
+  7_000,
+  8_000,
+  12_000,
+  13_000,
+  15_000,
+  20_000
+] as const
+
+/** Merge the resolution/composition changes a display-mode switch emits. */
+const DISPLAY_RESTORE_DEBOUNCE_MS = 200
+
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  const handle = timer as unknown as { unref?: () => void }
+  try {
+    handle.unref?.()
+  } catch {
+    // The timer is still valid; unref is only a process-exit convenience.
+  }
+}
 
 export interface KevinHudWindowOptions {
   /**
@@ -72,6 +116,15 @@ function isHudFrame(value: unknown): value is KevinHudFrame {
   if (!value || typeof value !== 'object') return false
   const frame = value as Partial<KevinHudFrame>
   return !!frame.config && typeof frame.config === 'object'
+}
+
+/** A real FPS reading in monitor; announcement and empty samples never qualify. */
+function hasPositiveMonitorFps(frame: KevinHudFrame): boolean {
+  if (frame.phase !== 'monitor') return false
+  const fps = frame.values?.fps
+  if (typeof fps !== 'string') return false
+  const value = Number.parseFloat(fps)
+  return Number.isFinite(value) && value > 0
 }
 
 function entryUrl(override?: string): URL {
@@ -147,16 +200,6 @@ function snapshotHint(hint: KevinHudDisplayHint | null | undefined): KevinHudDis
   return displayId === null && !gameWindowRect ? null : { displayId, gameWindowRect }
 }
 
-/** Stable comparison key for a display hint; the hint never leaves this module. */
-function hintKey(hint: KevinHudDisplayHint | null): string {
-  if (!hint) return ''
-  const display = hint.displayId == null ? '' : String(hint.displayId)
-  const game = hint.gameWindowRect
-  return game
-    ? `${display}:${game.x},${game.y},${game.width},${game.height}`
-    : `${display}:`
-}
-
 /**
  * One lazily created, recyclable HUD overlay window.
  *
@@ -191,6 +234,7 @@ function hintKey(hint: KevinHudDisplayHint | null): string {
  * display-change events, not on every telemetry tick.
  */
 export class KevinHudWindow {
+  private readonly lens = new KevinHudLens()
   private readonly entry: URL
   private readonly preload: string
 
@@ -200,9 +244,18 @@ export class KevinHudWindow {
   private bounds: KevinHudRect | null = null
   private loaded = false
   private screenListener: (() => void) | null = null
+  private metricsListener: (() => void) | null = null
   private displays: DisplaySnapshot | null = null
   private applied: PlacementInputs | null = null
   private lastVisibleWidth: number | null = null
+  private topOrderEpoch = 0
+  private readonly topOrderTimers = new Set<ReturnType<typeof setTimeout>>()
+  private firstMonitorFpsReasserted = false
+  private launchSettleStarted = false
+  private launchSettleIndex = 0
+  private launchSettleTimer: ReturnType<typeof setTimeout> | null = null
+  private displayRestoreEpoch = 0
+  private displayRestoreTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(options: KevinHudWindowOptions = {}) {
     this.preload = preloadPath(options.preloadPath)
@@ -220,6 +273,7 @@ export class KevinHudWindow {
     displayHint: KevinHudDisplayHint | null = null
   ): KevinHudRect | null {
     if (!isHudFrame(frame)) return null
+    frame = themedHudFrame(frame)
     const snapshot = this.displaySnapshot()
     if (!snapshot) return null
     const hint = snapshotHint(displayHint)
@@ -246,16 +300,28 @@ export class KevinHudWindow {
     displayHint: KevinHudDisplayHint | null = null
   ): KevinHudRect | null {
     if (!isHudFrame(frame)) return this.getBounds()
+    frame = themedHudFrame(frame)
 
     const existing = this.browserWindow
     if (existing && existing.isDestroyed()) this.release()
     const live = this.browserWindow
+    const previousFrame = this.frame
+    const previousHint = this.hint
     this.frame = frame
     this.hint = snapshotHint(displayHint)
 
     if (live && !live.isDestroyed()) {
       this.placeAndResize(live, frame)
       this.sendLatest(live)
+      // A changed hint is the first concrete sign of the game's own window, so
+      // refresh the z-order once. Funnel it through observeFrame as well so
+      // display() and send() share the same phase cleanup (notably exit).
+      this.observeFrame(
+        live,
+        previousFrame,
+        frame,
+        displayHintKey(previousHint) !== displayHintKey(this.hint)
+      )
       return this.getBounds()
     }
 
@@ -281,14 +347,32 @@ export class KevinHudWindow {
    */
   send(frame: KevinHudFrame): boolean {
     if (!isHudFrame(frame)) return false
+    frame = themedHudFrame(frame)
     const win = this.browserWindow
     if (!win || win.isDestroyed()) {
       if (win) this.release()
       return false
     }
+    const previousFrame = this.frame
     this.frame = frame
     this.placeAndResize(win, frame)
     this.sendLatest(win)
+    this.observeFrame(win, previousFrame, frame)
+    return true
+  }
+
+  /**
+   * Re-assert topmost order for the already open HUD after an external
+   * fullscreen/window transition. This never creates, shows, focuses or moves
+   * the window: it only re-requests the layer a live surface already owns and
+   * optionally repaints it once so a stale transparent frame cannot stick.
+   * Returns false when no loaded, non-exiting window is available.
+   */
+  assertTopOrder(repaint = true): boolean {
+    const win = this.browserWindow
+    if (!win || win.isDestroyed() || !this.loaded) return false
+    if (this.frame?.phase === 'exit') return false
+    this.requestTopOrder(win, repaint)
     return true
   }
 
@@ -355,12 +439,18 @@ export class KevinHudWindow {
       width: Math.max(
         1,
         Math.round(
-          measureKevinHudFrameWidth(frame, exiting ? this.lastVisibleWidth : null)
+          // One stable host width for announce and monitor prevents a native
+          // setBounds between the two frames from snapping under the content
+          // handover. Exit keeps its retained visible width.
+          measureKevinHudStableFrameWidth(
+            frame,
+            exiting ? this.lastVisibleWidth : null
+          )
         )
       ),
       height: measureKevinHudTargetHeight(frame),
       positionMode: readKevinHudPositionMode(frame.config),
-      hint: hintKey(hint)
+      hint: displayHintKey(hint)
     }
   }
 
@@ -433,6 +523,11 @@ export class KevinHudWindow {
     placement: KevinHudPlacement,
     inputs: PlacementInputs
   ): boolean {
+    // A recycled HUD must never inherit the previous window's deferred work.
+    this.cancelTopOrderTimers()
+    this.cancelDisplayRestore()
+    this.cancelLaunchTopOrderSettle()
+    this.firstMonitorFpsReasserted = false
     let win: BrowserWindow
     try {
       win = new BrowserWindow({
@@ -548,8 +643,131 @@ export class KevinHudWindow {
       if (win.isDestroyed()) return
       win.setAlwaysOnTop(true, 'screen-saver')
       if (!win.isVisible()) win.showInactive()
+      if (this.frame) this.lens.sync(win, this.frame)
     } catch (error) {
       log('kevin hud: show failed', error)
+      return
+    }
+    // Do not focus or activate: moveTop only re-requests z-order for the now
+    // visible, already click-through window. The first reassert also repaints
+    // the transparent surface once so a stale fullscreen frame cannot stick.
+    this.requestTopOrder(win, true)
+    this.startLaunchTopOrderSettle(win)
+  }
+
+  /**
+   * Start the one bounded launch settle for this native window. It deliberately
+   * survives later short bursts (announce/monitor/first FPS/hint changes); each
+   * burst only restarts its own 0/300/1200 ms timers. Starting again is a no-op
+   * so a resumed/reloaded window cannot accumulate a second schedule.
+   */
+  private startLaunchTopOrderSettle(win: BrowserWindow): void {
+    if (this.launchSettleStarted) return
+    this.launchSettleStarted = true
+    this.scheduleLaunchTopOrder(win)
+  }
+
+  private scheduleLaunchTopOrder(win: BrowserWindow): void {
+    if (this.launchSettleTimer !== null) return
+    if (this.launchSettleIndex >= LAUNCH_TOP_ORDER_SETTLE_DELAYS_MS.length) return
+    const delay = LAUNCH_TOP_ORDER_SETTLE_DELAYS_MS[this.launchSettleIndex]
+    this.launchSettleIndex += 1
+    const timer = setTimeout(() => {
+      this.launchSettleTimer = null
+      if (this.browserWindow !== win || win.isDestroyed() || !this.loaded) return
+      if (this.frame?.phase === 'exit') return
+      // Repaint as well as re-order: a late fullscreen switch can leave the
+      // transparent surface composited from an old frame even when the HWND
+      // rectangle itself did not change.
+      this.reassertTopOrder(win, true)
+      this.scheduleLaunchTopOrder(win)
+    }, delay)
+    this.launchSettleTimer = timer
+    unrefTimer(timer)
+  }
+
+  private cancelLaunchTopOrderSettle(): void {
+    this.launchSettleStarted = false
+    this.launchSettleIndex = 0
+    if (this.launchSettleTimer === null) return
+    clearTimeout(this.launchSettleTimer)
+    this.launchSettleTimer = null
+  }
+
+  /**
+   * Re-assert topmost order immediately and a few times over a finite settle
+   * window. Every new transition owns the burst; exit/close cancels the rest.
+   */
+  private requestTopOrder(win: BrowserWindow, repaint: boolean): void {
+    if (this.browserWindow !== win || win.isDestroyed() || !this.loaded) return
+    this.cancelTopOrderTimers()
+    if (this.frame?.phase === 'exit') return
+    const epoch = this.topOrderEpoch
+    for (const delay of TOP_ORDER_SETTLE_DELAYS_MS) {
+      if (delay === 0) {
+        this.reassertTopOrder(win, repaint)
+        continue
+      }
+      const timer = setTimeout(() => {
+        this.topOrderTimers.delete(timer)
+        if (epoch !== this.topOrderEpoch) return
+        if (this.browserWindow !== win || win.isDestroyed()) return
+        if (this.frame?.phase === 'exit') return
+        this.reassertTopOrder(win, false)
+      }, delay)
+      this.topOrderTimers.add(timer)
+      unrefTimer(timer)
+    }
+  }
+
+  private reassertTopOrder(win: BrowserWindow, repaint: boolean): void {
+    try {
+      if (win.isDestroyed() || !win.isVisible()) return
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.moveTop()
+      if (repaint && this.loaded && !win.webContents.isDestroyed()) {
+        win.webContents.invalidate()
+      }
+    } catch (error) {
+      // Keep the existing window and its normal error handling intact. A failed
+      // z-order reassert must not destroy a HUD that is still usable.
+      log('kevin hud: topmost reassert failed', error)
+    }
+  }
+
+  private cancelTopOrderTimers(): void {
+    this.topOrderEpoch += 1
+    for (const timer of this.topOrderTimers) clearTimeout(timer)
+    this.topOrderTimers.clear()
+  }
+
+  /**
+   * Apply the one-shot z-order recoveries for a frame that reached the live
+   * window. A slow game start can spend the short settle burst before a real
+   * FPS sample exists, so the first positive monitor sample gets one extra
+   * re-assert and repaint. It is consumed once per open: later changes, empty
+   * samples and recoveries keep the normal lightweight send path. Exit cancels
+   * every pending re-assert so the reverse animation is never moved afterwards.
+   */
+  private observeFrame(
+    win: BrowserWindow,
+    previous: KevinHudFrame | null,
+    next: KevinHudFrame,
+    hintChanged = false
+  ): void {
+    if (next.phase === 'exit') {
+      // The reverse animation owns the surface; nothing may move it afterwards.
+      this.cancelTopOrderTimers()
+      this.cancelLaunchTopOrderSettle()
+      return
+    }
+    const enteredMonitor = previous?.phase === 'announce' && next.phase === 'monitor'
+    const firstFps = !this.firstMonitorFpsReasserted && hasPositiveMonitorFps(next)
+    if (firstFps) this.firstMonitorFpsReasserted = true
+    if (hintChanged || enteredMonitor || firstFps) {
+      // The first FPS usually arrives after the game switched to fullscreen;
+      // repainting once clears the stale pre-fullscreen transparent surface.
+      this.requestTopOrder(win, firstFps)
     }
   }
 
@@ -634,32 +852,74 @@ export class KevinHudWindow {
     if (!this.loaded || !frame || win.isDestroyed()) return
     try {
       win.webContents.send(KEVIN_HUD_FRAME_CHANNEL, this.effectiveFrame(frame))
+      this.lens.sync(win, frame)
     } catch (error) {
       log('kevin hud: frame send failed', error)
     }
   }
 
   private readonly onDisplayChange = (): void => {
-    // The cached snapshot and applied inputs are both stale now. The next
-    // placement reads displays once; an exit keeps its retained visible width
-    // and the configured height.
+    this.restoreForDisplayChange(false)
+  }
+
+  private readonly onDisplayMetricsChanged = (): void => {
+    this.scheduleDisplayRestore()
+  }
+
+  /**
+   * Resolution and composition-mode switches arrive as a burst of
+   * `display-metrics-changed` events. Debounce them into one placement and one
+   * z-order/repaint recovery; added/removed displays keep the immediate path.
+   */
+  private scheduleDisplayRestore(): void {
+    this.cancelDisplayRestore()
     this.displays = null
     this.applied = null
     const win = this.browserWindow
     const frame = this.frame
     if (!win || win.isDestroyed() || !frame) return
+    // Any pending open/transition burst is superseded by this merged recovery.
+    this.cancelTopOrderTimers()
+    const epoch = this.displayRestoreEpoch
+    const timer = setTimeout(() => {
+      this.displayRestoreTimer = null
+      if (epoch !== this.displayRestoreEpoch) return
+      this.restoreForDisplayChange(true)
+    }, DISPLAY_RESTORE_DEBOUNCE_MS)
+    this.displayRestoreTimer = timer
+    unrefTimer(timer)
+  }
+
+  private restoreForDisplayChange(repaint: boolean): void {
+    this.cancelDisplayRestore()
+    this.displays = null
+    this.applied = null
+    const win = this.browserWindow
+    const frame = this.frame
+    if (!win || win.isDestroyed() || !frame) return
+    this.cancelTopOrderTimers()
     this.placeAndResize(win, frame)
     this.sendLatest(win)
+    if (frame.phase !== 'exit') this.reassertTopOrder(win, repaint)
+  }
+
+  private cancelDisplayRestore(): void {
+    this.displayRestoreEpoch += 1
+    if (this.displayRestoreTimer === null) return
+    clearTimeout(this.displayRestoreTimer)
+    this.displayRestoreTimer = null
   }
 
   private startDisplayListeners(): void {
     if (this.screenListener) return
     const listener = this.onDisplayChange
+    const metrics = this.onDisplayMetricsChanged
     this.screenListener = listener
+    this.metricsListener = metrics
     try {
       screen.on('display-added', listener)
       screen.on('display-removed', listener)
-      screen.on('display-metrics-changed', listener)
+      screen.on('display-metrics-changed', metrics)
     } catch (error) {
       log('kevin hud: display listener setup failed', error)
       this.stopDisplayListeners()
@@ -668,12 +928,16 @@ export class KevinHudWindow {
 
   private stopDisplayListeners(): void {
     const listener = this.screenListener
-    if (!listener) return
+    const metrics = this.metricsListener
     this.screenListener = null
+    this.metricsListener = null
+    if (!listener && !metrics) return
     try {
-      screen.removeListener('display-added', listener)
-      screen.removeListener('display-removed', listener)
-      screen.removeListener('display-metrics-changed', listener)
+      if (listener) {
+        screen.removeListener('display-added', listener)
+        screen.removeListener('display-removed', listener)
+      }
+      if (metrics) screen.removeListener('display-metrics-changed', metrics)
     } catch (error) {
       log('kevin hud: display listener cleanup failed', error)
     }
@@ -691,6 +955,10 @@ export class KevinHudWindow {
   }
 
   private release(): void {
+    this.lens.close()
+    this.cancelTopOrderTimers()
+    this.cancelDisplayRestore()
+    this.cancelLaunchTopOrderSettle()
     this.browserWindow = null
     this.frame = null
     this.hint = null
@@ -699,6 +967,7 @@ export class KevinHudWindow {
     this.displays = null
     this.applied = null
     this.lastVisibleWidth = null
+    this.firstMonitorFpsReasserted = false
     this.stopDisplayListeners()
   }
 }

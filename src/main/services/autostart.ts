@@ -4,6 +4,7 @@ import type { AutoStartMode } from '@shared/types'
 import { log } from './logger'
 import { launcherEntryPath, trialBuild } from './buildIdentity'
 import { psQuote, runPowerShell } from './powershell'
+import { windowsSystemPath } from './windowsSystem'
 
 /** Argument added when starting hidden (tray mode). */
 export const TRAY_START_ARG = '--tray'
@@ -13,7 +14,7 @@ export const AUTO_START_TASK = 'KevinLauncher'
 
 function runSchtasks(args: string[]): Promise<number> {
   return new Promise((resolve) => {
-    execFile('schtasks', args, { windowsHide: true, timeout: 10000 }, (error) => {
+    execFile(windowsSystemPath('schtasks.exe'), args, { windowsHide: true, timeout: 10000 }, (error) => {
       resolve(error ? ((error as { code?: number }).code ?? 1) : 0)
     })
   })

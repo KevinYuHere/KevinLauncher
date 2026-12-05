@@ -193,11 +193,17 @@ interface GameDownloadOptions {
   offset?: number
   signal?: AbortSignal
   onProgress?: (bytes: number) => void
+  /**
+   * Called when a response starts at byte 0 and will overwrite the retained
+   * prefix. The old prefix is kept until the complete body has arrived, so a
+   * failed budget check, pause or disconnect leaves it resumable.
+   */
+  onRestart?: () => void | Promise<void>
 }
 
 /** One attempt, retaining the partial file for the calling step's Polly retry. */
 export async function downloadGameFile(options: GameDownloadOptions): Promise<void> {
-  const { url, path, size, offset, signal, onProgress } = options
+  const { url, path, size, offset, signal, onProgress, onRestart } = options
   signal?.throwIfAborted()
   if (!Number.isSafeInteger(size) || size < 0 ||
       (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(offset + size)))) {
@@ -216,10 +222,22 @@ export async function downloadGameFile(options: GameDownloadOptions): Promise<vo
       : `bytes=${offset + have}-${offset + size - 1}`
     const response = await getGameDownload(url, { range, signal })
     const from = response.headers.get('content-range')?.match(/^bytes (\d+)-\d+\/(?:\d+|\*)$/i)?.[1]
-    let position = response.status === 206
-      ? (from === undefined ? have : Number(from) - (offset ?? 0))
-      : 0
+    // A patch slice is a separate local file. Content-Range addresses the
+    // source archive; only whole-file transfers use it as a local position.
+    let position = 0
+    if (response.status === 206) position = offset !== undefined || from === undefined ? have : Number(from)
     try {
+      if (response.status === 200 && offset !== undefined && offset > 0) {
+        // A 200 body starts at source byte 0, not at this slice's offset.
+        // Writing it would put the wrong bytes into the game.
+        throw new Error('服务器忽略了游戏资源 Range 请求')
+      }
+      if (have > 0 && position === 0) {
+        // The response restarts at byte 0. Re-check budget before the first
+        // write, but keep the old prefix: overwrite it in place so a failed
+        // check, pause or disconnect cannot destroy a resumable tail.
+        await onRestart?.()
+      }
       onProgress?.(position)
       for await (const bytes of responseChunks(response, signal)) {
         let written = 0
@@ -232,8 +250,17 @@ export async function downloadGameFile(options: GameDownloadOptions): Promise<vo
         position += written
         onProgress?.(position)
       }
+      // Calibrate only after the body is complete. A short response must not
+      // look like a finished file, and a longer one must not leave a stale tail.
+      if (position < size) throw new Error('游戏资源响应不完整')
+      if (position > size) {
+        await file.truncate(size)
+        position = size
+        onProgress?.(position)
+      }
     } catch (error) {
       onProgress?.(0)
+      await response.body?.cancel().catch(() => undefined)
       throw error
     }
   } finally {

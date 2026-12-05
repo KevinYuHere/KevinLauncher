@@ -33,7 +33,7 @@ parentPort?.on('message', (request: IndexRequest) => {
     id,
     value: query.type === 'stats'
       ? index.stats(query.game)
-      : index.page(query.group, query.showSecond, query.offset, query.limit)
+      : index.page(query.group, query.showSecond, query.offset, query.limit, query.rank)
   })).catch((error: unknown) => {
     if (entries.get(file)?.revision === revision) entries.delete(file)
     send({ id, error: error instanceof Error ? error.message : String(error) })

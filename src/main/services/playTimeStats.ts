@@ -1,6 +1,16 @@
 import type { PlayTimeDay, PlayTimeTotals } from '@shared/types'
 import type { PlaySessionRecord } from './playTimeStore'
 
+export function isPlayTimeData(value: unknown): value is { sessions: PlaySessionRecord[] } {
+  if (!value || typeof value !== 'object' || ('version' in value && value.version !== 1) ||
+      !('sessions' in value) || !Array.isArray(value.sessions)) return false
+  return value.sessions.every(record =>
+    record && typeof record === 'object' && typeof record.appId === 'string' &&
+    typeof record.startUtc === 'string' && typeof record.endUtc === 'string' &&
+    Date.parse(record.startUtc) <= Date.parse(record.endUtc) &&
+    Number.isFinite(record.durationSec) && record.durationSec >= 0)
+}
+
 function dayKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, '0')
   const day = String(date.getDate()).padStart(2, '0')

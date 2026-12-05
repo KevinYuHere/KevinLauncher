@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { isVideoFile } from '@shared/appEntry'
 import { fileUrl } from './media'
+import Icon from './components/Icon'
 
 interface ViewerProps {
   path: string
@@ -178,7 +179,7 @@ export default function Viewer({ path }: ViewerProps): ReactElement {
           onMouseEnter={poke}
           onClick={() => navigate(-1)}
         >
-          ‹
+          <Icon name="chevronLeft" size={24} />
         </button>
         <button
           className={`viewer-nav next${controls ? '' : ' hidden'}`}
@@ -187,7 +188,7 @@ export default function Viewer({ path }: ViewerProps): ReactElement {
           onMouseEnter={poke}
           onClick={() => navigate(1)}
         >
-          ›
+          <Icon name="chevronRight" size={24} />
         </button>
         {isVideo ? (
           <video

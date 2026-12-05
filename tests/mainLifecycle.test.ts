@@ -2,18 +2,26 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { transformWithEsbuild } from 'vite'
+import ts from 'typescript'
 import windowsLayout from '../src/shared/windowsLayout.json'
 
 let entry: string
 beforeAll(async () => {
   const source = await fs.readFile(join(process.cwd(), 'src/main/index.ts'), 'utf8')
-  entry = (await transformWithEsbuild(source, 'index.ts', { format: 'cjs' })).code
+  entry = ts.transpileModule(source, {
+    fileName: 'index.ts',
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true
+    }
+  }).outputText
 })
 
 async function start(mode: 'app' | 'install' | 'uninstall', ownsLock = true, packaged = false, elevated = true, trialBuild = false) {
   const listeners = new Map<string, (event?: { preventDefault: () => void }) => void>()
   const events: string[] = []
+  const order: string[] = []
   const windowMessages = new Map<number, () => void>()
   const isElevated = vi.fn(async () => elevated)
   const ensureAdministrator = vi.fn(async () => elevated)
@@ -46,7 +54,12 @@ async function start(mode: 'app' | 'install' | 'uninstall', ownsLock = true, pac
       protocol: { registerSchemesAsPrivileged() {}, handle() {} },
       BrowserWindow: StubWindow
     },
-    fs: { promises: { readFile: async () => { throw new Error('missing fixture') } } },
+    fs: {
+      promises: {
+        readFile: async () => { throw new Error('missing fixture') },
+        access: async () => { throw new Error('missing fixture') }
+      }
+    },
     path: { join },
     '@electron-toolkit/utils': { electronApp: { setAppUserModelId() {} }, is: { dev: true } },
     './services/windowRole': { bindWindowRole: () => new URL('file:///fixture-renderer/index.html') },
@@ -59,13 +72,29 @@ async function start(mode: 'app' | 'install' | 'uninstall', ownsLock = true, pac
     './services/appIcon': { applyLauncherIcon() {}, launcherIconPaths: loadIcon },
     './services/behavior': { markQuitting() {}, showMainWindow() {}, setCloseToTray() {}, setMainWindowProvider() {}, ensureTray() {} },
     './services/autostart': { startedHidden: () => false, applyAutoStart: async () => {} },
-    './services/dataDir': { applyDataDir() {} },
+    './services/dataDir': {
+      applyDataDir() {},
+      BACKUP_DIR_NAME: 'update-backup',
+      PREVIOUS_BACKUP_DIR_NAME: 'update-backup.previous'
+    },
+    './services/themeRegistry': {
+      beginThemeSession: async () => { order.push('theme-session') },
+      snapshot: async () => { order.push('theme-snapshot') }
+    },
     './services/dataMoveJournal': { recoverDataMove: async () => {} },
     './services/shutdown': { flushBeforeShutdown: flush },
     './services/setupTask': { isolateSetupSession, setupTaskActive: () => false },
     './services/appActivation': { recordApplicationStartup() {} },
     '@shared/windowsLayout.json': windowsLayout,
-    './services/settingsBackup': { recoverSettingsImport: () => events.push('recover') },
+    './services/settingsBackup': {
+      recoverSettingsImport: () => events.push('recover'),
+      hasPersistedSettings: async () => { order.push('persisted'); return false }
+    },
+    './services/upgradeMigration': { prepareUpgradeMigration: async () => { order.push('migration'); return null } },
+    './services/bootDiscovery': {
+      markFirstUseEligibility: async () => { order.push('first-use-receipt') },
+      prepareBootDiscovery: async () => { order.push('boot-discovery') }
+    },
     './services/housekeeping': { cleanUpdateStaging() {}, cleanArknightsStaging: async () => {} },
     './services/elevation': { isElevated, ensureAdministrator },
     './services/buildIdentity': { trialBuild },
@@ -77,7 +106,7 @@ async function start(mode: 'app' | 'install' | 'uninstall', ownsLock = true, pac
     __dirname: 'fixture-main', module: { exports: {} }, exports: {}, setImmediate
   })
   await ready
-  return { listeners, events, windowMessages, app, flush, release, loadIcon, isElevated,
+  return { listeners, events, order, windowMessages, app, flush, release, loadIcon, isElevated,
     ensureAdministrator, isolateSetupSession, whenReady }
 }
 
@@ -116,6 +145,15 @@ describe('launcher data lifecycle', () => {
     expect(main.app.quit).toHaveBeenCalledOnce()
     beforeQuit({ preventDefault })
     expect(preventDefault).toHaveBeenCalledTimes(2)
+  })
+
+  it('decides and records first use before the theme session can materialize config.json', async () => {
+    const main = await start('app')
+    expect(main.order.indexOf('persisted')).toBeLessThan(main.order.indexOf('first-use-receipt'))
+    expect(main.order.indexOf('first-use-receipt')).toBeLessThan(main.order.indexOf('theme-session'))
+    expect(main.order.indexOf('first-use-receipt')).toBeLessThan(main.order.indexOf('theme-snapshot'))
+    expect(main.order.indexOf('theme-session')).toBeLessThan(main.order.indexOf('migration'))
+    expect(main.order.indexOf('migration')).toBeLessThan(main.order.indexOf('boot-discovery'))
   })
 
   it('does not initialize data or attach exit writes for a second launcher instance', async () => {

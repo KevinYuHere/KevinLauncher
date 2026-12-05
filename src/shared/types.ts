@@ -3,11 +3,24 @@
  * No UI / Node specific imports here on purpose.
  */
 
-import type { AppearancePresetApi } from './appearancePreset'
+import type { ThemeParamValue, ThemePlatformApi } from './themePack'
+import type { ModulePlatformApi } from './themeModules'
 import type { GameDiscoveryApi } from './gameDiscovery'
+import type { GameHistoryImportApi } from './gameHistoryImport'
 import type { KevinHudConfig } from './kevinHud'
+import type { UpgradeMigrationApi } from './upgradeMigration'
+import type { BootDiscoveryApi } from './bootDiscovery'
+import type { PetitManualSubmission } from './petitManual'
 
-export type AddonId = 'genshin' | 'starrail' | 'zzz' | 'arknights'
+export type AddonId =
+  | 'genshin'
+  | 'starrail'
+  | 'zzz'
+  | 'arknights'
+  | 'petitplanet'
+  | 'endfield'
+  | 'nte'
+  | 'identityv'
 
 /**
  * Glass material used across an app's UI.
@@ -33,6 +46,8 @@ export interface GlassAppearance {
   /** 背景影响：0 = 完全实心（无视背景），100 = 完全透出/折射背景。 */
   opacity: number
   material: GlassMaterial
+  /** Published extension material (pack id / material id), when selected for this app. */
+  work?: string | null
   /** 材质自身的模糊半径（px）。 */
   blur: number
   /** 背景饱和度（%，毛玻璃 / 云母）。 */
@@ -205,14 +220,12 @@ export const LAUNCH_EFFECTS: { id: LaunchEffect; label: string; desc: string }[]
   { id: 'shockwave', label: '折射激波', desc: '带彩色边缘的冲击波扫过整个窗口' },
   { id: 'melt', label: '液态熔蚀', desc: '画面像液体一样融化，并出现方块错位' },
   { id: 'glitch', label: '赛博故障', desc: '画面撕裂、方块错位，并带红绿蓝重影' },
-  { id: 'gravity', label: '引力奇点', desc: '启动按钮左侧的圆形光点向外膨胀，吞没整页碎片' },
-  { id: 'shatter', label: '星屑碎裂', desc: '整页壁纸炸成三角碎片向外飞散' },
-  {
-    id: 'nova',
-    label: '星轨坍缩',
-    desc: '十字星像果冻一样放大到两倍，把整页画面和背景图案一起吸进去'
-  }
+
 ]
+
+export function isNativeLaunchEffect(value: unknown): value is LaunchEffect {
+  return LAUNCH_EFFECTS.some(work => work.id === value) || value === 'gravity' || value === 'shatter' || value === 'nova'
+}
 
 export const DEFAULT_LAUNCH_EFFECT: LaunchEffect = 'none'
 
@@ -251,6 +264,7 @@ export interface LaunchMethod {
 
 /** One wallpaper (image or video) in an app's rotation list. */
 export interface Wallpaper {
+  depth?: import('./parallax').WallpaperDepth
   id: string
   /** File name stored in the launcher `bg` directory. */
   file: string
@@ -259,10 +273,14 @@ export interface Wallpaper {
 }
 
 export type WallpaperStrategy = 'random' | 'loop'
+export type WallpaperModelTask = 'subject' | 'fill'
 export type WallpaperTrigger = 'launcherStart' | 'appSwitch' | 'appLaunch' | 'interval'
+
+/** Aggregate bytes for one workbench's model download. */
 
 /** How / when an app's wallpapers rotate. */
 export interface WallpaperSettings {
+  parallax?: import('./parallax').ParallaxSettings
   strategy: WallpaperStrategy
   trigger: WallpaperTrigger
   /** Interval in minutes (used when `trigger === 'interval'`). */
@@ -296,6 +314,8 @@ export interface LinkedLaunch {
  * executable: each launch method's `targetPath` may be a game exe, an official
  * launcher, a `.bat`/`.ps1` script or another third-party launcher.
  */
+export type AppearanceCopyGroup = 'glass' | 'wallpaper'
+
 export interface AppEntry {
   id: string
   name: string
@@ -350,6 +370,13 @@ export interface AppEntry {
   homeModules?: Partial<Record<HomeModuleId, HomeModuleState>>
   /** Full-screen launch transition played when this app starts. */
   launchEffect: LaunchEffect
+  /** Independently selected extension works for this app. */
+  launchWork?: string | null
+  /** Historical per-app selection, used only when importing the launcher-wide work. */
+  clickWork?: string | null
+  /** Application launch overrides. Older configs also contain click and hold values to import once. */
+  themeWorkParams?: Record<string, ThemeParamValue>
+  ambienceWork?: string | null
   /**
    * Optional Kevin HUD overlay settings. Historical configs omit this field;
    * the config store materializes `DEFAULT_KEVIN_HUD` when reading them.
@@ -380,14 +407,22 @@ export interface NewAppEntry {
   environmentVariables?: Record<string, string>
   addonId?: AddonId | null
   screenshotDirectory?: string | null
+  /**
+   * Ask the main process to verify and store this game's known screenshot
+   * folder. The renderer never supplies the path for this choice.
+   */
+  useSuggestedScreenshotDirectory?: boolean
   monitorProcessNames?: string[]
 }
 
 export const APP_SETTINGS_FIELDS = [
   'name', 'addonId', 'gameDirectory', 'screenshotDirectory', 'monitorProcessNames', 'environmentVariables',
-  'kevinHud'
+  'kevinHud', 'launchWork', 'ambienceWork', 'themeWorkParams'
 ] as const satisfies readonly (keyof AppEntry)[]
-export type AppSettingsPatch = Partial<Pick<AppEntry, (typeof APP_SETTINGS_FIELDS)[number]>>
+export type AppSettingsPatch = Partial<Pick<AppEntry, Exclude<(typeof APP_SETTINGS_FIELDS)[number], 'themeWorkParams'>>> & {
+  /** Merge individual keys inside the application's write transaction. Null removes one override. */
+  themeWorkParams?: Record<string, ThemeParamValue | null>
+}
 
 export interface LaunchResult {
   ok: boolean
@@ -416,6 +451,12 @@ export interface RunningApp {
   startedAt: string
   pids: number[]
   confirmed?: boolean
+  /**
+   * The bounded launch presentation is still active. Once this turns false the
+   * launch button returns to idle even though the lineage may still be watched
+   * for a slow start; a confirmed game is reported through `confirmed`.
+   */
+  starting?: boolean
   elapsedSec?: number
   activeSince?: string
 }
@@ -435,7 +476,20 @@ export interface PlayTimeTotals {
   daily: PlayTimeDay[]
 }
 
-export type GachaGame = 'genshin' | 'starrail' | 'zzz' | 'arknights'
+export type GachaGame = Exclude<AddonId, 'identityv'>
+
+/**
+ * How a displayed pity/interval value was obtained:
+ * - `official`: the official rule applies and the source range is proven
+ *   continuous up to the last qualifying drop;
+ * - `observed`: only the supplied records are counted (clearly labelled
+ *   "已记录", never presented as an official current pity);
+ * - `unknown`: the supplied records are not ordered or complete enough.
+ */
+export type GachaPityBasis = 'official' | 'observed' | 'unknown'
+
+/** Whether one counted unit is a single pull or one weapon-arsenal claim. */
+export type GachaCountUnit = 'pull' | 'claim'
 
 export interface GachaRecord {
   /** Stable unique id used for de-duplication. */
@@ -466,8 +520,18 @@ export interface GachaRecord {
   uigfGachaType?: string
   isUp?: boolean
   seq?: string
+  /** Number of items represented by this source row (1 when omitted). */
+  count?: number
+  /**
+   * Small primitive source attributes that have no dedicated field (for
+   * example an Endfield free-pull flag or an NTE roll counter). Preserved by
+   * native backups; never invented by the importer.
+   */
+  sourceExtra?: Record<string, string | number | boolean>
   /** Pulls since the previous item of the same rarity in the same pool. */
   pityAtPull?: number
+  /** Evidence level of `pityAtPull`; absent for sources that never claimed one. */
+  pityBasis?: GachaPityBasis
 }
 
 export interface GachaPoolStat {
@@ -475,6 +539,8 @@ export interface GachaPoolStat {
   group: string
   game: GachaGame
   uid: string
+  /** Source pool category/type (e.g. Endfield character/weapon), when known. */
+  poolType?: string
   /** Both displayed pity counters are verifiable (kept as the compatible aggregate). */
   pityKnown: boolean
   /** The top-rarity pity counter is verifiable. */
@@ -493,15 +559,55 @@ export interface GachaPoolStat {
   secondPity: number | null
   lastSecondName: string | null
   lastSecondTime: string | null
+  /** Counted unit; Endfield weapon arsenal counts claims (10 items) not items. */
+  unit?: GachaCountUnit
+  /** Complete claims represented by this pool (weapon arsenal only). */
+  claimCount?: number
+  /** Raw item rows represented by this pool (weapon arsenal only). */
+  itemCount?: number
+  /** Official counter limit for the top rarity, when a verified rule exists. */
+  topPityMax?: number
+  /** Official counter limit for the second rarity, when a verified rule exists. */
+  secondPityMax?: number
+  /** Evidence level of `topPity` (kept separate from `topPityKnown`). */
+  topPityBasis?: GachaPityBasis
+  /** Evidence level of `secondPity`. */
+  secondPityBasis?: GachaPityBasis
+  /** The counter is inherited across same-type pools (Endfield character rules). */
+  pityShared?: boolean
+  /** Short, user-facing explanation of the verified rule and its limits. */
+  pityRule?: string
+  /** Rarity counts inside this pool, used by the record filter. */
+  rankCounts?: Record<string, number>
+}
+
+/**
+ * Lightweight NTE-only projection over stored rows. These are evidence-based
+ * counts, never a complete-history claim, a pull total or a pity value.
+ */
+export interface NteGachaStats {
+  /** Monopoly rows that are real die rolls (explicit set-point gifts excluded). */
+  rolls: number
+  /** Fork reward rows; each row is one item line, never one 研募. */
+  forkItemRows: number
+  /** Sum of fork item quantities; never a 研募 draw count. */
+  forkItemQuantity: number
+  /** Explicit gift rows kept in storage/backup but excluded from every count above. */
+  giftRows: number
+  /** Other legacy row types kept in storage but excluded from the counts above. */
+  unclassifiedRows: number
 }
 
 export interface GachaStats {
+  /** Counted pool rows; NTE excludes retained explicit gift rows (see `nte`). */
   total: number
   rankCounts: Record<string, number>
   topRank: number
   secondRank: number | null
   pools: GachaPoolStat[]
   lastUpdated: string | null
+  /** Present only for NTE; a small numeric projection with no records or paths. */
+  nte?: NteGachaStats
 }
 
 export interface GachaRecordPage {
@@ -517,6 +623,15 @@ export interface GachaUpdateResult {
   message?: string
 }
 
+/** Result of the restricted Petit Planet manual-entry write. */
+export interface PetitManualSaveResult {
+  added: number
+  /** Petit Planet records for this app after the write. */
+  total: number
+  stats: GachaStats
+  message: string
+}
+
 /** Live progress while fetching gacha records. */
 export interface GachaProgress {
   appId: string
@@ -527,8 +642,21 @@ export interface GachaProgress {
   page?: number
 }
 
+/**
+ * Safe reference to a cached Identity V installer. It carries no path or URL;
+ * the main process resolves it only against its trusted download record and
+ * re-verifies the local file before opening it.
+ */
+export interface IdentityVInstallerRef {
+  tag: string
+  assetName: string
+  size: number
+  sha256: string
+}
+
 export interface UpdateInfo {
-  game: GachaGame
+  /** Stable add-on id; update info is never attributed to a different module. */
+  game: AddonId
   currentVersion: string | null
   latestVersion: string | null
   preDownloadVersion: string | null
@@ -537,8 +665,30 @@ export interface UpdateInfo {
   hasUpdate: boolean
   /** Whether this launcher can download/apply the update. */
   supported: boolean
+  /**
+   * A verified installer for the new version is already cached locally.
+   * This means "downloaded", never "installed": checks must not run it.
+   */
+  installerReady?: boolean
+  /**
+   * Identity V only: the exact cached package verified by this check. Passing
+   * it back reopens that package without another metadata/binary request.
+   */
+  installerRef?: IdentityVInstallerRef
+  /** Advertised package/patch size before local reuse (cheap metadata). */
   mainSizeBytes: number
   preDownloadSizeBytes: number
+  /**
+   * Remaining network bytes after reusing verified local files and caches.
+   * Filled only by a detailed check (update page or explicit check); these are
+   * estimates, not the actual transfer that the task will report.
+   */
+  mainRemainingBytes?: number
+  preDownloadRemainingBytes?: number
+  /** The final verification may download extra files, so no exact zero is claimed. */
+  mainRemainingUnknown?: boolean
+  /** The detailed local-reuse scan completed for this result. */
+  localReuseChecked?: boolean
   message?: string
 }
 
@@ -693,12 +843,19 @@ export interface LauncherSettings {
   autoStart: AutoStartMode
   /** 侧边栏是否应用当前应用的玻璃材质（否则用主题色）。 */
   sidebarMaterial: boolean
+  /**
+   * 启动器级场景氛围。`none` 为默认；`snow` 是宿主内置飘雪；扩展包 id
+   * 使用包内声明的 ambience。切换应用或主题不会改变这个值。
+   */
+  sceneAtmosphere: string
   /** 启动器自更新通道：正式版，或同时接收 Beta 的测试版。 */
   updateChannel: UpdateChannel
   /** Download speed limit in MB/s (0 = unlimited). */
   downloadLimitMbps: number
   /** 特别版主题：每个区域独立选择；缺省 = default。 */
   themeAreas: Partial<Record<SpecialAreaId, SpecialThemeId>>
+  /** Preserves mouse feedback selected in the old area picker. */
+  legacyClickWork?: SpecialThemeId
   /** 由发布策略锁定的区域（用户不可修改）。 */
   themeLocks: Partial<Record<SpecialAreaId, SpecialThemeId>>
   /** 已经应用过的主题策略版本（同一版本不再覆盖用户选择）。 */
@@ -710,8 +867,8 @@ export interface LauncherSettings {
 }
 
 export const LAUNCHER_BEHAVIOR_FIELDS = [
-  'closeAction', 'afterLaunch', 'autoStart', 'sidebarMaterial', 'updateChannel', 'downloadLimitMbps',
-  'themeAreas'
+  'closeAction', 'afterLaunch', 'autoStart', 'sidebarMaterial', 'sceneAtmosphere', 'updateChannel',
+  'downloadLimitMbps', 'themeAreas'
 ] as const satisfies readonly (keyof LauncherSettings)[]
 export type LauncherBehaviorPatch = Partial<Pick<LauncherSettings, (typeof LAUNCHER_BEHAVIOR_FIELDS)[number]>>
 
@@ -861,10 +1018,11 @@ export interface UninstallerInfo {
   installSize: number
 }
 
-export type DiskCacheKind = 'staging' | 'thumbs' | 'logs'
+export type DiskCacheKind = 'staging' | 'thumbs' | 'logs' | 'models'
 export type CacheKind = DiskCacheKind | 'wallpaper'
 
 export interface DiskUsageReport {
+  models?: number | null
   staleStaging: number | null
   retainedStaging: number | null
   legacyThumbs: number | null
@@ -886,10 +1044,15 @@ export interface DiskCleanupReport {
 }
 
 /** API exposed on `window.api` through the preload context bridge. */
-export interface KevinApi extends AppearancePresetApi, GameDiscoveryApi {
+export interface KevinApi extends GameDiscoveryApi, GameHistoryImportApi, ThemePlatformApi, ModulePlatformApi, UpgradeMigrationApi, BootDiscoveryApi {
   listAddons(): Promise<AddonDescriptor[]>
 
   listApps(): Promise<AppEntry[]>
+  prepareWallpaperModel(task: WallpaperModelTask, gpu: boolean): Promise<void>
+  saveWallpaperCutout(appId: string, id: string, layers: Uint8Array[], bottom: boolean, settings?: import('./parallax').ParallaxSettings): Promise<AppEntry>
+  setWallpaperDepth(appId: string, wallpaperId: string | null, settings: import('./parallax').ParallaxSettings | null): Promise<AppEntry>
+  pickWallpaperLayer(appId: string, wallpaperId: string, layer: 'front' | 'back'): Promise<AppEntry | null>
+  copyAppAppearance(targetId: string, sourceId: string, group: AppearanceCopyGroup): Promise<AppEntry>
   addApp(input: NewAppEntry): Promise<AppEntry>
   updateApp(appId: string, patch: AppSettingsPatch): Promise<AppEntry>
   removeApp(id: string): Promise<void>
@@ -930,7 +1093,7 @@ export interface KevinApi extends AppearancePresetApi, GameDiscoveryApi {
   setGachaShowSecond(appId: string, value: boolean): Promise<AppEntry>
   hideToTray(): Promise<void>
   /** Export every setting (apps, playtime, gacha, icons, wallpapers) to a zip. */
-  exportData(): Promise<string | null>
+  exportData(includeThemePacks?: boolean): Promise<string | null>
   /** Restore a previously exported zip (overwrites everything). */
   importData(): Promise<{ apps: number; warnings: string[] } | null>
   setThemeColor(appId: string, color: string | null): Promise<AppEntry>
@@ -942,6 +1105,11 @@ export interface KevinApi extends AppearancePresetApi, GameDiscoveryApi {
   setHomeModule(appId: string, moduleId: HomeModuleId, patch: Partial<HomeModuleState>): Promise<AppEntry>
   /** Set the full-screen launch transition for an app. */
   setLaunchEffect(appId: string, effect: LaunchEffect): Promise<AppEntry>
+  /**
+   * One-time image of the current launcher window for the freeze-shatter launch
+   * transition. Never called per frame; resolves `null` if capture is unavailable.
+   */
+  captureLaunchFrame(): Promise<string | null>
   /** Show a transient Kevin HUD preview using an unsaved configuration. */
   kevinHudPreview(appId: string, config: KevinHudConfig): Promise<void>
   /**
@@ -1005,7 +1173,13 @@ export interface KevinApi extends AppearancePresetApi, GameDiscoveryApi {
   playTimeSummary(appId: string, days?: number): Promise<PlayTimeTotals>
 
   gachaStats(appId: string): Promise<GachaStats>
-  gachaPage(appId: string, group: string, showSecond: boolean, offset: number): Promise<GachaRecordPage>
+  gachaPage(
+    appId: string,
+    group: string,
+    showSecond: boolean,
+    offset: number,
+    rank?: number
+  ): Promise<GachaRecordPage>
   gachaClear(appId: string): Promise<void>
   gachaUpdateMiHoYo(appId: string, url: string, mode?: 'incremental' | 'full'): Promise<GachaUpdateResult>
   /** Opens the Hypergryph login page and fetches records automatically. */
@@ -1013,14 +1187,38 @@ export interface KevinApi extends AppearancePresetApi, GameDiscoveryApi {
   gachaScanUrl(appId: string): Promise<string | null>
   gachaExport(appId: string): Promise<{ path: string; format: 'uigf' | 'native' } | null>
   gachaImport(appId: string): Promise<number | null>
+  /**
+   * Save player-confirmed Petit Planet rows through the restricted manual path.
+   * The backend revalidates the rows and only accepts an app bound to
+   * `petitplanet`; no path or second game can be selected here.
+   */
+  gachaSavePetitManual(appId: string, submission: PetitManualSubmission): Promise<PetitManualSaveResult>
 
-  updateInfo(appId: string): Promise<UpdateInfo>
-  updateStart(appId: string, mode: UpdateMode): Promise<void>
+  /** `detail` also scans local files/caches for an accurate remaining-size estimate. */
+  updateInfo(appId: string, detail?: boolean, fresh?: boolean): Promise<UpdateInfo>
+  /**
+   * `installerRef` is a safe reference returned by a previous Identity V check;
+   * the main process re-validates it and only reopens that cached installer,
+   * without a new metadata/binary request.
+   */
+  updateStart(appId: string, mode: UpdateMode, installerRef?: IdentityVInstallerRef): Promise<void>
   updateCancel(appId: string): Promise<void>
   updateStatus(appId: string): Promise<UpdateStatus>
   /** Preview the download UI with a fake progress run. */
 
   galleryList(appId: string): Promise<GalleryItem[]>
+  /**
+   * Main-process-verified known screenshot folder for a manually bound new
+   * game, or null. This only checks the fixed known locations; it does not
+   * change config or read images.
+   */
+  galleryScreenshotSuggestion(appId: string): Promise<string | null>
+  /**
+   * Re-check and store that suggestion for an app with no screenshot directory.
+   * An existing custom or already cleared directory is not overwritten
+   * automatically; the caller must be in the gallery's explicit confirmation flow.
+   */
+  galleryUseScreenshotSuggestion(appId: string): Promise<AppEntry>
   galleryOpenViewer(paths: string[], index: number): Promise<void>
   /** Move the open viewer to the previous/next image (wraps); returns its path. */
   galleryViewerNav(delta: number): Promise<string | null>
@@ -1039,6 +1237,8 @@ export interface KevinApi extends AppearancePresetApi, GameDiscoveryApi {
   appUpdateCheck(): Promise<AppUpdateStatus>
   /** Starts downloading + installing the available update. */
   appUpdateStart(): Promise<void>
+  appUpdateHostNeeded(): Promise<boolean>
+  appUpdateCompleteHost(): Promise<void>
   /** Pauses / resumes the update download (install cannot be paused). */
   appUpdateToggle(): Promise<void>
   /** Current upgrade state (for the ring / popover). */
@@ -1094,8 +1294,10 @@ export interface KevinApi extends AppearancePresetApi, GameDiscoveryApi {
   /** Fired whenever the main window becomes visible (startup / tray / re-open). */
   onWindowShown(callback: () => void): () => void
   onShutdownFailed(callback: (message: string) => void): () => void
+  /** Main-process foreground state: drawable, focused, unlocked and awake. */
   windowActivity(): Promise<boolean>
-  onWindowActivity(callback: (awake: boolean) => void): () => void
+  onParallaxPointer(callback: (point: { x: number; y: number } | null) => void): () => void
+  onWindowActivity(callback: (foreground: boolean) => void): () => void
   onLauncherChanged(callback: () => void): () => void
   onUpdateProgress(callback: (status: UpdateStatus) => void): () => void
 }

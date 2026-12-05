@@ -1,0 +1,20 @@
+/* The HUD code rain is painted by the host through the same Signal Deck
+   foreground field as the scene atmosphere: identical glyphs, 11 CSS px font,
+   speed, colour, head/tail fade and mutation, only travelling horizontally.
+   This file therefore keeps only the static signal wash; it never ships a
+   second glyph tile, mask, animation or font. The host owns the left/right
+   direction, reduced-motion gate and offscreen pause. */
+.surface {
+  background-image: linear-gradient(90deg, color-mix(in oklch, var(--kl-accent) 16%, transparent), transparent 38%, transparent 62%, color-mix(in oklch, var(--kl-accent) 9%, transparent));
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  opacity: 0.72;
+}
+.rim {
+  background-image: none;
+  opacity: 0;
+}
+.facet {
+  background-image: none;
+  opacity: 0;
+}

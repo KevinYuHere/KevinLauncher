@@ -214,35 +214,6 @@
   transform: skew(-12deg);
   background: linear-gradient(45deg, #687791, #fcf7aa 47%, #888c81 49%, #e7dd8d);
 }
-.snowfield {
-  position: absolute;
-  inset: 0;
-  background-image:
-    radial-gradient(1.4px 1.4px at 14px 24px, #effbff 99%, transparent),
-    radial-gradient(1px 1px at 35px 54px, #ffffffb0 99%, transparent),
-    radial-gradient(0.9px 0.9px at 43px 9px, #ffffff99 99%, transparent);
-  background-size:
-    85px 91px,
-    117px 136px,
-    69px 77px;
-  mask-image: linear-gradient(90deg, transparent, #000a 50%, #000);
-  animation: snow 17s linear infinite;
-  animation-play-state: paused;
-}
-.theme-gallery.visible[data-skin='winter'] .snowfield {
-  animation-play-state: running;
-}
-.theme-gallery:not([data-skin='winter']) .snowfield {
-  display: none;
-}
-@keyframes snow {
-  to {
-    background-position:
-      35px 91px,
-      -12px 136px,
-      22px 77px;
-  }
-}
 .sdk-grid,
 .lab-layout,
 .release-grid,
@@ -397,8 +368,8 @@ pre code {
   border-top: 2px solid var(--blue);
 }
 .release-card h2 {
-  font: 600 clamp(25px, 3.3vw, 46px) / 1.32 var(--mono);
-  letter-spacing: -0.055em;
+  font: 800 clamp(25px, 3.3vw, 46px) / 1.2 var(--sans);
+  letter-spacing: -0.045em;
   margin: 12px 0 5px;
 }
 .release-card > p {
@@ -892,4 +863,172 @@ pre code {
 .glass-tile b {
   font-family: var(--sans);
   font-size: 25px;
+}
+
+/* Game module readout */
+.game-choices {
+  border-radius: 0;
+}
+.game-choices button {
+  border-radius: 0;
+}
+.game-choices button i {
+  border-radius: 0;
+}
+.game-choices [aria-pressed='true'] i {
+  border-radius: 0;
+}
+.game-top {
+  min-height: 28px;
+}
+.module-code {
+  color: var(--quiet);
+  font: 10px/1.4 var(--mono);
+  letter-spacing: 0.1em;
+}
+.chip {
+  border-radius: 0;
+  border-left-color: var(--brand);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  font-family: var(--mono);
+  letter-spacing: 0.04em;
+}
+.chip::before {
+  border-radius: 0;
+  box-shadow: 0 0 7px var(--brand);
+}
+.chip[data-tone='pending'] {
+  border-left-color: var(--gold);
+}
+.chip[data-tone='pending']::before {
+  background: var(--gold);
+  box-shadow: 0 0 7px var(--gold);
+}
+.chip[data-tone='thirdparty'] {
+  border-left-color: var(--signal);
+}
+.chip[data-tone='thirdparty']::before {
+  background: var(--signal);
+  box-shadow: 0 0 7px var(--signal);
+}
+.chip[data-tone='new'] {
+  border-left-color: var(--accent);
+}
+.chip[data-tone='new']::before {
+  background: var(--accent);
+  box-shadow: 0 0 7px var(--accent);
+}
+.game-detail {
+  border-radius: 0;
+}
+.game-note {
+  max-width: 980px;
+  margin-top: 16px;
+  padding-left: 13px;
+  border-left: 1px solid var(--line-strong);
+  color: var(--quiet);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+/* Data hacker gallery: rectangular luminous frame, not a gem. */
+.theme-gallery {
+  border-radius: 0;
+}
+.theme-gallery[data-skin='signal'] {
+  background: linear-gradient(112deg, #071422, #06101c 58%, #0a2136);
+  border-color: color-mix(in srgb, var(--brand) 60%, #132a40);
+  --edge: #9bd3ff;
+  --gem-a: #e5f5ff;
+  --gem-b: #3778e5;
+  --gem-c: #071b31;
+}
+.theme-gallery[data-skin='signal'] .gallery-art {
+  background:
+    linear-gradient(90deg, transparent 49.9%, color-mix(in srgb, var(--brand) 18%, transparent) 50%, transparent 50.1%),
+    radial-gradient(ellipse at 77% 50%, color-mix(in srgb, var(--brand) 26%, transparent), transparent 62%);
+}
+.theme-gallery[data-skin='signal'] .gallery-ellipse {
+  right: 5%;
+  top: 14%;
+  width: 47%;
+  height: 70%;
+  border: 1px solid color-mix(in srgb, var(--edge) 48%, transparent);
+  border-radius: 0;
+  transform: none;
+  background: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--brand) 18%, transparent) 0 1px,
+    transparent 1px 9px
+  );
+  box-shadow:
+    0 0 0 9px color-mix(in srgb, var(--brand) 8%, transparent),
+    0 0 0 10px color-mix(in srgb, var(--brand) 30%, transparent),
+    0 0 44px color-mix(in srgb, var(--brand) 26%, transparent);
+}
+.theme-gallery[data-skin='signal'] .gallery-gem {
+  right: 11%;
+  top: 23%;
+  width: 33%;
+  height: 52%;
+  border: 1px solid color-mix(in srgb, var(--edge) 75%, transparent);
+  border-radius: 0;
+  clip-path: none;
+  transform: none;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--brand) 22%, transparent), transparent 42%),
+    repeating-linear-gradient(
+      0deg,
+      color-mix(in srgb, var(--edge) 12%, transparent) 0 1px,
+      transparent 1px 8px
+    ),
+    #061422;
+  filter: drop-shadow(0 0 18px color-mix(in srgb, var(--brand) 45%, transparent));
+}
+.theme-gallery[data-skin='signal'] .gallery-gem::after {
+  content: '';
+  position: absolute;
+  inset: 12% 18%;
+  border-left: 1px solid color-mix(in srgb, var(--edge) 52%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--edge) 20%, transparent);
+}
+.gallery-select button {
+  border-radius: 0;
+}
+.gallery-copy p {
+  color: color-mix(in srgb, var(--fg) 72%, transparent);
+}
+.sdk-grid {
+  align-items: start;
+}
+.cap-list {
+  max-width: 34em;
+}
+.release-grid {
+  gap: 18px;
+}
+
+@media (max-width: 800px) {
+  .theme-gallery[data-skin='signal'] .gallery-ellipse {
+    right: -4%;
+    width: 54%;
+  }
+  .theme-gallery[data-skin='signal'] .gallery-gem {
+    right: 6%;
+    width: 38%;
+  }
+}
+@media (max-width: 560px) {
+  .theme-gallery[data-skin='signal'] .gallery-ellipse {
+    right: -16%;
+    width: 62%;
+  }
+  .theme-gallery[data-skin='signal'] .gallery-gem {
+    right: -1%;
+    width: 42%;
+    opacity: 0.72;
+  }
+  .module-code {
+    display: none;
+  }
 }

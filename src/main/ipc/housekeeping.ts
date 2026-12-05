@@ -6,7 +6,7 @@ import type { DiskCacheKind } from '@shared/types'
 export function registerHousekeepingIpc(): void {
   handleIpc('housekeeping:usage', () => usage())
   handleIpc('housekeeping:clean', (_e, kinds: DiskCacheKind[]) => {
-    if (!Array.isArray(kinds) || kinds.some((kind) => !['staging', 'thumbs', 'logs'].includes(kind))) {
+    if (!Array.isArray(kinds) || kinds.some((kind) => !['staging', 'thumbs', 'logs', 'models'].includes(kind))) {
       throw new Error('无法识别要清理的内容，请刷新后重试')
     }
     return clean(kinds)

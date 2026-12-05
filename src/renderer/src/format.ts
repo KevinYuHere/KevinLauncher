@@ -1,5 +1,22 @@
 import { dataErrorDetails } from '@shared/dataErrors'
-import type { GachaGame } from '@shared/types'
+import type { AddonId } from '@shared/types'
+
+/** Human-readable add-on names for gacha/archive labels. */
+const GAME_NAMES: Record<AddonId, string> = {
+  genshin: '原神',
+  starrail: '崩坏：星穹铁道',
+  zzz: '绝区零',
+  arknights: '明日方舟',
+  petitplanet: '星布谷地',
+  endfield: '明日方舟：终末地',
+  nte: '异环',
+  identityv: '第五人格'
+}
+
+/** Stable add-on id → display name ('' when no module is bound). */
+export function gameName(game: AddonId | null | undefined): string {
+  return game ? GAME_NAMES[game] : ''
+}
 
 /**
  * Readable reason behind a renderer rejection. Data errors keep their upstream
@@ -22,9 +39,14 @@ export function failureText(error: unknown, hint: string): string {
 }
 
 /** Human-readable rarity label (differs per game). */
-export function displayRank(game: GachaGame | null, rank: number): string {
+export function displayRank(game: AddonId | null, rank: number): string {
   if (game === 'arknights') return `${rank + 1}★`
   if (game === 'zzz') return rank >= 4 ? 'S' : rank === 3 ? 'A' : 'B'
+  // These games have no launcher-side rarity contract for every source; keep
+  // an unknown value neutral instead of inventing a star rating.
+  if (game === 'petitplanet' || game === 'endfield' || game === 'nte') {
+    return rank > 0 ? `${rank}★` : '—'
+  }
   return `${rank}★`
 }
 

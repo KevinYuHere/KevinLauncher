@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'fs'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import { isTransientEntry, migrateDataDirectory, normalizeDataDir, seedDataDir } from '../src/main/services/dataDir'
 import { recordDataMove, recoverDataMove } from '../src/main/services/dataMoveJournal'
-import { APPEARANCE_PRESET_FILE } from '../src/shared/appearancePreset'
+import { renameWithRetry } from '../src/main/services/atomicFile'
+const legacyPresetFile = 'appearance-presets.json'
 
 const appearancePresets = JSON.stringify({
   version: 1,
@@ -146,11 +147,11 @@ describe('migrateDataDirectory', () => {
 
   it('carries appearance presets into the moved data directory', async () => {
     const { from, to } = await fixture()
-    await fs.writeFile(join(from, APPEARANCE_PRESET_FILE), appearancePresets)
+    await fs.writeFile(join(from, legacyPresetFile), appearancePresets)
     let published = ''
     await migrateDataDirectory(from, to, async (directory) => { published = directory })
     expect(published).toBe(to)
-    expect(await fs.readFile(join(to, APPEARANCE_PRESET_FILE), 'utf8')).toBe(appearancePresets)
+    expect(await fs.readFile(join(to, legacyPresetFile), 'utf8')).toBe(appearancePresets)
   })
 
   it('preserves the source and original empty destination when the registry commit fails', async () => {
@@ -213,8 +214,8 @@ describe('migrateDataDirectory', () => {
     await fs.mkdir(stage)
     await fs.copyFile(join(from, 'config.json'), join(stage, 'config.json'))
     await recordDataMove({ source: from, target: to, work, hadTarget: true }, stage)
-    await fs.rename(to, previous)
-    await fs.rename(stage, to)
+    await renameWithRetry(to, previous)
+    await renameWithRetry(stage, to)
     await recoverDataMove(committed ? to : from)
     const file = join(committed ? previous : to, 'owned.txt')
     expect(await fs.readFile(file, 'utf8')).toBe('old target')
@@ -238,9 +239,19 @@ describe('migrateDataDirectory', () => {
     await fs.mkdir(to)
     await fs.writeFile(join(to, 'owned.txt'), 'keep')
     await fs.writeFile(join(to, 'config.json'), '{"apps":["previous"]}')
+    const rename = fs.rename.bind(fs)
+    let locked = true
+    vi.spyOn(fs, 'rename').mockImplementation((source, destination) => {
+      if (locked && basename(String(source)) === 'previous' && destination === to) {
+        locked = false
+        return Promise.reject(Object.assign(new Error('sharing violation'), { code: 'EPERM' }))
+      }
+      return rename(source, destination)
+    })
     await expect(migrateDataDirectory(from, to, async () => {
       throw new Error('registry unavailable')
     })).rejects.toThrow('registry unavailable')
+    expect(locked).toBe(false)
     expect(await fs.readFile(join(to, 'owned.txt'), 'utf8')).toBe('keep')
     expect(await fs.readFile(join(to, 'config.json'), 'utf8')).toBe('{"apps":["previous"]}')
     expect(await fs.readFile(join(from, 'config.json'), 'utf8')).toBe('{"apps":[]}')

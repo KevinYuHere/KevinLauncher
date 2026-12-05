@@ -7,7 +7,7 @@ import {
   isGameDiscoveryCandidateAlreadyAdded,
   normalizeGamePath
 } from '@shared/gameDiscovery'
-import { discoverGames, resolveLocalGamePath } from '../src/main/services/gameDiscovery'
+import { discoverGames, resolveLocalGamePath, verifyIndexedGames } from '../src/main/services/gameDiscovery'
 import { parseGameRegistryCandidates } from '../src/main/services/gameRegistry'
 
 const roots: string[] = []
@@ -40,6 +40,36 @@ afterEach(async () => {
 })
 
 describe('local game discovery', () => {
+  it('verifies registered international Genshin and separate real clients without reading any volume index', async () => {
+    const base = await fs.mkdtemp(join(tmpdir(), 'kl-registered-clients-'))
+    roots.push(base)
+    const genshin = await makeGame(base, ['custom 1'], 'GenshinImpact.exe', 'GenshinImpact_Data')
+    const endfield = await makeGame(base, ['custom 2'], 'Endfield.exe', 'Endfield_Data')
+    await file(join(endfield, 'config.ini'))
+    const identity = join(base, 'custom 3')
+    const exe = join(identity, 'dwrg.exe')
+    await file(exe)
+    await fs.writeFile(join(identity, '.idv-login-installation.json'), JSON.stringify({path: exe}))
+    const rows = parseGameRegistryCandidates(JSON.stringify([
+      { game: 'genshin', path: genshin }, { game: 'endfield', path: endfield }, { game: 'identityv', path: identity }
+    ]))
+    const settings = { environment: {}, identityVInstall: false as const, registry: { readCandidates: async () => rows } }
+    const quick = await discoverGames(settings)
+    const candidates = await verifyIndexedGames(quick.candidates, [], rows, settings)
+    expect(candidates).toEqual([
+      expect.objectContaining({ game: 'genshin', edition: '国际服', source: 'registry', monitorProcessNames: ['GenshinImpact.exe'] }),
+      expect.objectContaining({ game: 'endfield', source: 'registry', installDirectory: endfield, missingLauncher: expect.any(String) }),
+      expect.objectContaining({ game: 'identityv', source: 'registry', installDirectory: identity, missingLauncher: expect.any(String) })
+    ])
+  })
+
+  it('accepts only local icon resource paths and deduplicates them against InstallLocation', () => {
+    const paths = ['"D:\\库, 一\\YuanShen.exe",0', 'D:\\库, 一\\game.ico,-22',
+      '"D:\\ignore\\other.exe" --start', '\\\\remote\\share\\game.exe', 'relative\\game.ico', 'D:\\tool.exe --run C:\\game.exe']
+    expect(parseGameRegistryCandidates(JSON.stringify(paths.map(displayIcon => ({game: 'genshin', displayIcon}))))).toEqual([
+      {game: 'genshin', path: 'D:\\库, 一'}
+    ])
+  })
   it('finds four games, de-duplicates paths and marks existing apps', async () => {
     const base = await fs.mkdtemp(join(tmpdir(), 'kl-game-discovery-'))
     roots.push(base)
@@ -76,6 +106,9 @@ describe('local game discovery', () => {
 
     const result = await discoverGames({
       environment: { ProgramFiles: programFiles },
+      // Keep this isolated regression independent of any idv-login install on
+      // the developer machine; Identity V has its own synthetic test.
+      identityVInstall: false,
       now: () => new Date(ISO),
       existingApps: [{ gameDirectory: arknights, launchMethods: [] }],
       registry: {
@@ -133,6 +166,7 @@ describe('local game discovery', () => {
     )
     const result = await discoverGames({
       environment: { ProgramFiles: programFiles },
+      identityVInstall: false,
       now: () => new Date(ISO),
       registry: {
         readCandidates: async () => {
@@ -201,6 +235,16 @@ describe('local game discovery', () => {
     expect(
       isGameDiscoveryCandidateAlreadyAdded(candidate, [
         { launchMethods: [{ targetPath: candidate.executablePath.toUpperCase() }] }
+      ])
+    ).toBe(true)
+    const launcher = {
+      ...candidate,
+      executablePath: 'C:\\Games\\EndField Game\\Endfield.exe',
+      launch: { targetPath: 'C:\\Games\\Hypergryph Launcher\\Launcher.exe' }
+    }
+    expect(
+      isGameDiscoveryCandidateAlreadyAdded(launcher, [
+        { launchMethods: [{ targetPath: 'c:\\games\\hypergryph launcher\\launcher.exe' }] }
       ])
     ).toBe(true)
   })

@@ -1,0 +1,17 @@
+{
+  "name": "海图 HUD",
+  "extension": {
+    "slot": "hud.skin",
+    "entry": {
+      "label": "海图浮标皮肤",
+      "control": "button",
+      "action": "toggleSkin"
+    },
+    "settings": {
+      "parameters": "hud"
+    },
+    "render": {
+      "recipe": "hud/skin.json"
+    }
+  }
+}

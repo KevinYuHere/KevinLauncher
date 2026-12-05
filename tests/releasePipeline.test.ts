@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { assertCiRun, assertLocalReleaseBlockers } from '../scripts/release-source.mjs'
 import { betaPackageMetadata, copyBetaBuildInputs } from '../scripts/package-test.mjs'
+import { assertNoWallpaperHostInPayload, copyWallpaperHost } from '../scripts/verify-wallpaper-host.mjs'
+import { ensureWallpaperModelAssets } from '../scripts/prepare-wallpaper-models.mjs'
+import wallpaperAssets from '../src/shared/wallpaperModelAssets.json'
 import { seedTrial } from '../scripts/seed-trial.mjs'
 import { downloadPayload, verifyRemotePayload } from '../scripts/verify-release.mjs'
 import { assetNames, mayBuildBatch, missingDraftAssets, verifyLocalAssets } from '../scripts/release-assets.mjs'
@@ -55,17 +58,78 @@ test('Beta changes only the version in separate package and lock manifests', () 
 test('Beta stages a source archive without Git and leaves out local-only configuration', async () => {
   const root = await temp()
   const source = join(root, 'staged')
-  const inputs = ['scripts', 'src', 'resources', 'shell/out', 'tests']
+  const models = 'resources/wallpaper-models/'
+  const inputs = ['scripts', 'src', models + 'licenses', models + 'stale', 'shell/out', 'tests', 'theme-sdk']
   for (const input of inputs) await fs.mkdir(join(root, input), { recursive: true })
   const files = [
     'electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts',
-    'theme-policy.json', 'tsconfig.test.json', 'shell/out/main.js'
+    'theme-policy.json', 'tsconfig.test.json', 'shell/out/main.js', 'theme-sdk/official.classics.kltheme',
+    ...Object.keys(wallpaperAssets).map(name => models + name),
+    ...['Apache-2.0.txt', 'NOTICE.md', 'ONNX-Runtime-MIT.txt', 'ONNX-Runtime-ThirdPartyNotices.txt'].map(name => models + 'licenses/' + name)
   ]
-  const omitted = ['src/.env.local', 'scripts/verify.ps1', 'tests/integration.log', 'notes.md']
+  const oldResources = ['subject.onnx', 'fill-gpu.onnx', 'fill-cpu.onnx.old.part', 'ort.old.mjs', 'stale/fill-gpu.onnx', 'licenses/stale.txt']
+  const omitted = ['src/.env.local', 'scripts/verify.ps1', 'tests/integration.log', 'notes.md', ...oldResources.map(name => models + name)]
   for (const file of [...files, ...omitted]) await fs.writeFile(join(root, file), file)
   await copyBetaBuildInputs(root, source)
   for (const file of files) expect(await fs.readFile(join(source, file), 'utf8')).toBe(file)
   for (const file of omitted) await expect(fs.access(join(source, file))).rejects.toMatchObject({ code: 'ENOENT' })
+  const host = join(root, 'packaged', 'resources')
+  await copyWallpaperHost(root, host)
+  for (const file of files.filter(file => file.startsWith(models))) {
+    expect(await fs.readFile(join(host, 'wallpaper-models', file.slice(models.length)), 'utf8')).toBe(file)
+  }
+  for (const file of oldResources) {
+    await expect(fs.access(join(host, 'wallpaper-models', file))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+})
+
+test('Beta staging includes only the shipped packs and no retired Frostcrown archive', async () => {
+  const root = await temp()
+  for (const dir of ['scripts', 'src', 'resources', 'shell', 'tests'])
+    await fs.mkdir(join(root, dir), { recursive: true })
+  for (const file of ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts'])
+    await fs.writeFile(join(root, file), file)
+  await fs.cp(join(process.cwd(), 'theme-sdk'), join(root, 'theme-sdk'), { recursive: true })
+  const source = join(root, 'staged')
+  await copyBetaBuildInputs(root, source)
+  const names = await fs.readdir(join(source, 'theme-sdk'))
+  for (const id of ['official.classics', 'official.kevinhud', 'creators.signal-deck'])
+    expect(names).toContain(id + '.kltheme')
+  expect(names).not.toContain('official.frostcrown.kltheme')
+  expect(names).not.toContain('official.frostcrown')
+})
+
+test('a cold build uses the frozen repository subject model and catches damaged or missing source', async () => {
+  const root = await temp()
+  const models = join(root, 'resources', 'wallpaper-models')
+  const shared = join(root, 'src', 'shared')
+  const name = 'subject-int8.onnx'
+  const subject = join(models, name)
+  const spec = wallpaperAssets[name]
+  expect(spec.source).toBe('repository')
+  await fs.mkdir(models, { recursive: true })
+  await fs.mkdir(shared, { recursive: true })
+  await fs.writeFile(join(shared, 'wallpaperModelAssets.json'), JSON.stringify({ [name]: spec }))
+  const prepare = () => ensureWallpaperModelAssets(root, { download: true })
+  await expect(prepare()).rejects.toThrow('仓库内置模型')
+  await fs.copyFile(new URL('../resources/wallpaper-models/' + name, import.meta.url), subject)
+  await prepare()
+  const handle = await fs.open(subject, 'r+')
+  try {
+    const first = Buffer.alloc(1)
+    await handle.read(first, 0, 1, 0)
+    first[0] ^= 0xff
+    await handle.write(first, 0, 1, 0)
+  } finally { await handle.close() }
+  await expect(prepare()).rejects.toThrow('仓库内置模型')
+})
+
+test('rejects retired, cached and current host models anywhere in the versioned application', () => {
+  for (const name of ['out/native/fill-gpu.onnx', 'Out/WALLPAPER-MODELS/cached.bin',
+    'out/renderer/lama_512_fp16.onnx.old.part', 'out/ort.webgpu.min.mjs', 'out/renderer/assets/fill-cpu.onnx']) {
+    expect(() => assertNoWallpaperHostInPayload([name])).toThrow('进入应用更新载荷')
+  }
+  expect(() => assertNoWallpaperHostInPayload(['out/main/index.js', 'out/renderer/cutoutWorker.js'])).not.toThrow()
 })
 
 test('historical Windows fixtures verify the published application payload before extraction', async () => {

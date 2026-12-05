@@ -7,9 +7,12 @@ import { promisify } from 'util'
 import { directorySize } from './updateDownload'
 import { AUTO_START_TASK } from './autostart'
 import { currentAppVersion } from './appVersion'
-import { loadJsonSafe, writeFileAtomic } from './atomicFile'
+import { loadJsonSafe, renameWithRetry, writeFileAtomic } from './atomicFile'
 import { sha256File } from './hash'
-import { psDataLiteral } from './powershell'
+import { WALLPAPER_HOST_PROTOCOL } from './wallpaperHost'
+import { validateWallpaperHost } from './wallpaperModels'
+import { psDataLiteral, runPowerShell } from './powershell'
+import { windowsSystemPath } from './windowsSystem'
 import { log } from './logger'
 import { directoriesOverlap } from '@shared/paths'
 import { realDirectoryPath } from './dataDir'
@@ -83,7 +86,7 @@ export interface ApplyProgress {
 }
 
 interface InstallLifecycle {
-  beforeStage: (programSpace: readonly SpaceNeed[]) => Promise<void>
+  beforeStage: (programSpace: readonly SpaceNeed[], previousDirectory?: string) => Promise<void>
   afterCommit: (freshInstall: boolean) => Promise<void>
 }
 
@@ -130,12 +133,20 @@ export async function listFiles(base: string): Promise<string[]> {
   return out.sort()
 }
 
-async function regQuery(key: string, value: string): Promise<string | null> {
+const registryPath = (key: string) => psDataLiteral(key.replace(/^(HKCU|HKLM)\\/, '$1:\\'))
+
+async function readRegistration(key: string): Promise<{ directory: string; version: string | null } | null> {
   if (trialBuild) return null
   try {
-    const { stdout } = await exec('reg', ['query', key, '/v', value], { windowsHide: true })
-    const match = new RegExp(`${value}\\s+REG_\\w+\\s+(.+)`, 'i').exec(stdout)
-    return match ? match[1].trim() : null
+    const output = await runPowerShell(
+      `$item = Get-ItemProperty -LiteralPath ${registryPath(key)} -ErrorAction Stop; ` +
+      '[PSCustomObject]@{directory=$item.InstallLocation;version=$item.DisplayVersion} | ConvertTo-Json -Compress',
+      { systemOnly: true }
+    )
+    const item = JSON.parse(output)
+    return typeof item?.directory === 'string' ? {
+      directory: item.directory, version: typeof item.version === 'string' ? item.version : null
+    } : null
   } catch {
     return null
   }
@@ -144,7 +155,7 @@ async function regQuery(key: string, value: string): Promise<string | null> {
 async function regAdd(key: string, values: [string, string, string][]): Promise<void> {
   if (trialBuild) return
   for (const [name, type, data] of values) {
-    await exec('reg', ['add', key, '/v', name, '/t', type, '/d', data, '/f'], {
+    await exec(windowsSystemPath('reg.exe'), ['add', key, '/v', name, '/t', type, '/d', data, '/f'], {
       windowsHide: true
     })
   }
@@ -297,11 +308,12 @@ export function normalizeInstallDir(dir: string): string {
  * upgrade both write it, while `install.json` / the registry entry are only
  * written by the installer and therefore go stale after an in-app update.
  */
-export async function installedVersion(dir: string): Promise<string | null> {
+export async function installedVersion(dir: string, requireReadable = false): Promise<string | null> {
   try {
     const version = (await fs.readFile(join(dir, 'resources', 'app-version.txt'), 'utf8')).trim()
     return version || null
-  } catch {
+  } catch (error) {
+    if (requireReadable && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return null
   }
 }
@@ -318,13 +330,12 @@ export async function syncInstalledVersion(installDir: string, version: string):
       const updated: InstallInfo = { ...info, version }
       await writeFileAtomic(join(installDir, INFO_FILE), JSON.stringify(updated, null, 2))
     }
-    const location = await regQuery(UNINSTALL_KEY, 'InstallLocation')
-    const registered = location && location.toLowerCase() === installDir.toLowerCase()
-      ? await regQuery(UNINSTALL_KEY, 'DisplayVersion') : null
+    const registration = await readRegistration(UNINSTALL_KEY)
+    const registered = registration?.directory.toLowerCase() === installDir.toLowerCase() ? registration.version : null
     if (registered && registered !== version) {
       await regAdd(UNINSTALL_KEY, [['DisplayVersion', 'REG_SZ', version]])
-      const appLocation = await regQuery(APP_KEY, 'InstallLocation')
-      if (appLocation?.toLowerCase() === installDir.toLowerCase()) {
+      const appRegistration = await readRegistration(APP_KEY)
+      if (appRegistration?.directory.toLowerCase() === installDir.toLowerCase()) {
         await regAdd(APP_KEY, [['Version', 'REG_SZ', version]])
       }
       log(`install: version entry updated to ${version}`)
@@ -352,11 +363,12 @@ export async function detectInstallation(): Promise<DetectedInstall | null> {
     [UNINSTALL_KEY, 'registry'],
     [UNINSTALL_KEY_MACHINE, 'registry']
   ] as const) {
-    const dir = await regQuery(key, 'InstallLocation')
-    if (dir && (await pathExists(join(dir, EXE)))) {
+    const registration = await readRegistration(key)
+    if (registration && (await pathExists(join(registration.directory, EXE)))) {
+      const dir = registration.directory
       return {
         dir,
-        version: (await installedVersion(dir)) ?? (await regQuery(key, 'DisplayVersion')),
+        version: (await installedVersion(dir)) ?? registration.version,
         source
       }
     }
@@ -657,6 +669,12 @@ export async function applyPayload(
       throw new Error('安装源缺少所需的程序文件或版本指针不匹配')
     }
     const sizes = new Map<string, number>()
+    const hostDescriptor=await loadJsonSafe<{installProtocol:number}>(join(source,'resources','release-compatibility.json'))
+    if (hostDescriptor.status !== 'ok' && (app.isPackaged || hostDescriptor.status !== 'missing')) {
+      throw Error('无法验证安装源的兼容信息')
+    }
+    const requiresModels = app.isPackaged || (hostDescriptor.status === 'ok' &&
+      hostDescriptor.value?.installProtocol >= WALLPAPER_HOST_PROTOCOL)
     let total = 0
     for (const file of files) {
       const size = (await fs.stat(join(source, file))).size
@@ -665,17 +683,16 @@ export async function applyPayload(
     }
 
     const existing = await installationDirectory(target)
-    if (existing && lifecycle && await installedVersion(target) === version) {
-      const repair = await findPostCommitRepair(target, version)
-      if (repair) {
-        await lifecycle.beforeStage([])
-        await lifecycle.afterCommit(repair.freshInstall)
-        await fs.rm(repair.transaction, { recursive: true, force: true })
-        return { files, bytes: total }
-      }
+    const repair = existing && lifecycle && await installedVersion(target) === version
+      ? await findPostCommitRepair(target,version) : undefined
+    if (repair && lifecycle && (!requiresModels || await validateWallpaperHost(join(target,'resources')).then(()=>true,()=>false))) {
+      await lifecycle.beforeStage([], target)
+      await lifecycle.afterCommit(repair.freshInstall)
+      await fs.rm(repair.transaction, { recursive: true, force: true })
+      return { files, bytes: total }
     }
     const priorTree = existing ? target : await findInterruptedInstall(target)
-    const freshInstall = !priorTree || !(await installedVersion(priorTree))
+    const freshInstall = repair?.freshInstall ?? (!priorTree || !(await installedVersion(priorTree)))
     const previous = priorTree ? await readInstallInfo(priorTree) : null
     let unmanagedSize = 0
     if (priorTree) {
@@ -686,7 +703,7 @@ export async function applyPayload(
     }
     const space = [{ path: target, bytes: total + unmanagedSize }]
     await requireDiskSpace(space)
-    await lifecycle?.beforeStage(space)
+    await lifecycle?.beforeStage(space, priorTree ?? undefined)
     await requireDiskSpace(space)
     const staged = join(lease.path, 'next')
     const rollback = join(lease.path, 'previous')
@@ -707,6 +724,7 @@ export async function applyPayload(
         onProgress({ done, total, current: file })
       }
     }
+    if(requiresModels) await validateWallpaperHost(join(staged,'resources'))
     await writeInstallInfo(staged, version, files)
 
     if (existing) await renameWithRetry(target, rollback)
@@ -734,6 +752,7 @@ export async function applyPayload(
       if (lifecycle) {
         await writeFileAtomic(join(lease.path, POST_COMMIT), JSON.stringify({ version, freshInstall }))
         await lifecycle.afterCommit(freshInstall)
+        if(repair) await fs.rm(repair.transaction,{recursive:true,force:true})
       }
     } catch (error) {
       preserveRollback = true
@@ -746,19 +765,6 @@ export async function applyPayload(
   }
 }
 
-/** Windows may still hold executable/DLL handles briefly after shutdown. */
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await fs.rename(from, to)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (attempt >= 5 || (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES')) throw error
-      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)))
-    }
-  }
-}
 
 /** Creates the Start Menu and desktop shortcuts (no prompt, as required). */
 export function writeShortcuts(installDir: string): { startMenu: string; desktop: string } {
@@ -844,7 +850,6 @@ export async function uninstallShortcutCleanup(executable: string, links: readon
 /** Deferred cleanup inspects the current target of each system integration. */
 export async function uninstallIntegrationScript(installDir: string, removedDataDir?: string): Promise<string> {
   assertTrialInstallDirectory(installDir)
-  const registryPath = (key: string) => psDataLiteral(key.replace(/^(HKCU|HKLM)\\/, '$1:\\'))
   const executable = join(installDir, EXE)
   const cleanup = await uninstallShortcutCleanup(executable, Object.values(shortcuts()))
   const shortcutsScript = `

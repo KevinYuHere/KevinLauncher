@@ -1,7 +1,7 @@
 import { promises as fs } from 'fs'
 import { basename, dirname, isAbsolute, join } from 'path'
 import { directoriesOverlap } from '@shared/paths'
-import { loadJsonSafe, writeFileAtomic } from './atomicFile'
+import { loadJsonSafe, renameWithRetry, writeFileAtomic } from './atomicFile'
 import { isFileSystemRoot, realDirectoryPath, sameDirectoryPath } from './directoryPath'
 import { verifySnapshot } from './settingsBackup'
 import { log } from './logger'
@@ -92,14 +92,14 @@ export async function recoverDataMove(root: string): Promise<void> {
   }
   if (targetInfo && matches(journal, await readJournal(target))) {
     if (await lstat(staged)) throw new DataDirectoryRecoveryError(`数据迁移暂存区需要手动确认：${work}`)
-    await fs.rename(target, staged)
+    await renameWithRetry(target, staged)
   }
   const oldTarget = await lstat(original)
   if (oldTarget) {
     if (!oldTarget.isDirectory() || await lstat(target)) {
       throw new DataDirectoryRecoveryError(`原目标目录已保留，请检查：${original}`)
     }
-    await fs.rename(original, target)
+    await renameWithRetry(original, target)
   } else if (hadTarget && !(await lstat(target))) {
     throw new DataDirectoryRecoveryError(`原目标目录缺失，请检查：${work}`)
   }

@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import { promisify } from 'util'
 import { win32 } from 'path'
+import { windowsSystemPath } from './windowsSystem'
 
 const execFileAsync = promisify(execFile)
 
@@ -89,9 +90,7 @@ export function startPowerShell(script: string): ChildProcessWithoutNullStreams 
 }
 
 function systemPowerShell() {
-  const systemRoot = process.env.SystemRoot
-  if (!systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) throw new Error('无法定位 Windows 系统 PowerShell')
-  const system = win32.join(systemRoot, 'System32')
+  const system = windowsSystemPath()
   const directory = win32.join(system, 'WindowsPowerShell', 'v1.0')
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|psmodulepath)$/i.test(key)))
   env.Path = `${directory};${system}`

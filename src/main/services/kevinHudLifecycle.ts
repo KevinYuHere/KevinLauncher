@@ -6,6 +6,8 @@ import {
 } from '@shared/kevinHud'
 import { normalizeLauncherFontSelection } from '@shared/launcherFonts'
 import type { GlassAppearance, LauncherFontSelection } from '@shared/types'
+import type { ThemeParamValue } from '@shared/themePack'
+import { isAppWorkParameters } from '@shared/themeChoice'
 
 /**
  * The small, dependency-injected state machine behind the KEVIN HUD.
@@ -132,6 +134,9 @@ export interface KevinHudLaunchInput {
   /** Optional independent script families; absent keeps the legacy behavior. */
   launcherFonts?: LauncherFontSelection | null
   appGlass?: GlassAppearance | null
+  nativeBrand?:string|null
+  /** The app's declared app-level appearance values, copied into every frame. */
+  appParams?: Record<string, ThemeParamValue>
   /**
    * Whether the real launcher window is absorbed into the HUD. Missing and
    * historical configs keep the previous behavior (`true`). When false the HUD
@@ -149,6 +154,9 @@ export interface KevinHudPreviewInput {
   fontFamily?: string | null
   launcherFonts?: LauncherFontSelection | null
   appGlass?: GlassAppearance | null
+  nativeBrand?:string|null
+  /** The previewed app's declared app-level appearance values. */
+  appParams?: Record<string, ThemeParamValue>
   /** Defaults to the normalized `displaySeconds`. */
   durationMs?: number
 }
@@ -195,6 +203,8 @@ interface Presentation {
   fontFamily: string | null
   launcherFonts: LauncherFontSelection | null
   appGlass: GlassAppearance | null
+  nativeBrand?:string|null
+  appParams?: Record<string, ThemeParamValue>
   absorbLauncher: boolean
 }
 
@@ -293,6 +303,8 @@ function clonePresentation(
   fontFamily: unknown,
   launcherFonts: unknown,
   appGlass: unknown,
+  nativeBrand: unknown,
+  appParams: unknown,
   runtimeKey: string | null,
   absorbLauncher: unknown
 ): Presentation | null {
@@ -311,6 +323,10 @@ function clonePresentation(
     fontFamily: optionalText(fontFamily),
     launcherFonts: normalizeLauncherFontSelection(launcherFonts),
     appGlass: glass,
+    ...(typeof nativeBrand==='string' && /^#[\da-f]{6}$/i.test(nativeBrand) && {nativeBrand}),
+    ...(isAppWorkParameters(appParams) && Object.keys(appParams as object).length && {
+      appParams: {...(appParams as Record<string, ThemeParamValue>)}
+    }),
     // The shared normalize fills a historical missing value with `true`; an
     // explicit launch value (already validated by the controller) wins.
     absorbLauncher: typeof absorbLauncher === 'boolean'
@@ -390,6 +406,8 @@ export class KevinHudLifecycle {
         input.fontFamily,
         input.launcherFonts,
         input.appGlass,
+        input.nativeBrand,
+        input.appParams,
         runtimeKey,
         input.absorbLauncher
       )
@@ -499,6 +517,8 @@ export class KevinHudLifecycle {
         input.fontFamily,
         input.launcherFonts,
         input.appGlass,
+        input.nativeBrand,
+        input.appParams,
         null,
         true
       )
@@ -1570,6 +1590,9 @@ export class KevinHudLifecycle {
           }
         : {}),
       appGlass: presentation.appGlass,
+      ...(presentation.nativeBrand && {nativeBrand:presentation.nativeBrand}),
+      ...(presentation.appParams && Object.keys(presentation.appParams).length &&
+        {appParams:presentation.appParams}),
       values
     }
   }

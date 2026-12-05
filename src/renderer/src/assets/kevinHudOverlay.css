@@ -1,3 +1,15 @@
+@import '../theme/crystalOptics.css';
+@import '../theme/hudPackSkins.css';
+
+/* Registered so the announce → monitor handover can move one shared frontier
+   token on the content's clock. It is a percentage only; no geometry is
+   animated, and the transient attribute is removed when the run settles. */
+@property --khud-handover-front {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
+
 /* =========================================================================
    KEVIN HUD — compact launch/telemetry plate.
 
@@ -191,6 +203,53 @@
 .kevin-hud-fill {
   background-color: var(--khud-fill, rgba(49, 47, 48, 1));
 }
+
+.kevin-hud-surface[data-pack-skin="crystal"]:not([data-pack-native-radius]) {
+  --kh-bevel: min(var(--kh-skin-cut), 20%);
+  clip-path: polygon(var(--kh-bevel) 0, calc(100% - var(--kh-bevel)) 0, 100% 28%, 100% 72%, calc(100% - var(--kh-bevel)) 100%, var(--kh-bevel) 100%, 0 72%, 0 28%);
+}
+[data-pack-skin="crystal"] .kevin-hud-foreground,
+[data-pack-skin="native"][data-pack-rim]:not([data-pack-native-border]) .kevin-hud-foreground {
+  border-width: var(--kh-skin-rim);
+  border-color: var(--kh-skin-outline);
+}
+.kevin-hud-surface[data-pack-ice-face][data-background='gradient'] .kevin-hud-fill {
+  background-color: #0b162a;
+  background-image:
+    linear-gradient(119deg, #c6d2ff53 0%, transparent 8% 76%, #9be8ff36 77%, transparent 90%),
+    linear-gradient(168deg, #6dabbc90, #22465b60 28%, transparent 29% 66%, #32456365 67%, #74b1cb78),
+    linear-gradient(102deg, #213952, #0b192b 48%, #1d3949);
+}
+.kevin-hud-surface[data-pack-skin="crystal"]:not([data-pack-native-background]) .kevin-hud-material {
+  background: linear-gradient(25deg, transparent 18%, #d9f8ff28 19%, transparent 20%) left / 15% 100% no-repeat,
+    linear-gradient(148deg, transparent 46%, #d9f8ff31 47%, transparent 48%) right / 21% 100% no-repeat;
+  opacity: .75;
+}
+[data-pack-skin="crystal"]:not([data-pack-native-background])[data-background='app'] .kevin-hud-background {
+  backdrop-filter: var(--kh-skin-backdrop, var(--khud-backdrop));
+}
+[data-pack-ripple='false'] .kevin-hud-ripple { visibility: hidden; }
+[data-pack-skin="crystal"]:not([data-pack-native-border]) .kevin-hud-foreground::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+  padding: var(--kh-skin-rim, 1px);
+  background: linear-gradient(112deg, transparent 2%, var(--kh-skin-accent) 25%, #f2faff 34%, transparent 48%, var(--kh-skin-accent) 83%, transparent);
+  background-size: 240% 100%;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+[data-pack-shimmer] .kevin-hud-foreground::after { animation: kh-frost-ray 7s ease-in-out infinite alternate; }
+[data-pack-snow]:not([data-pack-snow='off']) .kevin-hud-foreground::before {
+  content: ''; position: absolute; inset: 0 3% auto; height: var(--kh-skin-snow);
+  background: linear-gradient(180deg, #ffffff 0%, #f2faff 32%, #cce8fb 72%, #8ebbe0 100%);
+  filter: drop-shadow(0 1px 1.5px rgba(8, 28, 56, 0.28));
+  clip-path: var(--kh-skin-snow-shape, polygon(0 0,100% 0,100% 9%,94% 30%,85% 74%,77% 54%,67% 94%,57% 62%,44% 69%,34% 99%,24% 56%,14% 71%,6% 40%,0 8%));
+  transform-origin: center top;
+}
+[data-pack-snow='dynamic'] .kevin-hud-foreground::before {
+  animation: kh-snow-grow var(--kh-skin-seconds, 30s) ease-out both;
+}
+@keyframes kh-snow-grow { from { transform: scaleY(.13); } to { transform: scaleY(1); } }
+@keyframes kh-frost-ray { from { background-position: 0% center; } to { background-position: 100% center; } }
 
 /* Gradient mode paints the shared helper's already-normalized CSS verbatim. */
 .kevin-hud-surface[data-background='gradient'] .kevin-hud-fill {
@@ -485,6 +544,236 @@
   height: 100%;
   gap: var(--khud-item-gap, var(--khud-cell-gap, 8px));
 }
+
+/* ---- announcement → monitor content handover --------------------------- */
+
+/* The native host, plate, background and measured surface are already settled
+   when the announcement becomes the monitor view. Only the content changes:
+   the outgoing identity and the incoming bank share one travelling, feathered
+   frontier that follows the skin/app direction. The attribute exists for one
+   finite run; ordinary value samples never add it again. */
+/* The transient copy is the identity itself: it carries both
+   `kevin-hud-identity` and `kevin-hud-handover-out`, so mask/width rules must
+   target this element rather than a descendant. It repeats the announcement's
+   full-width geometry without taking part in layout. */
+.kevin-hud-handover-out {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: var(--khud-content-pad-y, 4px) var(--khud-content-pad-x, 12px);
+  pointer-events: none;
+}
+
+/* One content-level clock. The bank and the outgoing identity read the same
+   inherited frontier percentage. The bank sits inside the content padding while
+   the transient copy spans the full content box; the 12% feather is wider than
+   that inset, so the two soft edges overlap without a visible seam. The
+   symmetric ease-in-out puts the frontier at the middle when half the clock has
+   elapsed; the old sweep curve (0.2, 0.72, 0.2, 1) races past 90% in the first
+   half and reads as a hard switch followed by a frozen tail. */
+.kevin-hud-surface[data-khud-handover='announce-monitor'] {
+  --khud-handover-ease: cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'] .kevin-hud-content {
+  animation-name: kevin-hud-handover-front;
+  animation-duration: var(--khud-handover-duration, 520ms);
+  animation-timing-function: var(--khud-handover-ease);
+  animation-fill-mode: both;
+}
+
+/* The transient copy is already the settled announcement pose. Its children
+   must not replay the original entrance; the handover owns this stage. */
+.kevin-hud-surface[data-khud-handover='announce-monitor'] .kevin-hud-handover-out * {
+  animation: none !important;
+}
+
+/* Rightward frontier: the incoming bank is revealed from the left while the
+   announcement is consumed on the right. The 12% feather is the soft edge. */
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='right'] .kevin-hud-bank {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(var(--khud-handover-front, 0%) - 12%),
+    transparent calc(var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(var(--khud-handover-front, 0%) - 12%),
+    transparent calc(var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='right'] .kevin-hud-handover-out {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent calc(var(--khud-handover-front, 0%) - 12%),
+    #000 calc(var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent calc(var(--khud-handover-front, 0%) - 12%),
+    #000 calc(var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+/* Leftward frontier is the exact mirror of the rightward one. */
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='left'] .kevin-hud-bank {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent calc(100% - var(--khud-handover-front, 0%) - 12%),
+    #000 calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent calc(100% - var(--khud-handover-front, 0%) - 12%),
+    #000 calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='left'] .kevin-hud-handover-out {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - var(--khud-handover-front, 0%) - 12%),
+    transparent calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - var(--khud-handover-front, 0%) - 12%),
+    transparent calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+/* Top/bottom app directions use the same frontier on the vertical axis. */
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='down'] .kevin-hud-bank {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(var(--khud-handover-front, 0%) - 12%),
+    transparent calc(var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(var(--khud-handover-front, 0%) - 12%),
+    transparent calc(var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='down'] .kevin-hud-handover-out {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent calc(var(--khud-handover-front, 0%) - 12%),
+    #000 calc(var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent calc(var(--khud-handover-front, 0%) - 12%),
+    #000 calc(var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='up'] .kevin-hud-bank {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent calc(100% - var(--khud-handover-front, 0%) - 12%),
+    #000 calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent calc(100% - var(--khud-handover-front, 0%) - 12%),
+    #000 calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='up'] .kevin-hud-handover-out {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--khud-handover-front, 0%) - 12%),
+    transparent calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--khud-handover-front, 0%) - 12%),
+    transparent calc(100% - var(--khud-handover-front, 0%) + 12%)
+  );
+}
+
+/* Centre keeps the same content clock but hands over with a soft crossfade,
+   because there is no natural edge to travel from. */
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='center'] .kevin-hud-bank {
+  animation-name: kevin-hud-handover-in-fade;
+  animation-duration: var(--khud-handover-duration, 520ms);
+  animation-timing-function: var(--khud-handover-ease);
+  animation-fill-mode: both;
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'][data-khud-handover-direction='center'] .kevin-hud-handover-out {
+  animation-name: kevin-hud-handover-out-fade;
+  animation-duration: var(--khud-handover-duration, 520ms);
+  animation-timing-function: var(--khud-handover-ease);
+  animation-fill-mode: both;
+}
+
+/* The memory-only composition owns a flush content box (no padding), while the
+   announcement keeps the reference inset. A crossfade there lets each layout
+   stay at its own measured geometry instead of stretching one mask across two
+   different boxes. */
+.kevin-hud-surface[data-khud-handover='announce-monitor'] .kevin-hud-content[data-memory-only='true'] .kevin-hud-bank,
+.kevin-hud-surface[data-khud-handover='announce-monitor'] .kevin-hud-content[data-memory-only='true'] .kevin-hud-handover-out {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'] .kevin-hud-content[data-memory-only='true'] .kevin-hud-bank {
+  animation-name: kevin-hud-handover-in-fade;
+  animation-duration: var(--khud-handover-duration, 520ms);
+  animation-timing-function: var(--khud-handover-ease);
+  animation-fill-mode: both;
+}
+
+.kevin-hud-surface[data-khud-handover='announce-monitor'] .kevin-hud-content[data-memory-only='true'] .kevin-hud-handover-out {
+  animation-name: kevin-hud-handover-out-fade;
+  animation-duration: var(--khud-handover-duration, 520ms);
+  animation-timing-function: var(--khud-handover-ease);
+  animation-fill-mode: both;
+}
+
+@keyframes kevin-hud-handover-front {
+  /* Start and end fully outside the content box so the two complementary
+     masks are never partially visible at either endpoint. */
+  from {
+    --khud-handover-front: -20%;
+  }
+
+  to {
+    --khud-handover-front: 120%;
+  }
+}
+
+@keyframes kevin-hud-handover-in-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kevin-hud-handover-out-fade {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
 
 .kevin-hud-cell {
   display: flex;
@@ -1274,6 +1563,18 @@
     visibility: hidden;
   }
 
+  /* A handover that was running when reduced motion turned on must fall back
+     to the settled monitor content, never a frozen mask at the start edge. */
+  .kevin-hud-surface[data-khud-handover] .kevin-hud-bank,
+  .kevin-hud-surface[data-khud-handover] .kevin-hud-handover-out {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+
+  .kevin-hud-surface[data-khud-handover] .kevin-hud-handover-out {
+    display: none;
+  }
+
   .kevin-hud-bank[data-overflow='true'] .kevin-hud-track {
     width: 100%;
     transform: none;
@@ -1299,4 +1600,81 @@
   .kevin-hud-ripple {
     display: none;
   }
+}
+
+.khud-pack-art {
+  --kl-accent: var(--kh-skin-accent);
+  --hk-glow: oklch(from var(--kh-skin-accent) calc(l + 0.14) calc(c * 1.1) calc(h - 18));
+  --hk-hyper: color-mix(in oklch, var(--kh-skin-accent) 24%, white);
+}
+.kevin-hud-surface[data-pack-optical] .kevin-hud-metric-value { font-variant-numeric: tabular-nums; }
+.kevin-hud-surface[data-pack-optical]:not([data-pack-native-background]) .khud-pack-art > .surface { opacity: .62; }
+.kevin-hud-surface[data-pack-optical]:not([data-pack-native-border]) .kevin-hud-foreground::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  border: 1px solid color-mix(in oklch, var(--hk-glow) 38%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in oklch, var(--hk-hyper) 36%, transparent);
+}
+/* Subtle corner tactical brackets on Signal Deck HUD */
+.kevin-hud-surface[data-pack-optical]:not([data-pack-native-border]) .khud-pack-art::before {
+  content: '';
+  position: absolute;
+  inset: 3px 5px;
+  pointer-events: none;
+  opacity: .72;
+  background:
+    linear-gradient(var(--hk-hyper), var(--hk-hyper)) left top / 7px 1.2px no-repeat,
+    linear-gradient(var(--hk-hyper), var(--hk-hyper)) left top / 1.2px 7px no-repeat,
+    linear-gradient(var(--hk-glow), var(--hk-glow)) right top / 7px 1.2px no-repeat,
+    linear-gradient(var(--hk-glow), var(--hk-glow)) right top / 1.2px 7px no-repeat,
+    linear-gradient(var(--hk-glow), var(--hk-glow)) left bottom / 7px 1.2px no-repeat,
+    linear-gradient(var(--hk-glow), var(--hk-glow)) left bottom / 1.2px 7px no-repeat,
+    linear-gradient(var(--hk-hyper), var(--hk-hyper)) right bottom / 7px 1.2px no-repeat,
+    linear-gradient(var(--hk-hyper), var(--hk-hyper)) right bottom / 1.2px 7px no-repeat;
+}
+.kevin-hud-surface[data-pack-optical='spectrum'] .khud-pack-art > .facet {
+  transform: scaleY(calc(.52 + .48 * var(--kh-signal-load)));
+  transform-origin: bottom right;
+  transition: transform .36s cubic-bezier(.16,1,.3,1);
+}
+.kevin-hud-surface[data-pack-optical='prism'] .khud-pack-art > .rim {
+  box-shadow:
+    inset 3px 0 8px color-mix(in oklch, var(--hk-glow) 34%, transparent),
+    inset -3px 0 8px color-mix(in oklch, var(--kh-skin-accent) 34%, transparent);
+}
+.kevin-hud-surface[data-pack-optical='filament'] .kevin-hud-metric + .kevin-hud-metric {
+  border-inline-start: 1px solid color-mix(in oklch, var(--hk-glow) 36%, transparent);
+}
+
+.khud-pack-art, .khud-pack-art > :is(.surface,.rim,.facet) { position: absolute; inset: 0; pointer-events: none; }
+.khud-pack-art .mark { position: absolute; right: 0; top: 0; max-width: 100%; max-height: 100%; }
+.kevin-hud-surface[data-pack-optics]:not([data-pack-native-radius]) {
+  clip-path: var(--crystal-outline);
+}
+.kevin-hud-surface[data-pack-optics]:not([data-pack-native-background]) .kevin-hud-fill {
+  background: transparent;
+}
+/* A CSS backdrop-filter cannot see the desktop behind a separate transparent
+   HUD window. For the faceted recipe the only real background is the native
+   OS magnification underlay; keep the renderer's background layer clear so it
+   cannot paint a fake opaque/filtered rectangle over that underlay. */
+.kevin-hud-surface[data-pack-optics] .kevin-hud-background {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.kevin-hud-surface[data-pack-optics] .kevin-hud-foreground::after { opacity: .45; }
+.kevin-hud-surface[data-pack-optics] .kevin-hud-content {
+  text-shadow: 0 1px 2px rgb(from currentColor calc(255 - r) calc(255 - g) calc(255 - b) / .75);
+}
+.kevin-hud-surface[data-pack-optics]:not([data-pack-native-background]) .kevin-hud-material {
+  display: block;
+  background-image: var(--crystal-glint), var(--crystal-flow);
+  background-position: 130% center, 26% center;
+  background-size: 260% 100%, 190% 100%;
+  background-repeat: no-repeat, no-repeat;
+  filter: saturate(calc(1 + var(--kh-skin-frost, .18) * 0.35));
+  opacity: .84;
 }

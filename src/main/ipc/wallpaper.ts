@@ -2,17 +2,21 @@ import { dialog } from 'electron'
 import { handleIpc } from './access'
 import { randomUUID } from 'crypto'
 import { basename, join } from 'path'
-import type { AppEntry, WallpaperSettings } from '@shared/types'
+import type { AppEntry, WallpaperModelTask, WallpaperSettings } from '@shared/types'
 import { DEFAULT_WALLPAPER_SETTINGS } from '@shared/types'
 import { advanceIndex, stepIndex } from '@shared/wallpaper'
-import { currentWallpaper } from '@shared/appEntry'
+import { currentWallpaper, isVideoFile } from '@shared/appEntry'
 import { AppStore } from '../services/appStore'
 import { applyAutoTheme } from '../services/accent'
 import { BgStore } from '../services/background'
 import { openViewer } from '../services/viewer'
 import { rememberSelectedFiles } from '../services/mediaAccess'
 import { notifyAppsChanged } from './context'
+import { DEFAULT_PARALLAX, isParallaxSettings, wallpaperParallax, type ParallaxSettings } from '@shared/parallax'
 import { getDesktopWallpaper } from './util'
+import { prepareWallpaperModel } from '../services/wallpaperModels'
+import { saveMedia } from '../services/mediaFiles'
+import { validateWallpaperPngLayers } from '../services/wallpaperLayers'
 
 async function changeWallpaper(appId: string, change: (entry: AppEntry) => void | Promise<void>): Promise<AppEntry> {
   const entry = await AppStore.mutateApp(appId, change)
@@ -34,6 +38,50 @@ function selectWallpaper(entry: AppEntry, id: string | undefined, fallback = 0):
 
 /** Wallpaper lists (add / remove / reorder / rotate) for the picked app. */
 export function registerWallpaperIpc(): void {
+  handleIpc('wallpaper:model', (_event, task: WallpaperModelTask, gpu: boolean) => prepareWallpaperModel(task, gpu))
+  handleIpc('wallpaper:cutout', (_event, appId: string, id: string, layers: Uint8Array[], bottom: boolean, settings?: ParallaxSettings) =>
+    changeWallpaper(appId, async entry => {
+      const item=entry.wallpapers.find(w=>w.id===id)
+      if (!item || isVideoFile(item.file) ||
+        typeof bottom !== 'boolean' || (settings !== undefined && !isParallaxSettings(settings))) throw new Error('无法保存壁纸图层')
+      const images = validateWallpaperPngLayers(layers)
+      const layersOut = item.depth = { ...item.depth, layers:{ ...item.depth?.layers } }
+      for (const [i,key] of (['front','back','mask'] as const).entries()) {
+        layersOut.layers[key]=await saveMedia(BgStore.bgDir(),randomUUID()+'.png',images[i])
+      }
+      const base=settings ?? item.depth.settings ?? entry.wallpaperSettings?.parallax ?? DEFAULT_PARALLAX
+      item.depth.settings={ ...base,mode:'smart',locks:{...base.locks,bottom:!!bottom} }
+      await applyAutoTheme(entry)
+    }))
+  handleIpc('wallpaper:depth', (_event, appId: string, id: string | null, settings: ParallaxSettings | null) =>
+    changeWallpaper(appId, async entry => {
+      if (settings !== null && !isParallaxSettings(settings)) throw new Error('视差设置超出可用范围')
+      if (id === null) {
+        if (settings) entry.wallpaperSettings.parallax = settings
+        else delete entry.wallpaperSettings.parallax
+      }
+      else {
+        const item = entry.wallpapers.find(w => w.id === id)
+        if (!item) throw new Error('这张壁纸已移除')
+        item.depth = { ...item.depth, settings: settings ? wallpaperParallax(item.file, settings) : undefined }
+      }
+      await applyAutoTheme(entry)
+    }))
+  handleIpc('wallpaper:layer', async (_event, appId: string, id: string, layer: 'front' | 'back') => {
+    if (layer !== 'front' && layer !== 'back') throw new Error('请选择前景或背景')
+    const current = (await AppStore.load()).apps.find(app => app.id === appId)?.wallpapers.find(w => w.id === id)
+    if (!current || isVideoFile(current.file)) throw new Error('只有静态壁纸可以搭配前景图和背景图')
+    const result = await dialog.showOpenDialog({ title: layer === 'front' ? '选择透明前景图' : '选择背景图',
+      properties: ['openFile'], filters: [{name:'图片', extensions:['png','jpg','jpeg','webp','avif']}] })
+    if (result.canceled || !result.filePaths[0]) return null
+    rememberSelectedFiles(result.filePaths)
+    return changeWallpaper(appId, async entry => {
+      const item = entry.wallpapers.find(w => w.id === id)
+      if (!item || isVideoFile(item.file)) throw new Error('请选择静态壁纸')
+      item.depth = { ...item.depth, layers: { ...item.depth?.layers, [layer]: await BgStore.import(result.filePaths[0]) } }
+      await applyAutoTheme(entry)
+    })
+  })
   handleIpc('wallpaper:desktop', () => getDesktopWallpaper())
 
   handleIpc('wallpaper:pick', async () => {

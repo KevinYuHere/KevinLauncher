@@ -7,6 +7,8 @@ export interface SelectOption {
 }
 
 interface SelectProps {
+  id?: string
+  ariaLabel?: string
   value: string
   options: SelectOption[]
   onChange: (value: string) => void
@@ -17,6 +19,8 @@ interface SelectProps {
 
 /** A frosted, theme-aware dropdown (replaces the unstyled native <select>). */
 export default function Select({
+  id: triggerId,
+  ariaLabel,
   value,
   options,
   onChange,
@@ -59,9 +63,10 @@ export default function Select({
     const below = window.innerHeight - r.bottom - 12
     const above = r.top - 12
     const up = below < 220 && above > below
-    const maxHeight = Math.max(140, Math.min(300, up ? above : below))
-    const left = Math.max(8, Math.min(window.innerWidth - r.width - 8, r.left))
-    setRect({ left, top: up ? r.top - 6 : r.bottom + 6, width: r.width, up, maxHeight })
+    const maxHeight = Math.max(0, Math.min(300, up ? above : below))
+    const width = Math.min(r.width, Math.max(0, window.innerWidth - 16))
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, r.left))
+    setRect({ left, top: up ? r.top - 6 : r.bottom + 6, width, up, maxHeight })
     setClosing(false)
     setHighlighted(Math.max(0, options.findIndex((option) => option.value === value)))
     setOpen(true)
@@ -122,6 +127,8 @@ export default function Select({
   return (
     <div className="select-box">
       <button
+        id={triggerId}
+        aria-label={ariaLabel}
         ref={triggerRef}
         type="button"
         className={`select-trigger${open ? ' open' : ''}`}
@@ -135,7 +142,7 @@ export default function Select({
         onKeyDown={onKeyDown}
         onBlur={() => { if (expanded) requestClose() }}
       >
-        <span className="select-value">{current ? current.label : (placeholder ?? '请选择')}</span>
+        <span className="select-value" title={current?.label}>{current ? current.label : (placeholder ?? '请选择')}</span>
         <span className="select-caret">▾</span>
       </button>
       {(open || closing) &&

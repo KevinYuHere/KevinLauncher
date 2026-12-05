@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { NtExecutable, NtExecutableResource, Resource } from 'resedit'
 import windowsExecutable from './windows-executable.js'
+import { verifyWallpaperHost } from './verify-wallpaper-host.mjs'
 
 const require = createRequire(import.meta.url)
 const { entry, runtime, trialEntry, trialRuntime } = require('../src/shared/windowsLayout.json')
@@ -43,6 +44,7 @@ async function artifactIdentity(layout, version) {
   assert.equal(selected.main.toLowerCase(), join(payload, 'out', 'main', 'index.js').toLowerCase())
   assert.equal(selected.pending, false)
   const compatibility = await readJson(join(resources, 'release-compatibility.json'))
+  if (compatibility.installProtocol >= 3) await verifyWallpaperHost(resources)
   assert.match(compatibility.hostSha256, /^[\da-f]{64}$/)
   assert.deepEqual(await readJson(join(payload, 'release-compatibility.json')), compatibility)
   assert.deepEqual(await readJson(join(resources, 'app-activation.json')), { schema: 1 })
@@ -92,6 +94,14 @@ async function bundleFiles(payload) {
   for (const entry of [join('main', 'index.js'), join('preload', 'index.js'), join('renderer', 'index.html')]) {
     assert.ok(files.has(entry), `应用载荷缺少 ${entry}`)
   }
+  // A new build ships exactly the current official/creator packs. The retired
+  // Frostcrown archive must not be copied into the application payload.
+  for (const name of files.keys())
+    assert.ok(!/^main\/chunks\/official\.frostcrown[^/]*\.kltheme$/.test(name),
+      `应用载荷包含已退役主题包：${name}`)
+  for (const id of ['official.classics', 'official.kevinhud', 'creators.signal-deck'])
+    assert.ok([...files.keys()].some(name =>
+      name.startsWith(`main/chunks/${id}-`) && name.endsWith('.kltheme')), `应用载荷缺少 ${id}`)
   return files
 }
 

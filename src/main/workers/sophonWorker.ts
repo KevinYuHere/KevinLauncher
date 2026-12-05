@@ -33,23 +33,34 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
   const report = (done: number, total: number) => parentPort?.postMessage({ type: 'progress', done, total })
   const notify = (p: { downloaded: number; total: number }) => report(p.downloaded, p.total)
   if (!prepared && !patch) {
-    const preparations = [
-      plan.kind === 'patch'
-        ? collectPatchFiles(plan.patch, version, blacklist, signal).then(result => { patch = result })
-        : prepareChunkFiles(target, { ...opts, localBuild: plan.localBuild }, signal).then(result => {
-          prepared = result
-          // Verification reads the same target manifest, including assets
-          // unchanged from the local build. It needs no local-file shortcuts.
-          if (!predownload) verification = { files: result.files, oldFiles: new Map(), oldChunks: new Map() }
-        })
-    ]
-    if (!predownload && plan.kind === 'patch') {
-      preparations.push(prepareChunkFiles(target, opts, signal).then(result => { verification = result }))
+    // Build every list this command needs first, then publish them together.
+    // If either fetch fails, a retry starts from scratch instead of skipping
+    // the target-manifest protection that the patch cleanup requires.
+    let nextPatch: Awaited<ReturnType<typeof collectPatchFiles>> | undefined
+    let nextPrepared: PreparedChunkFiles | undefined
+    let nextVerification: PreparedChunkFiles | undefined
+    if (plan.kind === 'patch') {
+      const [patchResult, verificationResult] = await Promise.all([
+        collectPatchFiles(plan.patch, version, blacklist, signal),
+        predownload ? Promise.resolve(undefined) : prepareChunkFiles(target, opts, signal)
+      ])
+      nextPatch = patchResult
+      nextVerification = verificationResult
+    } else {
+      const result = await prepareChunkFiles(target, { ...opts, localBuild: plan.localBuild }, signal)
+      nextPrepared = result
+      // Verification reads the same target manifest, including assets
+      // unchanged from the local build. It needs no local-file shortcuts.
+      if (!predownload) nextVerification = { files: result.files, oldFiles: new Map(), oldChunks: new Map() }
     }
-    const results = await Promise.allSettled(preparations)
-    for (const result of results) if (result.status === 'rejected') throw result.reason
+    patch = nextPatch
+    prepared = nextPrepared
+    verification = nextVerification
   }
   if (message.type === 'prepare') return
+  if (plan.kind === 'patch' && !predownload && (message.type === 'update' || message.type === 'verify') && !verification) {
+    throw new Error('游戏更新目标清单缺失')
+  }
   if (message.type === 'verify') {
     await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared: verification, repair: true, finished: verified })
     return
@@ -57,7 +68,12 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
   const cache = predownload && cacheTarget ? await openSophonCacheOwnership(dir, cacheTarget) : undefined
   try {
     if (plan.kind === 'patch') {
-      await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, report, signal, links, patch, applied, work, cache?.record)
+      // The prepared target build is the authoritative list of paths that must
+      // survive patch cleanup, including files still shared after a category
+      // migration. Never infer it from the patch manifest alone.
+      const targetPaths = verification?.files.map(({ asset }) => asset.name)
+      await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, report, signal,
+        links, patch, applied, work, cache?.record, targetPaths)
     } else {
       await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared, originDir: dir, localBuild: plan.localBuild,
         cacheDir: join(dir, 'chunk'), cacheOnly: predownload, finished: applied, recordCache: cache?.record })

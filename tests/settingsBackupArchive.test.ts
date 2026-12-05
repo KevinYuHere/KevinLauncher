@@ -94,7 +94,7 @@ describe('settings archive preflight', () => {
     await expect(fs.access(join(out, 'Cache'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('extracts appearance presets as an owned root file', async () => {
+  it('skips the retired preset file while restoring other entries from older archives', async () => {
     const config = Buffer.from(JSON.stringify({ version: 14, apps: [] }))
     const presets = Buffer.from(JSON.stringify({
       version: 1,
@@ -112,10 +112,10 @@ describe('settings archive preflight', () => {
       { name: 'appearance-presets.json', data: presets }
     ])
     const plan = await inspectSettingsArchive(zip)
-    expect(plan.files).toEqual(['config.json', 'appearance-presets.json'])
+    expect(plan.files).toEqual(['config.json'])
     const out = join(root, 'out')
     await extractSettingsArchive(zip, out, plan)
-    expect(await fs.readFile(join(out, 'appearance-presets.json'))).toEqual(presets)
+    await expect(fs.access(join(out, 'appearance-presets.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('rejects a traversal name before writing anything', async () => {

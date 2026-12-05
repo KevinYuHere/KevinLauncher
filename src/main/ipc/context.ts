@@ -7,6 +7,7 @@ import { GachaStore } from '../gacha/gachaStore'
 import { pendingDataTransfer, withExclusiveDataAccess } from './dataAccess'
 import { AppStore } from '../services/appStore'
 import { backupUserData, requireBackup } from '../services/dataBackup'
+import { canReceiveBroadcast } from '../services/windowRole'
 
 /**
  * Process-wide singletons shared by the IPC modules. Keeping them here (rather
@@ -32,9 +33,11 @@ export async function checkpointData(): Promise<void> {
   await Promise.all([playTime.flush(), gacha.flush()])
 }
 
-/** Send an event to every renderer (main window and the gallery viewer). */
+/** Floating modules only receive their two invalidation signals. */
 export function broadcast(channel: string, payload?: unknown): void {
-  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(channel, payload)
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (canReceiveBroadcast(win.webContents, channel)) win.webContents.send(channel, payload)
+  }
 }
 
 export const notifyAppsChanged = (): void => broadcast('apps:changed')

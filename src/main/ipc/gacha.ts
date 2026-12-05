@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog } from 'electron'
 import { handleIpc } from './access'
-import type { GachaGame, GachaUpdateResult } from '@shared/types'
+import type { GachaUpdateResult, PetitManualSaveResult } from '@shared/types'
+import type { PetitManualSubmission } from '@shared/petitManual'
 import { AppStore, requireApp } from '../services/appStore'
 import { writeFileAtomic } from '../services/atomicFile'
 import { TokenStore } from '../services/tokenStore'
@@ -11,17 +12,25 @@ import { readGachaArchive } from '../gacha/gachaFiles'
 import { cancelHypergryphLogin, loginHypergryphToken, silentHypergryphToken } from '../gacha/hypergryphAuth'
 import { scanWebCache } from '../gacha/urlSource'
 import { gameInstallDirectory } from '../services/gameInstallDirectory'
+import { isGachaGameId, isMiHoYoGameId } from '../gacha/newGames'
+import { buildPetitManualRecords } from '../gacha/petitManual'
 import { broadcast, gacha } from './context'
 import { errorText } from './util'
 
 const fetching = new Map<string, AbortController>()
 const tokens = new TokenStore()
 
-async function requireGame(appId: string, expected?: GachaGame) {
+async function requireGame(appId: string, expected?: string) {
   const entry = requireApp(await AppStore.load(), appId)
   if (!entry.addonId) throw new Error('请先为这个应用绑定游戏模块，再获取抽卡记录')
-  if (expected && expected !== entry.addonId) throw new Error('这个应用绑定的游戏已变更，请重新打开抽卡记录')
-  return { ...entry, addonId: entry.addonId }
+  const addonId = String(entry.addonId)
+  // Identity V intentionally has no gacha support. This must run before the
+  // expected-game check so every direct IPC route reports the real reason even
+  // when a route asks for a specific game.
+  if (addonId === 'identityv') throw new Error('第五人格不提供抽卡记录')
+  if (expected && addonId !== expected) throw new Error('这个应用绑定的游戏已变更，请重新打开抽卡记录')
+  if (!isGachaGameId(addonId)) throw new Error('这个游戏模块不提供抽卡记录')
+  return { ...entry, addonId }
 }
 
 export function cancelGachaFetches(): void {
@@ -47,12 +56,22 @@ export function registerGachaIpc(): void {
     const entry = await requireGame(appId)
     return gacha.stats(appId, entry.addonId)
   })
-  handleIpc('gacha:page', async (_e, appId: string, group: string, showSecond: boolean, offset: number) => {
+  handleIpc('gacha:page', async (
+    _e,
+    appId: string,
+    group: string,
+    showSecond: boolean,
+    offset: number,
+    rank?: unknown
+  ) => {
     const entry = await requireGame(appId)
     if (typeof group !== 'string' || !group.startsWith(`[${JSON.stringify(entry.addonId)},`)) {
       throw new Error('卡池列表已过期，请重新打开抽卡记录')
     }
-    return gacha.page(appId, group, showSecond, offset)
+    if (rank !== undefined && (typeof rank !== 'number' || !Number.isSafeInteger(rank) || rank < 0 || rank > 6)) {
+      throw new Error('稀有度筛选无效，请刷新后重试')
+    }
+    return gacha.page(appId, group, showSecond, offset, 40, rank as number | undefined)
   })
   handleIpc('gacha:clear', async (_e, appId: string) => {
     await requireGame(appId)
@@ -63,12 +82,12 @@ export function registerGachaIpc(): void {
 
   handleIpc('gacha:updateMiHoYo', async (_e, appId: string, url: string, mode?: unknown) => {
     const entry = await requireGame(appId)
-    if (entry.addonId === 'arknights') throw new Error('这个应用不是米哈游游戏，无法同步抽卡记录')
+    const game = entry.addonId
+    if (!isMiHoYoGameId(game)) throw new Error('这个应用不是米哈游游戏，无法同步抽卡记录')
     if (mode !== undefined && mode !== 'incremental' && mode !== 'full') {
       throw new Error('抽卡同步方式无效，请刷新后重试')
     }
     const syncMode = mode ?? 'incremental'
-    const game = entry.addonId
     return withFetch(appId, async (signal) => {
       const checkpoints = syncMode === 'incremental' ? await gacha.checkpoints(appId, game) : []
       const result = await syncMiHoYoGacha(game, url, appId, {
@@ -89,64 +108,70 @@ export function registerGachaIpc(): void {
     })
   })
 
-  handleIpc('gacha:loginArknights', (e, appId: string) => withFetch(appId, async (signal) => {
+  handleIpc('gacha:loginArknights', async (e, appId: string) => {
+    // Validate the binding (including the Identity V denial) before announcing
+    // a fetch or changing any fetch state.
     await requireGame(appId, 'arknights')
-    const key = `arknights:${appId}`
-
-    const run = async (token: string): Promise<GachaUpdateResult> => {
-      const records = await fetchArknightsGacha(token, appId, signal)
+    return withFetch(appId, async (signal) => {
       await requireGame(appId, 'arknights')
+      const key = `arknights:${appId}`
+
+      const run = async (token: string): Promise<GachaUpdateResult> => {
+        const records = await fetchArknightsGacha(token, appId, signal)
+        await requireGame(appId, 'arknights')
+        signal.throwIfAborted()
+        const added = await gacha.add(appId, records)
+        log(`gacha: arknights +${added} (fetched ${records.length})`)
+        broadcast('gacha:changed', appId)
+        return { added, total: await gacha.count(appId, 'arknights') }
+      }
+
+      const remember = async (token: string, result: GachaUpdateResult): Promise<GachaUpdateResult> => {
+        try {
+          await tokens.set(key, token)
+          return result
+        } catch (error) {
+          return { ...result, message: `记录已更新，但保存登录状态失败：${errorText(error)}` }
+        }
+      }
+
+      // 1) reuse the cached token if it still works
+      const cached = await tokens.get(key)
+      if (cached) {
+        try {
+          return await run(cached)
+        } catch (error) {
+          if (!(error instanceof ArknightsAuthError)) throw error
+          log(`gacha: cached login rejected (${error.message})`)
+          await tokens.remove(key, cached)
+        }
+      }
+
+      // 2) silently refresh from the persisted login session
+      const silent = await silentHypergryphToken()
       signal.throwIfAborted()
-      const added = await gacha.add(appId, records)
-      log(`gacha: arknights +${added} (fetched ${records.length})`)
-      broadcast('gacha:changed', appId)
-      return { added, total: await gacha.count(appId, 'arknights') }
-    }
-
-    const remember = async (token: string, result: GachaUpdateResult): Promise<GachaUpdateResult> => {
-      try {
-        await tokens.set(key, token)
-        return result
-      } catch (error) {
-        return { ...result, message: `记录已更新，但保存登录状态失败：${errorText(error)}` }
+      if (silent) {
+        try {
+          return await remember(silent, await run(silent))
+        } catch (error) {
+          if (!(error instanceof ArknightsAuthError)) throw error
+        }
       }
-    }
 
-    // 1) reuse the cached token if it still works
-    const cached = await tokens.get(key)
-    if (cached) {
-      try {
-        return await run(cached)
-      } catch (error) {
-        if (!(error instanceof ArknightsAuthError)) throw error
-        log(`gacha: cached login rejected (${error.message})`)
-        await tokens.remove(key, cached)
-      }
-    }
-
-    // 2) silently refresh from the persisted login session
-    const silent = await silentHypergryphToken()
-    signal.throwIfAborted()
-    if (silent) {
-      try {
-        return await remember(silent, await run(silent))
-      } catch (error) {
-        if (!(error instanceof ArknightsAuthError)) throw error
-      }
-    }
-
-    // 3) ask the user to log in
-    const token = await loginHypergryphToken(BrowserWindow.fromWebContents(e.sender))
-    signal.throwIfAborted()
-    return remember(token, await run(token))
-  }))
+      // 3) ask the user to log in
+      const token = await loginHypergryphToken(BrowserWindow.fromWebContents(e.sender))
+      signal.throwIfAborted()
+      return remember(token, await run(token))
+    })
+  })
 
   handleIpc('gacha:scanUrl', async (_e, appId: string) => {
     const store = await AppStore.load()
     const entry = store.apps.find((a) => a.id === appId)
-    if (!entry?.addonId || entry.addonId === 'arknights') return null
+    const addonId = entry?.addonId
+    if (!addonId || !isMiHoYoGameId(addonId)) return null
     const gameDir = gameInstallDirectory(entry)
-    return gameDir ? scanWebCache(gameDir, entry.addonId) : null
+    return gameDir ? scanWebCache(gameDir, addonId) : null
   })
 
   handleIpc('gacha:export', async (_e, appId: string) => {
@@ -161,6 +186,28 @@ export function registerGachaIpc(): void {
     if (result.canceled || !result.filePath) return null
     await writeFileAtomic(result.filePath, archive.text)
     return { path: result.filePath, format: archive.format }
+  })
+
+  handleIpc('gacha:savePetitManual', async (
+    _e,
+    appId: string,
+    submission: PetitManualSubmission
+  ) => {
+    // This is intentionally a separate, narrow entry: only an app currently
+    // bound to Petit Planet can reach the existing manual decoder and store.
+    // It never accepts a path, a URL or another game id.
+    await requireGame(appId, 'petitplanet')
+    if (fetching.has(appId)) throw new Error('正在获取抽卡记录，请稍候')
+    const records = buildPetitManualRecords(appId, submission)
+    await requireGame(appId, 'petitplanet')
+    const added = await gacha.add(appId, records)
+    broadcast('gacha:changed', appId)
+    const stats = await gacha.stats(appId, 'petitplanet')
+    const message = added > 0
+      ? `已保存 ${added} 条星布谷地手动记录；当前共 ${stats.total} 条。`
+      : `没有新增记录（相同内容已保存）；当前共 ${stats.total} 条。`
+    const result: PetitManualSaveResult = { added, total: stats.total, stats, message }
+    return result
   })
 
   handleIpc('gacha:import', async (_e, appId: string) => {

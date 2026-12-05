@@ -6,6 +6,8 @@ import type { AppEntry, GalleryItem } from '@shared/types'
 import { galleryImageKey, subscribeThumbnail, type Thumb } from '../gallery/thumbs'
 import { masonryLayout, visibleTiles, type TileBox } from '../gallery/masonry'
 import { failureText } from '../format'
+import { showToast } from './toast'
+import Icon from './Icon'
 
 const OVERSCAN = 420
 const NO_ITEMS: GalleryItem[] = []
@@ -73,6 +75,9 @@ export default function GalleryView({ entry, active, onBack, onEdit }: GalleryVi
   const [listing, setListing] = useState<{ scope: string; items: GalleryItem[] }>()
   const [error, setError] = useState<{ scope: string; message: string }>()
   const [loading, setLoading] = useState(false)
+  const [suggestion, setSuggestion] = useState<string | null>(null)
+  const [applyingSuggestion, setApplyingSuggestion] = useState(false)
+  const [choosingDirectory, setChoosingDirectory] = useState(false)
   const [refreshNumber, setRefreshNumber] = useState(0)
   const pageRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
@@ -106,6 +111,51 @@ export default function GalleryView({ entry, active, onBack, onEdit }: GalleryVi
     ).finally(() => { if (current) setLoading(false) })
     return () => { current = false }
   }, [entry.id, dir, scope, refreshNumber])
+
+  // Offering a known folder is read-only and only applies when there is no
+  // configured directory. The main process re-checks it again before saving.
+  useEffect(() => {
+    if (dir || !entry.addonId) {
+      setSuggestion(null)
+      return
+    }
+    let current = true
+    setSuggestion(null)
+    void window.api.galleryScreenshotSuggestion(entry.id).then(
+      (value) => { if (current) setSuggestion(value) },
+      () => { if (current) setSuggestion(null) }
+    )
+    return () => { current = false }
+  }, [entry.id, entry.addonId, entry.gameDirectory, dir])
+
+  const useSuggestedDirectory = async (): Promise<void> => {
+    if (applyingSuggestion || choosingDirectory) return
+    setApplyingSuggestion(true)
+    try {
+      await window.api.galleryUseScreenshotSuggestion(entry.id)
+      showToast('已使用游戏截图目录')
+    } catch (reason) {
+      setSuggestion(null)
+      showToast(failureText(reason, '使用游戏截图目录失败，请手动选择'))
+    } finally {
+      setApplyingSuggestion(false)
+    }
+  }
+
+  const chooseDirectory = async (): Promise<void> => {
+    if (applyingSuggestion || choosingDirectory) return
+    setChoosingDirectory(true)
+    try {
+      const picked = await window.api.pickDirectory()
+      if (!picked) return
+      await window.api.updateApp(entry.id, { screenshotDirectory: picked })
+      showToast('已设置截图目录')
+    } catch (reason) {
+      showToast(failureText(reason, '截图目录保存失败，请重新选择'))
+    } finally {
+      setChoosingDirectory(false)
+    }
+  }
 
   const onAspect = useCallback((key: string, aspect: number): void => {
     pendingAspects.current.set(key, aspect)
@@ -227,10 +277,43 @@ export default function GalleryView({ entry, active, onBack, onEdit }: GalleryVi
       <div className="page-body" aria-busy={loading}>
         {!dir ? (
           <div className="panel"><div className="empty">
-            <div className="empty-icon" aria-hidden="true">▣</div>
+            <div className="empty-icon" aria-hidden="true"><Icon name="gallery" size={28} /></div>
             <div className="empty-title">还没有设置截图目录</div>
-            <div>到「设置 → 高级设置 → 截图目录」选择游戏保存截图的文件夹，就能在这里浏览。</div>
-            <button className="btn primary" style={{ marginTop: 12 }} onClick={onEdit}>打开设置</button>
+            {suggestion ? (
+              <>
+                <div>已核对到这个游戏的已知截图目录：</div>
+                <div
+                  style={{ marginTop: 6, overflowWrap: 'anywhere', wordBreak: 'break-all' }}
+                  title={suggestion}
+                >
+                  {suggestion}
+                </div>
+                <div style={{ marginTop: 6 }}>
+                  可以直接使用，也可以自己选择其它文件夹；不会自动改动已有的截图目录设置。
+                </div>
+                <div className="media-row" style={{ marginTop: 12, gap: 8, justifyContent: 'center' }}>
+                  <button
+                    className="btn primary"
+                    disabled={applyingSuggestion || choosingDirectory}
+                    onClick={() => void useSuggestedDirectory()}
+                  >
+                    {applyingSuggestion ? '正在使用…' : '使用游戏截图目录'}
+                  </button>
+                  <button
+                    className="btn ghost"
+                    disabled={applyingSuggestion || choosingDirectory}
+                    onClick={() => void chooseDirectory()}
+                  >
+                    {choosingDirectory ? '正在选择…' : '选择其它目录…'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>到「设置 → 高级设置 → 截图目录」选择游戏保存截图的文件夹，就能在这里浏览。</div>
+                <button className="btn primary" style={{ marginTop: 12 }} onClick={onEdit}>打开设置</button>
+              </>
+            )}
           </div></div>
         ) : listingError ? (
           <div className="panel"><div className="empty" role="alert">

@@ -7,11 +7,11 @@ let generation = 0
 let shuttingDown = false
 
 /** These handlers acquire the gate after the user chooses a file or directory. */
-const TRANSACTION_CHANNELS = new Set(['data:export', 'data:import', 'dataDir:set'])
+const TRANSACTION_CHANNELS = new Set(['data:export', 'data:import', 'dataDir:set', 'gameDiscovery:scan', 'gameDiscovery:cancel'])
 
 export async function runWithDataAccess<T>(channel: string, action: () => T | Promise<T>): Promise<T> {
   // Let a long-running game update settle if it was active when the gate closed.
-  if (channel === 'update:cancel' || channel === 'window:close') return action()
+  if (channel === 'update:cancel' || channel === 'wallpaper:modelCancel' || channel === 'window:close') return action()
   if (shuttingDown) throw new Error('启动器正在关闭')
   if (TRANSACTION_CHANNELS.has(channel)) return action()
 

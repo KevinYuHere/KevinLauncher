@@ -1,3 +1,15 @@
+import { DEFAULT_HUD_SKIN_ID } from '@shared/themePack'
+import {
+  applyHudSkinChoice,
+  hudSkinChoices,
+  hudSkinExtensions,
+  hudSkinSelection,
+  hudSkinVariantParameters
+} from '@shared/hudSkinExtensions'
+import { classicCatalog, effectiveClassicMaterial } from '@shared/classicAppearance'
+import { useModuleData } from '../theme/moduleRuntime'
+import { useThemeLibrary } from '../theme/packRuntime'
+import ThemeParameterSettings from './ThemeParameterSettings'
 import {
   useCallback,
   useEffect,
@@ -11,7 +23,11 @@ import {
   DEFAULT_KEVIN_HUD,
   DEFAULT_KEVIN_HUD_ITEM_STYLE,
   KEVIN_HUD_ITEM_STYLE_LIMITS,
+  canonicalKevinHudMetric,
+  normalizeKevinHudMetrics as sanitizeHudMetrics,
   normalizeKevinHudConfig,
+  patchHudSkin, resolveHudSkinConfig,
+  type KevinHudBaseConfig,
   normalizeKevinHudItemStyle,
   type KevinHudAnchor,
   type KevinHudBackgroundMode,
@@ -43,10 +59,11 @@ import {
   resolveKevinHudWidthBounds
 } from '@shared/kevinHudSizing'
 import type { GlassMaterial } from '@shared/types'
+import { enqueueHudSurfaceCall, hudEdits } from '../hudEditSession'
 import Checkbox from './Checkbox'
 import Collapse from './Collapse'
 import ColorPicker from './ColorPicker'
-import HudRow from './KevinHudRow'
+import HudRow, { clampHudNumber, NumericField, RangeRow } from './KevinHudRow'
 import Icon from './Icon'
 import KevinHudCopySettings from './KevinHudCopySettings'
 import KevinHudGradientEditor from './KevinHudGradientEditor'
@@ -256,17 +273,11 @@ export function sanitizeHudItemStyles(
   return result
 }
 
-/**
- * Complete settings snapshot used by the editor. The shared normalizer is the
- * one writer of defaults, ranges and legacy per-item cleanup; this wrapper
- * keeps the editor's named snapshot type in one place and re-applies the
- * settings-page metric guard so drafts never expose the retired icon id.
- */
+/** Preserve the editor's sparse item overrides after normalizing the common profile. */
 export function normalizeHudSettings(value: unknown): HudSettingsConfig {
   const normalized = normalizeKevinHudConfig(value)
   return {
     ...normalized,
-    metrics: sanitizeHudMetrics(normalized.metrics),
     itemStyles: sanitizeHudItemStyles(normalized.itemStyles)
   }
 }
@@ -518,9 +529,7 @@ const MATERIAL_OPTIONS: { value: GlassMaterial; label: string }[] = [
   { value: 'blur', label: '毛玻璃' },
   { value: 'mica', label: '云母' },
   { value: 'liquid', label: '液态' },
-  { value: 'shine', label: '高光' },
-  { value: 'starfrost', label: '星霜' },
-  { value: 'astral', label: '星轨' }
+  { value: 'shine', label: '高光' }
 ]
 
 const SAMPLE_SECONDS = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]
@@ -600,34 +609,7 @@ const LABELS: Record<KevinHudBackgroundMode, { name: string; desc: string; color
   }
 }
 
-/**
- * Old HUDs could select the app icon and the app name as two separate rows.
- * The settled HUD now has one merged app-identity item under `appName`, so
- * `appIcon` is accepted only while reading legacy data and is never written
- * back as a metric of its own.
- */
-const LEGACY_HUD_METRIC_ALIASES: Readonly<Record<string, KevinHudMetric>> = {
-  appIcon: 'appName'
-}
-
-function canonicalHudMetric(value: unknown): KevinHudMetric | null {
-  if (typeof value !== 'string') return null
-  const id = LEGACY_HUD_METRIC_ALIASES[value] ?? value
-  return HUD_METRIC_BY_ID.has(id as KevinHudMetric) ? (id as KevinHudMetric) : null
-}
-
-/** Keep only known metric ids, map legacy aliases, de-duplicate and keep order. */
-export function sanitizeHudMetrics(metrics: readonly unknown[]): KevinHudMetric[] {
-  const seen = new Set<KevinHudMetric>()
-  const result: KevinHudMetric[] = []
-  for (const value of metrics) {
-    const metric = canonicalHudMetric(value)
-    if (!metric || seen.has(metric)) continue
-    seen.add(metric)
-    result.push(metric)
-  }
-  return result
-}
+export { sanitizeHudMetrics }
 
 /** Add a metric at the end of the list, or remove it if disabled. */
 export function setHudMetricEnabled(
@@ -646,7 +628,7 @@ export function reorderHudMetrics(metrics: readonly unknown[], ids: readonly str
   const known = new Set(current)
   const ordered: KevinHudMetric[] = []
   for (const value of ids) {
-    const id = canonicalHudMetric(value)
+    const id = canonicalKevinHudMetric(value)
     if (!id || !known.has(id)) continue
     known.delete(id)
     ordered.push(id)
@@ -665,11 +647,7 @@ export function normalizeHudHotkey(value: string | null | undefined): string | n
   return hotkey ? hotkey : null
 }
 
-/** Clamp a numeric field, falling back to `fallback` only for non-finite input. */
-export function clampHudNumber(value: number, min: number, max: number, fallback = min): number {
-  if (!Number.isFinite(value)) return fallback
-  return Math.min(max, Math.max(min, value))
-}
+export { clampHudNumber } from './KevinHudRow'
 
 /**
  * A colour editor is only visible while its row is still editable. This is
@@ -863,120 +841,6 @@ function StyleColorRow({
               </button>
             )}
           </div>
-        </div>
-      }
-    />
-  )
-}
-
-function NumericField({
-  label,
-  value,
-  min,
-  max,
-  step = 1,
-  unit,
-  disabled,
-  ariaLabel,
-  onChange
-}: {
-  label: string
-  value: number
-  min: number
-  max: number
-  step?: number
-  unit?: string
-  disabled?: boolean
-  ariaLabel?: string
-  onChange: (value: number) => void
-}): ReactElement {
-  const [text, setText] = useState(String(value))
-  const [editing, setEditing] = useState(false)
-
-  useEffect(() => {
-    if (!editing) setText(String(value))
-  }, [value, editing])
-
-  const commit = (): void => {
-    const parsed = Number(text.replace(',', '.'))
-    const next = clampHudNumber(parsed, min, max, value)
-    setText(String(next))
-    if (next !== value) onChange(next)
-  }
-
-  return (
-    <label className="kh-num">
-      <span className="kh-num-label">{label}</span>
-      <span className="kh-num-box">
-        <input
-          className="input kh-num-input"
-          type="number"
-          value={text}
-          min={min}
-          max={max}
-          step={step}
-          disabled={disabled}
-          aria-label={ariaLabel ?? label}
-          onFocus={() => setEditing(true)}
-          onChange={(event) => setText(event.target.value)}
-          onBlur={() => {
-            setEditing(false)
-            commit()
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.currentTarget.blur()
-            } else if (event.key === 'Escape') {
-              setText(String(value))
-              event.currentTarget.blur()
-            }
-          }}
-        />
-        {unit && <span className="kh-num-unit">{unit}</span>}
-      </span>
-    </label>
-  )
-}
-
-function RangeRow({
-  name,
-  desc,
-  value,
-  min,
-  max,
-  step = 1,
-  disabled,
-  display,
-  onChange
-}: {
-  name: string
-  desc?: string
-  value: number
-  min: number
-  max: number
-  step?: number
-  disabled?: boolean
-  display: (value: number) => string
-  onChange: (value: number) => void
-}): ReactElement {
-  return (
-    <HudRow
-      name={name}
-      desc={desc}
-      action={
-        <div className="range-row">
-          <span className="range-value">{display(value)}</span>
-          <input
-            className="slider"
-            type="range"
-            min={min}
-            max={max}
-            step={step}
-            value={value}
-            disabled={disabled}
-            aria-label={name}
-            onChange={(event) => onChange(Number(event.target.value))}
-          />
         </div>
       }
     />
@@ -1673,6 +1537,7 @@ export function resolveHudLiveDispatch({
 }
 
 export interface KevinHudSettingsProps {
+  updatedAt?: string
   appId: string
   appName: string
   config: KevinHudConfig
@@ -1703,13 +1568,37 @@ export default function KevinHudSettings({
   appId,
   appName,
   config,
+  updatedAt,
   onSave,
   onPreview,
   onDismissPreview,
   onUpdateLive
 }: KevinHudSettingsProps): ReactElement {
   const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState<HudSettingsConfig>(() => normalizeHudSettings(config))
+  const [savedDraft, setDraft] = useState<HudSettingsConfig>(() => hudEdits.current(appId, normalizeHudSettings(config), updatedAt))
+  const library = useThemeLibrary(), modules = useModuleData()
+  const extensions = useMemo(() => library && modules ? hudSkinExtensions(library, modules) : [], [library, modules])
+  const selection = useMemo(() => hudSkinSelection(savedDraft, extensions), [savedDraft, extensions])
+  const skinChoices = useMemo(() => hudSkinChoices(extensions), [extensions])
+  const skinOptions = useMemo(() => {
+    const current = selection.choice
+    return selection.unavailable || current.value.endsWith('#current')
+      ? [current, ...skinChoices.filter(option => option.value !== current.value)]
+      : skinChoices
+  }, [selection, skinChoices])
+  const selectedSkin = selection.unavailable ? undefined
+    : extensions.find(skin => skin.pack.manifest.id === selection.choice.packId)
+  const skinId = selectedSkin?.pack.manifest.id ?? DEFAULT_HUD_SKIN_ID
+  const builtInAppearance = !selectedSkin
+  const nativeGroups = selectedSkin?.pack.hud?.standardControls ?? []
+  const editBackground = builtInAppearance || nativeGroups.includes('background')
+  const editBorder = builtInAppearance || nativeGroups.includes('border')
+  const editRadius = builtInAppearance || nativeGroups.includes('radius')
+  const variantParameters = useMemo(
+    () => selectedSkin ? hudSkinVariantParameters(selectedSkin.extension) : new Set<string>(),
+    [selectedSkin]
+  )
+  const draft=resolveHudSkinConfig(savedDraft,skinId)
   const [colorTarget, setColorTarget] = useState<HudColorTarget | null>(null)
   const [defaultStyleOpen, setDefaultStyleOpen] = useState(false)
   const [styleMetric, setStyleMetric] = useState<KevinHudMetric | null>(null)
@@ -1729,7 +1618,7 @@ export default function KevinHudSettings({
   const copyRequestRef = useRef(0)
 
   const appIdRef = useRef(appId)
-  const draftRef = useRef(draft)
+  const draftRef = useRef(savedDraft)
   const revisionRef = useRef(0)
   const dirtyRef = useRef(false)
   const mountedRef = useRef(true)
@@ -1743,7 +1632,6 @@ export default function KevinHudSettings({
   const liveTimerRef = useRef<number | null>(null)
   const liveDirtyRef = useRef(false)
   const liveInFlightRef = useRef(false)
-  const previewQueueRef = useRef<Promise<unknown>>(Promise.resolve())
   const flushLiveRef = useRef<() => Promise<void>>(async () => undefined)
   const scheduleLiveRef = useRef<(delayMs?: number) => void>(() => undefined)
   const onSaveRef = useRef(onSave)
@@ -1761,102 +1649,46 @@ export default function KevinHudSettings({
   )
   const [iconFallback, setIconFallback] = useState(config.iconColor ?? '#FFFFFF')
 
-  // One debounce slot per app, plus a single serial IPC queue.
-  const pendingTimers = useRef(
-    new Map<string, { timer: number; config: HudSettingsConfig; revision: number }>()
-  )
-  const saveQueue = useRef<Promise<unknown>>(Promise.resolve())
   const pendingCountRef = useRef(0)
-
-  const enqueueSave = useCallback(
-    (targetAppId: string, next: HudSettingsConfig, revision: number, silent = false): void => {
-      if (!silent && targetAppId === appIdRef.current) {
-        pendingCountRef.current += 1
-        setSaveState('saving')
-        setSaveError('')
-      }
-      const previous = saveQueue.current.catch(() => undefined)
-      const task = previous.then(() =>
-        onSaveRef.current(targetAppId, normalizeHudSettings(next))
-      )
-      saveQueue.current = task.then(
-        () => undefined,
-        () => undefined
-      )
-      task.then(
-        () => {
-          if (silent) return
-          if (!mountedRef.current || targetAppId !== appIdRef.current) return
-          pendingCountRef.current = Math.max(0, pendingCountRef.current - 1)
-          if (revision === revisionRef.current && pendingCountRef.current === 0) {
-            dirtyRef.current = false
-            setSaveState('saved')
-            setSaveError('')
-          }
-        },
-        (error: unknown) => {
-          if (silent) return
-          if (!mountedRef.current || targetAppId !== appIdRef.current) return
-          pendingCountRef.current = Math.max(0, pendingCountRef.current - 1)
-          setSaveState('error')
-          setSaveError(errorText(error, '保存 KEVIN HUD 设置失败'))
-        }
-      )
-    },
-    []
-  )
-
-  const flushSave = useCallback(
-    (targetAppId: string, next: HudSettingsConfig, revision: number, silent = false): void => {
-      const pending = pendingTimers.current.get(targetAppId)
-      if (pending) {
-        window.clearTimeout(pending.timer)
-        pendingTimers.current.delete(targetAppId)
-      }
-      enqueueSave(targetAppId, next, revision, silent)
-    },
-    [enqueueSave]
-  )
-
-  const scheduleSave = useCallback(
-    (targetAppId: string, next: HudSettingsConfig, revision: number): void => {
-      const existing = pendingTimers.current.get(targetAppId)
-      if (existing) window.clearTimeout(existing.timer)
-      const timer = window.setTimeout(() => {
-        const pending = pendingTimers.current.get(targetAppId)
-        if (!pending || pending.timer !== timer) return
-        pendingTimers.current.delete(targetAppId)
-        enqueueSave(targetAppId, pending.config, pending.revision)
-      }, 260)
-      pendingTimers.current.set(targetAppId, { timer, config: next, revision })
-    },
-    [enqueueSave]
-  )
-
-  /**
-   * One serial queue for preview open / live refresh / dismiss. It keeps a
-   * slower older request from landing after a newer preview state and makes an
-   * explicit preview open wait for an already-running live update.
-   */
-  const enqueuePreviewCall = useCallback(
-    <T,>(task: () => Promise<T>): Promise<T> => {
-      const next = previewQueueRef.current.catch(() => undefined).then(task)
-      previewQueueRef.current = next.catch(() => undefined)
-      return next
-    },
-    []
-  )
+  const flushSave = useCallback((target: string, next: HudSettingsConfig, revision: number) => {
+    pendingCountRef.current++
+    setSaveState('saving')
+    setSaveError('')
+    // Deliver immediately, including a final slider event just before quit.
+    // The main process coalesces writes and waits for them during shutdown.
+    return hudEdits.save(target, next, onSaveRef.current).then(() => {
+      if (!mountedRef.current || appIdRef.current !== target || revision !== revisionRef.current) return
+      dirtyRef.current = false
+      setSaveState('saved')
+      return true
+    }, error => {
+      if (!mountedRef.current || appIdRef.current !== target || revision !== revisionRef.current) return
+      setSaveState('error')
+      setSaveError(errorText(error, '保存 KEVIN HUD 设置失败'))
+      return false
+    }).finally(() => {
+      if (appIdRef.current === target) pendingCountRef.current = Math.max(0, pendingCountRef.current - 1)
+    })
+  }, [])
 
   const dismissOverlay = useCallback((): void => {
-    try {
-      void enqueuePreviewCall(async () => {
-        await onDismissPreviewRef.current()
-      }).catch(() => undefined)
-    } catch {
-      // The preview bridge may be unavailable while another batch is wiring it;
-      // failing to close must never break the editor.
-    }
-  }, [enqueuePreviewCall])
+    void enqueueHudSurfaceCall(onDismissPreviewRef.current).catch(() => undefined)
+  }, [])
+
+  // Opening or closing preview also hands the surface back to the running
+  // game. Deliver its last edit before cancelling the editor's throttle.
+  const finishPendingLive = useCallback((apply = onUpdateLiveRef.current): void => {
+    if (!apply || (!liveDirtyRef.current && liveTimerRef.current === null)) return
+    const target = appIdRef.current
+    const config = normalizeHudSettings(draftRef.current)
+    const signature = JSON.stringify(config)
+    const applied = appliedLiveRef.current
+    if (!liveInFlightRef.current && applied.get(target) === signature) return
+    applied.set(target, signature)
+    void enqueueHudSurfaceCall(() => apply(target, config)).catch(() => {
+      if (applied.get(target) === signature) applied.delete(target)
+    })
+  }, [])
 
   /** Drop a queued live refresh and ignore any response still in flight. */
   const cancelLiveSync = useCallback((): void => {
@@ -1928,7 +1760,7 @@ export default function KevinHudSettings({
     // callback is safe for an already bound real HUD and needs no preview.
     const applyLive = onUpdateLiveRef.current ?? onPreviewRef.current
     try {
-      await enqueuePreviewCall(async () => applyLive(targetAppId, config))
+      await enqueueHudSurfaceCall(() => applyLive(targetAppId, config))
       if (
         !mountedRef.current ||
         liveEpochRef.current !== epoch ||
@@ -1972,7 +1804,7 @@ export default function KevinHudSettings({
         scheduleLiveRef.current(0)
       }
     }
-  }, [dismissOverlay, enqueuePreviewCall])
+  }, [dismissOverlay])
 
   flushLiveRef.current = flushLiveUpdate
   scheduleLiveRef.current = scheduleLiveUpdate
@@ -1981,52 +1813,32 @@ export default function KevinHudSettings({
   useEffect(() => {
     mountedRef.current = true
     return () => {
-      // Capture the latest draft before the teardown below drops queued live
-      // work. One merged send keeps a same-frame edit visible to a real HUD.
-      const pendingLive = liveDirtyRef.current || liveTimerRef.current !== null
-      const targetAppId = appIdRef.current
-      const liveConfig = normalizeHudSettings(draftRef.current)
-      const liveSignature = JSON.stringify(liveConfig)
-      const liveApply =
-        onUpdateLiveRef.current ??
-        (previewOnRef.current ? onPreviewRef.current : null)
+      finishPendingLive(onUpdateLiveRef.current ?? (previewOnRef.current ? onPreviewRef.current : undefined))
+      const ownedPreview = !!signedConfigRef.current || previewOpeningRef.current
       mountedRef.current = false
       previewRequestRef.current += 1
       copyRequestRef.current += 1
       cancelLiveSync()
       previewOpeningRef.current = false
-      if (
-        pendingLive &&
-        liveApply &&
-        appliedLiveRef.current.get(targetAppId) !== liveSignature
-      ) {
-        appliedLiveRef.current.set(targetAppId, liveSignature)
-        void enqueuePreviewCall(async () => liveApply(targetAppId, liveConfig)).catch(
-          () => undefined
-        )
-      }
       previewOnRef.current = false
-      for (const [target, pending] of pendingTimers.current) {
-        window.clearTimeout(pending.timer)
-        enqueueSave(target, pending.config, pending.revision, true)
-      }
-      pendingTimers.current.clear()
-      if (signedConfigRef.current) {
+      if (ownedPreview) {
         signedConfigRef.current = ''
         dismissOverlay()
       }
     }
-  }, [cancelLiveSync, dismissOverlay, enqueuePreviewCall, enqueueSave])
+  }, [cancelLiveSync, dismissOverlay, finishPendingLive])
 
   // App switch (defensive: ModuleManagerView also keys this component by app id).
   useEffect(() => {
     if (appIdRef.current === appId) return
+    finishPendingLive()
+    const ownedPreview = !!signedConfigRef.current || previewOpeningRef.current
     appIdRef.current = appId
     revisionRef.current = 0
     pendingCountRef.current = 0
     dirtyRef.current = false
     storedConfigKeyRef.current = JSON.stringify(normalizeHudSettings(config))
-    const next = normalizeHudSettings(config)
+    const next = hudEdits.current(appId, normalizeHudSettings(config), updatedAt)
     draftRef.current = next
     setDraft(next)
     setSaveState('idle')
@@ -2047,39 +1859,51 @@ export default function KevinHudSettings({
     previewOnRef.current = false
     previewOpeningRef.current = false
     setPreviewOn(false)
-    if (signedConfigRef.current) {
+    if (ownedPreview) {
       signedConfigRef.current = ''
       dismissOverlay()
     }
-  }, [appId, config, cancelLiveSync, dismissOverlay])
+  }, [appId, config, updatedAt, cancelLiveSync, dismissOverlay, finishPendingLive])
 
   // Adopt an external update only when the user has no unsaved edit in flight.
   useEffect(() => {
-    const normalized = normalizeHudSettings(config)
+    const normalized = hudEdits.current(appId, normalizeHudSettings(config), updatedAt)
     const key = JSON.stringify(normalized)
     if (key === storedConfigKeyRef.current) return
     storedConfigKeyRef.current = key
     if (dirtyRef.current || pendingCountRef.current > 0) return
     draftRef.current = normalized
     setDraft(normalized)
-  }, [config])
+  }, [appId, config, updatedAt])
 
-  const updateConfig = useCallback(
-    (patch: Partial<HudSettingsConfig>, immediate = false): void => {
-      const next = normalizeHudSettings({ ...draftRef.current, ...patch })
-      const revision = ++revisionRef.current
-      dirtyRef.current = true
-      draftRef.current = next
-      setDraft(next)
-      if (immediate) flushSave(appIdRef.current, next, revision)
-      else scheduleSave(appIdRef.current, next, revision)
-      scheduleLiveUpdate()
-    },
-    [flushSave, scheduleLiveUpdate, scheduleSave]
-  )
-
+  const persistDraft = useCallback((config:HudSettingsConfig) => {
+    const next=normalizeHudSettings(config)
+    const revision=++revisionRef.current
+    dirtyRef.current=true
+    draftRef.current=next
+    setDraft(next)
+    flushSave(appIdRef.current,next,revision)
+    scheduleLiveUpdate()
+  },[flushSave,scheduleLiveUpdate])
+  const updateConfig=useCallback((patch:Partial<HudSettingsConfig>,_immediate=false)=>{
+    const current=draftRef.current
+    // A native HUD without any skin history keeps the original top-level config when the catalog is unavailable.
+    if (!library && !current.skin && !current.skinSettings) {
+      persistDraft({...current, ...patch})
+      return
+    }
+    const base={...current}, visual:Partial<KevinHudBaseConfig>={}
+    // Sampling, shortcuts and the game window relationship are properties of this app.
+    const appFields=new Set(['enabled','alwaysVisible','metrics','sampleSeconds','displaySeconds','hotkey','monitor','absorbLauncher','restoreLauncher'])
+    for(const [key,value] of Object.entries(patch)) {
+      if(appFields.has(key))Object.assign(base,{[key]:value})
+      else if(key!=='skin' && key!=='skinSettings')Object.assign(visual,{[key]:value})
+    }
+    persistDraft(Object.keys(visual).length?patchHudSkin(base,skinId,visual):base)
+  },[library,skinId,persistDraft])
   const dismissPreview = useCallback((): void => {
     previewRequestRef.current += 1
+    finishPendingLive()
     cancelLiveSync()
     previewOnRef.current = false
     previewOpeningRef.current = false
@@ -2087,7 +1911,7 @@ export default function KevinHudSettings({
     setPreviewOn(false)
     setPreviewError('')
     dismissOverlay()
-  }, [cancelLiveSync, dismissOverlay])
+  }, [cancelLiveSync, dismissOverlay, finishPendingLive])
 
   const endPreview = useCallback((): void => {
     if (!previewOn && !signedConfigRef.current) return
@@ -2100,8 +1924,7 @@ export default function KevinHudSettings({
     const request = ++previewRequestRef.current
     const previewConfig = normalizeHudSettings(draftRef.current)
     const previewSignature = JSON.stringify(previewConfig)
-    // An explicit open is authoritative: drop queued live work, and let the
-    // shared queue finish any already-running update before this open.
+    finishPendingLive()
     cancelLiveSync()
     previewOnRef.current = false
     previewOpeningRef.current = true
@@ -2109,15 +1932,8 @@ export default function KevinHudSettings({
     setPreviewBusy(true)
     setPreviewError('')
     try {
-      await enqueuePreviewCall(async () => onPreviewRef.current(targetAppId, previewConfig))
-      if (!mountedRef.current) {
-        dismissOverlay()
-        return
-      }
-      if (request !== previewRequestRef.current || appIdRef.current !== targetAppId) {
-        dismissOverlay()
-        return
-      }
+      await enqueueHudSurfaceCall(() => onPreviewRef.current(targetAppId, previewConfig))
+      if (!mountedRef.current || request !== previewRequestRef.current || appIdRef.current !== targetAppId) return
       signedConfigRef.current = previewSignature
       previewOnRef.current = true
       setPreviewOn(true)
@@ -2146,8 +1962,7 @@ export default function KevinHudSettings({
     }
   }, [
     cancelLiveSync,
-    dismissOverlay,
-    enqueuePreviewCall,
+    finishPendingLive,
     previewBusy,
     scheduleLiveUpdate
   ])
@@ -2318,7 +2133,7 @@ export default function KevinHudSettings({
     metric: KevinHudMetric,
     patch: HudMetricStyleOverride
   ): void => {
-    const currentStyles = sanitizeHudItemStyles(draftRef.current.itemStyles)
+    const currentStyles = sanitizeHudItemStyles(resolveHudSkinConfig(draftRef.current,skinId).itemStyles)
     const current = getHudMetricStyleOverride(currentStyles, metric)
     const nextOverride = sanitizeHudMetricStyleOverride({ ...current, ...patch })
     const nextStyles = { ...currentStyles }
@@ -2337,7 +2152,7 @@ export default function KevinHudSettings({
     updateConfig(
       {
         itemStyles: clearHudMetricStyleField(
-          draftRef.current.itemStyles,
+          resolveHudSkinConfig(draftRef.current,skinId).itemStyles,
           metric,
           field
         )
@@ -2362,12 +2177,18 @@ export default function KevinHudSettings({
 
   const resetMetricItemStyle = (metric: KevinHudMetric): void => {
     updateConfig(
-      { itemStyles: clearHudMetricItemStyle(draftRef.current.itemStyles, metric) },
+      { itemStyles: clearHudMetricItemStyle(resolveHudSkinConfig(draftRef.current,skinId).itemStyles, metric) },
       true
     )
   }
 
   const resetDefaults = (): void => {
+    if (!builtInAppearance) {
+      const skinSettings={...draftRef.current.skinSettings}
+      delete skinSettings[skinId]
+      persistDraft({...draftRef.current,skinSettings})
+      return
+    }
     const next = resetHudConfig()
     setColorTarget(null)
     setDefaultStyleOpen(false)
@@ -2394,7 +2215,7 @@ export default function KevinHudSettings({
       ) {
         return
       }
-      const sources = buildHudCopySources(apps, targetAppId)
+      const sources = buildHudCopySources(apps.map(item=>({...item,kevinHud:hudEdits.current(item.id,normalizeHudSettings(item.kevinHud),item.updatedAt)})), targetAppId)
       setCopySources(sources)
       setCopySourceId(sources.length > 0 ? sources[0].id : '')
     } catch (error) {
@@ -2436,7 +2257,7 @@ export default function KevinHudSettings({
     const targetAppId = appIdRef.current
     // The plan is normalized and independent from the source app, and its
     // newer revision + immediate save clears any pending debounce for this app.
-    const plan = planHudCopyApply(source.config, revisionRef.current)
+    const plan = planHudCopyApply(hudEdits.current(source.id,source.config), revisionRef.current)
     revisionRef.current = plan.revision
     dirtyRef.current = true
     draftRef.current = plan.config
@@ -2446,8 +2267,11 @@ export default function KevinHudSettings({
     )
     setIconFallback(plan.config.iconColor ?? '#FFFFFF')
     setCopyError('')
-    setCopyNotice(`已应用「${source.name}」的设置；「${source.name}」本身没有改动。`)
-    flushSave(targetAppId, plan.config, plan.revision)
+    setCopyNotice('正在保存…')
+    void flushSave(targetAppId, plan.config, plan.revision).then(saved => {
+      if (!mountedRef.current || targetAppId!==appIdRef.current || revisionRef.current!==plan.revision) return
+      setCopyNotice(saved ? `已应用「${source.name}」的设置` : '保存失败，请重试')
+    })
     // Copy/reset are ordinary draft commits: an open preview follows the same
     // throttled latest-value path instead of a second, competing IPC.
     scheduleLiveUpdate()
@@ -2581,6 +2405,37 @@ export default function KevinHudSettings({
               onApply: applyCopySource
             }}
           />
+          <HudRow
+            name="HUD 皮肤"
+            desc={selection.unavailable
+              ? '原皮肤已停用或移除，当前按默认外观显示；重新启用扩展后可继续使用。'
+              : '默认外观和已启用扩展贡献的皮肤都在这里选择；下方只显示当前皮肤的参数。'}
+            action={
+              <Select
+                ariaLabel="HUD 皮肤"
+                value={selection.choice.value}
+                options={skinOptions.map(option => ({ value: option.value, label: option.label }))}
+                onChange={(value) => {
+                  const choice = skinOptions.find(option => option.value === value)
+                  if (!choice) return
+                  persistDraft(applyHudSkinChoice(draftRef.current, choice))
+                }}
+              />
+            }
+          />
+          {selectedSkin && selectedSkin.extension.settings && (
+            <div data-hud-skin-parameters={selectedSkin.pack.manifest.id}>
+              <ThemeParameterSettings
+                pack={selectedSkin.pack}
+                scope={selectedSkin.extension.settings.parameters}
+                values={savedDraft.skinSettings?.[selectedSkin.pack.manifest.id]?.params ?? {}}
+                exclude={variantParameters}
+                onChange={async (patch) => {
+                  persistDraft(patchHudSkin(draftRef.current, selectedSkin.pack.manifest.id, {}, patch))
+                }}
+              />
+            </div>
+          )}
           <div className="settings-group-title">显示与位置</div>
           <ToggleRow
             name="常驻显示"
@@ -2610,7 +2465,7 @@ export default function KevinHudSettings({
               />
             }
           />
-          <HudRow
+          {builtInAppearance && <HudRow
             name="进出场方向"
             desc="HUD 出现和收起时从哪个方向滑入"
             action={
@@ -2623,7 +2478,7 @@ export default function KevinHudSettings({
                 onChange={(value) => updateConfig({ direction: value as KevinHudDirection })}
               />
             }
-          />
+          />}
           <HudRow
             name="位置"
             desc={
@@ -2696,6 +2551,7 @@ export default function KevinHudSettings({
               />
             }
           />
+          {builtInAppearance && <>
           <HudRow
             name="内容放不下时"
             desc={
@@ -2815,7 +2671,9 @@ export default function KevinHudSettings({
             onChange={(ripple) => updateConfig({ ripple })}
           />
 
-          <div className="settings-group-title">外观</div>
+          </>}
+          {(editBackground || editBorder || editRadius) && <div className="settings-group-title">外观</div>}
+          {editBackground && <>
           <HudRow
             name="背景模式"
             desc={LABELS[draft.backgroundMode].desc}
@@ -2844,17 +2702,15 @@ export default function KevinHudSettings({
             desc={materialDesc}
             action={
               <Select
-                value={draft.material}
+                value={effectiveClassicMaterial(draft.material, library)}
                 disabled={!materialEditable}
-                options={MATERIAL_OPTIONS.map((option) => ({
-                  value: option.value,
-                  label: option.label
-                }))}
+                options={[...MATERIAL_OPTIONS, ...(classicCatalog(library)?.materials ?? []).map(m => ({value: m.id, label: m.label}))]}
                 onChange={(value) => updateConfig({ material: value as GlassMaterial })}
               />
             }
           />
-          <RangeRow
+          </>}
+          {editRadius && <RangeRow
             name="圆角"
             desc={`0 为直角；当前高度的一半（${radiusMax} px）为全胶囊`}
             value={draft.radius}
@@ -2863,7 +2719,8 @@ export default function KevinHudSettings({
             step={1}
             display={(value) => `${formatNumber(value)} px`}
             onChange={(radius) => updateConfig({ radius })}
-          />
+          />}
+          {editBorder && <>
           <RangeRow
             name="边框宽度"
             desc="0 表示无描边"
@@ -2904,6 +2761,8 @@ export default function KevinHudSettings({
               />
             }
           />
+          </>}
+          {editBackground && <>
           {!backgroundIsGradient && (
             <ColorEditorPanel
               id={COLOR_EDITOR_IDS.background}
@@ -2962,7 +2821,8 @@ export default function KevinHudSettings({
             display={(value) => `${Math.round(value * 100)} %`}
             onChange={(backgroundOpacity) => updateConfig({ backgroundOpacity })}
           />
-          <RangeRow
+          </>}
+          {editBorder && <RangeRow
             name="文字、图标和边框不透明度"
             desc="0% 完全透明，100% 为实色；只影响文字、图标和边框，背景不变。"
             value={draft.foregroundOpacity}
@@ -2971,7 +2831,8 @@ export default function KevinHudSettings({
             step={0.01}
             display={(value) => `${Math.round(value * 100)} %`}
             onChange={(foregroundOpacity) => updateConfig({ foregroundOpacity })}
-          />
+          />}
+          {builtInAppearance && <>
           <ColorEditorPanel
             id={COLOR_EDITOR_IDS.text}
             open={activeColorField === 'text'}
@@ -3132,6 +2993,7 @@ export default function KevinHudSettings({
               </div>
             }
           />
+          </>}
           <ToggleRow
             name="吸入启动器"
             desc={
@@ -3163,7 +3025,7 @@ export default function KevinHudSettings({
             放不下时按上面的「内容放不下时」处理。拖动左侧握把可以排序，聚焦后也能用 Alt+↑ / ↓ 移动。
           </div>
           <div className="kh-style-default">
-            <Collapse
+            {builtInAppearance && <Collapse
               open={defaultStyleOpen}
               header={
                 <div className="kh-style-default-head">
@@ -3206,7 +3068,7 @@ export default function KevinHudSettings({
                   onReset={resetDefaultItemStyle}
                 />
               </div>
-            </Collapse>
+            </Collapse>}
           </div>
           {selectedMetrics.length === 0 ? (
             <div className="settings-empty">未选择任何指标；HUD 仍会显示背景。</div>
@@ -3221,7 +3083,7 @@ export default function KevinHudSettings({
                 renderItem={(metric, _index, handle) => {
                   const override = getHudMetricStyleOverride(draft.itemStyles, metric.id)
                   const hasOverride = Object.keys(override).length > 0
-                  const styleOpen = styleMetric === metric.id
+                  const styleOpen = builtInAppearance && styleMetric === metric.id
                   const row = (
                     <div className="kh-metric-row">
                       <SortableGrip
@@ -3235,7 +3097,7 @@ export default function KevinHudSettings({
                         </div>
                         <div className="kh-metric-desc">{metric.desc}</div>
                       </div>
-                      <button
+                      {builtInAppearance && <button
                         type="button"
                         className="btn sm ghost kh-metric-style-toggle"
                         aria-expanded={styleOpen}
@@ -3245,7 +3107,7 @@ export default function KevinHudSettings({
                       >
                         {styleOpen ? '收起样式' : '调整样式'}
                         <Icon name="chevronDown" size={14} />
-                      </button>
+                      </button>}
                       <Checkbox
                         checked
                         label="显示"
@@ -3344,7 +3206,7 @@ export default function KevinHudSettings({
               {previewBusy ? '正在打开预览…' : previewOn ? '结束预览' : '预览 HUD'}
             </button>
             <button type="button" className="btn sm ghost" onClick={resetDefaults}>
-              重置为默认
+              {builtInAppearance ? '重置为默认' : '重置皮肤参数'}
             </button>
             <span
               className={`kh-status${statusError ? ' error' : previewOn ? ' live' : ''}`}

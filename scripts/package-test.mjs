@@ -2,13 +2,14 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { STABLE_VERSION } from '../src/main/services/appUpdateManifest.ts'
 import { buildWindowsInstaller } from './build-windows-installer.mjs'
+import { isWallpaperBuildInput } from './verify-wallpaper-host.mjs'
 
 const betaPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-beta\.[1-9]\d*$/
-const sourceDirectories = ['scripts', 'src', 'resources', 'shell', 'tests']
+const sourceDirectories = ['scripts', 'src', 'resources', 'shell', 'tests', 'theme-sdk']
 const buildConfigs = ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts']
 const excludedInputs = /^(?:\.env(?:\.|$)|\.git$|\.DS_Store$|node_modules$|__pycache__$)|\.(?:local|log)$/i
 
@@ -53,6 +54,9 @@ export async function copyBetaBuildInputs(root, source) {
       recursive: true,
       filter: async path => {
         if (excludedInputs.test(basename(path)) || path === join(root, 'scripts', 'verify.ps1')) return false
+        const relativePath = relative(root, path).split(sep).join('/')
+        const models = 'resources/wallpaper-models/'
+        if (relativePath.startsWith(models) && !isWallpaperBuildInput(relativePath.slice(models.length))) return false
         if ((await lstat(path)).isSymbolicLink()) throw new Error('Beta 构建输入不能为符号链接：' + path)
         return true
       }

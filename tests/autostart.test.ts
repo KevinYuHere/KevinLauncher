@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyAutoStart } from '../src/main/services/autostart'
 
 const mocks = vi.hoisted(() => ({
@@ -23,11 +23,13 @@ vi.mock('../src/main/services/buildIdentity', () => ({
 vi.mock('../src/main/services/logger', () => ({ log: vi.fn() }))
 
 beforeEach(() => {
+  vi.stubEnv('SystemRoot', 'C:\\Windows')
   vi.resetAllMocks()
   mocks.task.mockResolvedValue(0)
   mocks.readRunKey.mockReturnValue({ openAtLogin: false })
   mocks.query.mockResolvedValue('')
 })
+afterEach(() => vi.unstubAllEnvs())
 
 describe('Windows startup settings', () => {
   it('applies requests in order and reports their actual mechanism', async () => {

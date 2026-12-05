@@ -2,7 +2,7 @@ import {
   DEFAULT_GLASS_APPEARANCE,
   DEFAULT_WALLPAPER_SETTINGS,
   HOME_MODULES,
-  LAUNCH_EFFECTS,
+  isNativeLaunchEffect,
   MATERIAL_DEFAULTS,
   type AppEntry,
   type LauncherSettings,
@@ -10,10 +10,15 @@ import {
   type UiPrefs
 } from '@shared/types'
 import { isSpecialAreaId, isSpecialThemeId } from '@shared/specialTheme'
+import { isAppWorkParameters, isMaterialWorkId, themeId } from '@shared/themeChoice'
+import { isRetiredOfficialPack } from '@shared/officialExtensions'
+import { isSceneAtmosphereId } from '@shared/sceneAtmosphere'
+import { isParallaxSettings, isWallpaperDepth } from '@shared/parallax'
 import { DataError } from '@shared/dataErrors'
 import { isMediaFilename } from '@shared/mediaReferences'
 import { normalizeLauncherFontFamily } from '@shared/launcherFonts'
 import { isKevinHudConfig, normalizeKevinHudConfig } from '@shared/kevinHud'
+import { ADDON_IDS } from '../addons/registry'
 import { CURRENT_VERSION, migrateConfig } from './appMigrations'
 
 export interface LauncherConfig {
@@ -48,6 +53,7 @@ const fields = (value: unknown, rules: Record<string, Check>, required: string[]
   Object.entries(rules).every(([key, check]) => !Object.hasOwn(value, key) || check(value[key]))
 
 const glassFields: Record<string, Check> = {
+  work: nullable(isMaterialWorkId),
   brightness: range(0, 100), opacity: range(0, 100), material: oneOf(...Object.keys(MATERIAL_DEFAULTS)),
   blur: range(0, 60), saturation: range(50, 200), grain: range(0, 100),
   refraction: range(0, 200), panelRefraction: range(0, 200), edgeWidth: range(4, 100),
@@ -58,7 +64,7 @@ const launchFields: Record<string, Check> = {
 }
 const method: Check = (v) => fields(v, launchFields, ['id', 'name', 'targetPath'])
 const linked: Check = (v) => fields(v, { ...launchFields, showInGamesRow: boolean }, ['id', 'name', 'targetPath'])
-const wallpaper: Check = (v) => fields(v, { id, name: string, file: isMediaFilename }, ['id', 'file', 'name'])
+const wallpaper: Check = (v) => fields(v, { id, name: string, file: isMediaFilename, depth: isWallpaperDepth }, ['id', 'file', 'name'])
 const themeAreas: Check = (v) => isObject(v) && Object.entries(v).every(
   ([area, theme]) => typeof theme === 'string' && (!isSpecialAreaId(area) || isSpecialThemeId(theme))
 )
@@ -70,9 +76,10 @@ const launcher: Check = (v) => fields(v, {
   closeAction: oneOf('close', 'tray'),
   afterLaunch: oneOf('none', 'minimize', 'tray', 'close'), autoStart: oneOf('off', 'window', 'tray'),
   sidebarMaterial: boolean, updateChannel: oneOf('stable', 'beta'),
+  sceneAtmosphere: isSceneAtmosphereId,
   downloadLimitMbps: range(0, Number.MAX_SAFE_INTEGER), themePolicyVersion: nullable(string),
   themePolicyApplied: list(string), featureIntroApplied: list(string),
-  themeAreas, themeLocks: themeAreas
+  themeAreas, themeLocks: themeAreas, legacyClickWork: isSpecialThemeId
 })
 const homeModule: Check = (v) => fields(v, {
   visible: boolean, draggable: boolean, x: nullable(range(0, 1)), y: nullable(range(0, 1))
@@ -81,10 +88,10 @@ const appFields: Record<string, Check> = {
   id, name: string, moduleLabel: nullable(string), launchMethods: list(method), defaultLaunchMethodId: id,
   gameDirectory: nullable(string), screenshotDirectory: nullable(string),
   environmentVariables: (v) => isObject(v) && Object.values(v).every(string),
-  addonId: nullable(oneOf('genshin', 'starrail', 'zzz', 'arknights')), iconFile: nullable(isMediaFilename),
+  addonId: nullable(oneOf(...ADDON_IDS)), iconFile: nullable(isMediaFilename),
   wallpapers: list(wallpaper), wallpaperSettings: (v) => fields(v, {
     strategy: oneOf('loop', 'random'), trigger: oneOf('launcherStart', 'appSwitch', 'appLaunch', 'interval'),
-    intervalMinutes: range(1, 1440)
+      intervalMinutes: range(1, 1440), parallax: isParallaxSettings
   }),
   wallpaperIndex: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0,
   themeColor: nullable((v) => typeof v === 'string' && /^#[a-f\d]{6}$/i.test(v)),
@@ -92,7 +99,11 @@ const appFields: Record<string, Check> = {
   backgroundBlur: range(0, 60), backgroundDim: range(0, 100), monitorProcessNames: list(string),
   gachaShowSecond: boolean, linkedLaunchIds: list(id), defaultLinkedLaunchId: nullable(id),
   homeModules: (v) => isObject(v) && HOME_MODULES.every(({ id: key }) => !Object.hasOwn(v, key) || homeModule(v[key])),
-  launchEffect: oneOf(...LAUNCH_EFFECTS.map(({ id: effect }) => effect)),
+  launchEffect: isNativeLaunchEffect,
+  launchWork: nullable(v => themeId(v) || isNativeLaunchEffect(v)),
+  themeWorkParams: isAppWorkParameters,
+  clickWork: nullable(v => themeId(v) || v === 'off' || v === 'starsnow' || v === 'mitia'),
+  ambienceWork: nullable(v => themeId(v) || v === 'off'),
   kevinHud: isKevinHudConfig,
   createdAt: date, updatedAt: date,
   targetPath: string, arguments: string, workingDirectory: string,
@@ -149,6 +160,76 @@ function normalizeAppHudFields(value: unknown): unknown {
   return config
 }
 
+/**
+ * Retire saved selections that belong to exact removed official packs.
+ *
+ * The old official package is no longer loaded. Every field below is reset to
+ * an already-valid local option (native launch, no click effect, default HUD,
+ * no custom work), while the user's own packs, app list, wallpaper batches,
+ * fonts, sources and every unrelated setting stay byte-for-byte intact. An
+ * owner is compared as a whole ID, never by prefix.
+ */
+export function retireRemovedOfficialSettings(config: LauncherConfig): boolean {
+  let changed = false
+  const retiredOwner = (value: unknown): boolean =>
+    typeof value === 'string' && isRetiredOfficialPack(value.split('/')[0])
+  const retireParams = (params: Record<string, unknown> | undefined): boolean => {
+    if (!params) return false
+    let removed = false
+    for (const key of Object.keys(params)) {
+      if (!isRetiredOfficialPack(key.split('/')[0])) continue
+      delete params[key]
+      removed = true
+    }
+    return removed
+  }
+  for (const entry of config.apps) {
+    if (retiredOwner(entry.launchWork)) {
+      // Removing the stale work selection lets the app keep its already-valid
+      // native launch effect instead of forcing another extension or "none".
+      delete entry.launchWork
+      changed = true
+    }
+    if (retiredOwner(entry.clickWork)) {
+      entry.clickWork = 'off'
+      changed = true
+    }
+    if (retiredOwner(entry.ambienceWork)) {
+      delete entry.ambienceWork
+      changed = true
+    }
+    if (entry.glass?.work && retiredOwner(entry.glass.work)) {
+      delete entry.glass.work
+      changed = true
+    }
+    if (retireParams(entry.themeWorkParams as Record<string, unknown> | undefined)) changed = true
+    if (entry.kevinHud?.skin && isRetiredOfficialPack(entry.kevinHud.skin)) {
+      delete entry.kevinHud.skin
+      changed = true
+    }
+  }
+  if (config.launcher) {
+    for (const key of ['themeAreas', 'themeLocks'] as const) {
+      const map = config.launcher[key]
+      if (!map) continue
+      for (const [area, id] of Object.entries(map)) {
+        if (!isRetiredOfficialPack(id)) continue
+        delete map[area as keyof typeof map]
+        changed = true
+      }
+    }
+    if (isRetiredOfficialPack(config.launcher.legacyClickWork)) {
+      delete config.launcher.legacyClickWork
+      changed = true
+    }
+    if (isRetiredOfficialPack(config.launcher.sceneAtmosphere)) {
+      config.launcher.sceneAtmosphere = 'none'
+      changed = true
+    }
+  }
+  return changed
+}
+
 /** Materialize fields omitted by supported older configs without discarding unknown data. */
 export function normalizeLauncherConfig(value: unknown): LauncherConfig {
   const normalized = normalizeAppHudFields(value)
@@ -195,9 +276,17 @@ export function normalizeLauncherConfig(value: unknown): LauncherConfig {
     entry.updatedAt ??= entry.createdAt
   }
   if (config.launcher) {
+    const previous = config.launcher.themeAreas?.clickEffect
+    if (previous) {
+      config.launcher.legacyClickWork ??= previous
+      delete config.launcher.themeAreas!.clickEffect
+    }
     // Missing means the default stable channel. An invalid saved value is left
     // untouched so the schema validation above rejects it without data loss.
     if (!Object.hasOwn(config.launcher, 'updateChannel')) config.launcher.updateChannel = 'stable'
+    // Scene ambience is launcher-wide and defaults to none. An upgrade must not
+    // infer snow from an old app/theme ambience choice.
+    config.launcher.sceneAtmosphere ??= 'none'
     // Older configs/backups carry one `fontFamily`; map it to both independent
     // choices. An explicit per-script `null` is kept and means system default.
     const legacyFont = normalizeLauncherFontFamily(config.launcher.fontFamily)

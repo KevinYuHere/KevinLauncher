@@ -5,6 +5,7 @@ import {
   KEVIN_HUD_MIN_WIDTH,
   measureKevinHudBaseHeight,
   measureKevinHudFrameWidth,
+  measureKevinHudStableFrameWidth,
   measureKevinHudPeakHeight,
   measureKevinHudTargetHeight,
   measureKevinHudWidth,
@@ -646,6 +647,35 @@ describe('frame width by phase', () => {
         config: { ...announce.config, height: 72 }
       })
     ).toBe(436 + 2 * announce.config.borderWidth)
+  })
+
+  it('pre-lays out one stable auto width for announce and monitor', () => {
+    const monitor = { ...announce, phase: 'monitor' as const }
+    const announceWidth = measureKevinHudFrameWidth(announce)
+    const monitorWidth = measureKevinHudFrameWidth(monitor)
+    expect(monitorWidth).not.toBe(announceWidth)
+
+    // The native host is one rectangle for the whole show. Both phases use the
+    // widest measured phase so the monitor frame cannot call setBounds under
+    // the running content handover.
+    const stable = Math.max(announceWidth, monitorWidth)
+    expect(measureKevinHudStableFrameWidth(announce)).toBe(stable)
+    expect(measureKevinHudStableFrameWidth(monitor)).toBe(stable)
+
+    // Fixed width is unchanged, and an exit still retains the visible width.
+    expect(measureKevinHudStableFrameWidth(hudFrame({ phase: 'announce' }))).toBe(448)
+    expect(measureKevinHudStableFrameWidth(hudFrame({ phase: 'monitor' }))).toBe(448)
+    expect(measureKevinHudStableFrameWidth({ ...announce, phase: 'exit' }, 517)).toBe(517)
+
+    // A transient announcement never crosses into monitor, so it keeps its own
+    // narrower identity width instead of reserving the untouched bank.
+    const transient = {
+      ...announce,
+      config: { ...announce.config, alwaysVisible: false }
+    }
+    expect(measureKevinHudStableFrameWidth(transient)).toBe(
+      measureKevinHudFrameWidth(transient)
+    )
   })
 
   it('retains the visible width for an exit and otherwise measures the frame', () => {

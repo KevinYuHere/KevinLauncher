@@ -6,9 +6,9 @@ import {
   applyPayload, closeRunningInstances, installedVersion, normalizeInstallDir,
   writeShortcuts, writeUninstallEntry
 } from './install'
-import { backupDataDirectory, estimateBackupBytes, requireBackup } from './dataBackup'
+import { backupDataDirectory, requireBackup } from './dataBackup'
 import {
-  currentDataDir, defaultDataDir, hasData, normalizeDataDir, realDirectoryPath, seedDataDir, writeDataDir
+  currentDataDir, defaultDataDir, estimateDataCopyBytes, hasData, normalizeDataDir, realDirectoryPath, seedDataDir, writeDataDir
 } from './dataDir'
 import { currentAppVersion } from './appVersion'
 import { clearUpgradeSource, recordUpgradeSource } from './appActivation'
@@ -46,25 +46,25 @@ export async function installLauncher(
     throw new Error('用户数据目录不能与安装目录相同，也不能互相包含')
   }
   if (directoriesOverlap(dir, source)) throw new Error('安装目录与安装包暂存目录不能互相包含')
+  const moving = current.toLowerCase() !== target.toLowerCase()
+  if (moving && directoriesOverlap(current, target)) throw new Error('新旧数据目录不能互相包含')
 
   await applyPayload(source, dir, progress => onProgress({ phase: 'copying', ...progress }), {
-    beforeStage: async programSpace => {
+    beforeStage: async (programSpace, previousDirectory) => {
       if (!(await closeRunningInstances(dir))) {
         throw new Error('安装器未能确认当前启动器已正常退出，请重试安装。')
       }
       // Once the old instance closes, it can no longer race with the backup or
       // change the version pointer we are about to record.
       const version = currentAppVersion()
-      const previous = await installedVersion(dir)
+      const previous = await installedVersion(previousDirectory ?? dir, true)
       const reason = `install ${version}`
-      const moving = current.toLowerCase() !== target.toLowerCase()
-      const currentBytes = await estimateBackupBytes(current)
-      const targetBytes = moving ? await estimateBackupBytes(target) : 0
-      const dataStage = moving && !await hasData(target) ? await directorySize(target) + currentBytes : 0
+      const currentBytes = await estimateDataCopyBytes(current)
+      const targetBytes = moving ? await estimateDataCopyBytes(target) : 0
       await requireDiskSpace([
         ...programSpace,
         { path: current, bytes: currentBytes },
-        { path: target, bytes: targetBytes + dataStage }
+        { path: target, bytes: targetBytes }
       ])
       requireBackup(await backupDataDirectory(current, reason))
       if (moving) requireBackup(await backupDataDirectory(target, reason))
@@ -82,14 +82,20 @@ export async function installLauncher(
               await recordUpgradeSource(dataDir, previous, version, 'install')
             }
           } else if (comparison > 0) {
-            for (const dataDir of proofDirs) await clearUpgradeSource(dataDir)
+            for (const dataDir of proofDirs) await clearUpgradeSource(dataDir, true)
           }
         } else {
           // Fresh install or an unreadable/foreign pointer: no upgrade proof.
-          for (const dataDir of proofDirs) await clearUpgradeSource(dataDir)
+          for (const dataDir of proofDirs) await clearUpgradeSource(dataDir, true)
         }
       } catch (error) {
         throw new Error('无法记录升级来源，安装已停止', { cause: error })
+      }
+      if (moving && !(await hasData(target)) && await hasData(current)) {
+        // Seeding copies the just-published backup slot and the quiescent game
+        // index as well as the live data. Account for both before replacing the program.
+        const dataStage = await directorySize(target) + await estimateDataCopyBytes(current, true)
+        await requireDiskSpace([...programSpace, { path: target, bytes: dataStage }])
       }
     },
     afterCommit: async freshInstall => {

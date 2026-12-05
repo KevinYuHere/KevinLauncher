@@ -10,13 +10,18 @@
 | version | 作品自身的版本，例如 2.0.0 |
 | minLauncherVersion | 支持这个作品的最低启动器版本，支持 Beta 后缀 |
 | capabilities | 按实际文件声明 materials、areas、ambience、effects、transitions、hud、parameters、modules、pages、patches |
+| works | 可选，只在列出的作品选择器中展示。可填 theme、materials、ambience、click、pageTransition、launchTransition。click 同时管理点击和长按 |
 | description、preview | 可选简介（最多 300 字符）和包内封面路径 |
 
 ### 目录约定
 
-根目录放 manifest.json、可选的 tokens.json 和 preview.png。materials/ 放材质 JSON 与片元着色器，areas/ 放区域 JSON 与样式，ambience/ 放一份环境配方，effects/ 放点击和转场，hud/ 放 HUD 配方。图片和法线放在 assets/。
+只发布独立材质和氛围时，可填写 `"works": ["materials", "ambience"]`。用户会在「应用外观」里按材质文件分别选择；氛围则统一出现在「启动器外观 → 场景氛围」，与当前应用和主题无关。停用扩展时选项消失，再次启用后恢复用户原来的选择。为整体主题制作的配套材质可以只供主题内部引用。省略 works 时，启动器按包内能力提供选择。模块、页面、布局修改和 HUD 皮肤走各自的入口。
 
-可调外观放在 `parameters.json`。交互模块放在 `modules/`，额外页面放在 `pages/`，修改现有页面或模块内容的声明放在 `patches/`。示例 `creators.timer` 的计时器可在主页、完整页面和单独悬浮窗共享运行。`creators.fieldnotes` 演示把可编辑的截图手记加入图库。
+根目录放 manifest.json、可选的 tokens.json 和 preview.png。materials/ 放材质 JSON 与片元着色器，areas/ 放区域 JSON 与样式，ambience/ 放一份环境配方（可在 JSON 内用 `name` 指定启动器下拉显示名），effects/ 放点击和转场，hud/ 放 HUD 配方。图片和法线放在 assets/。
+
+可调外观放在 `parameters.json`。每个参数可以写 `storageScope`：`app` 随当前应用保存并显示在「应用外观」，`launcher` 由整个启动器共用并显示在「启动器外观」；省略时沿用旧包规则（启动特效与 HUD 按应用，其余按启动器）。交互模块放在 `modules/`，额外页面放在 `pages/`，修改现有页面或模块内容的声明放在 `patches/`。示例 `creators.timer` 的计时器可在主页、完整页面和单独悬浮窗共享运行。`creators.fieldnotes` 演示把可编辑的截图手记加入图库。
+
+导入时，启动器会核对包中实际使用的能力。例如，添加独立页面要声明 `pages`，该页面引用的本包模块还要声明 `modules`。悬浮窗与主页共享本模块的状态。要在浮窗显示插画，请把图片放入包内的 `assets/`，在绘图元素中引用它的相对路径。
 
 作品名与简介可放在 `locales/zh-CN.json` 的 name、description 字段，中文界面会优先使用；清单提供后备文案。可以随包附上其他语言的翻译，当前读取中文。未来扩展清单字段会在校验器报告中提示；格式版本和最低启动器版本会在导入时校验。
 

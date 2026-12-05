@@ -49,7 +49,8 @@ describe('SortableGrip', () => {
   it('is the only grip in each migrated list; GamesRow keeps dragging the whole chip', () => {
     const usages: [string, number][] = [
       ['LinkedLaunchView.tsx', 1],
-      ['ModuleManagerView.tsx', 2],
+      ['ModuleManagerView.tsx', 1],
+      ['AppearanceView.tsx', 1],
       ['LaunchMethodsEditor.tsx', 2],
       ['KevinHudSettings.tsx', 1]
     ]

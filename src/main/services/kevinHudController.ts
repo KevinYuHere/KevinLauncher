@@ -8,7 +8,10 @@ import {
   type KevinHudMetric
 } from '@shared/kevinHud'
 import { KEVIN_HUD_CLOSE_DELAY_MS } from '@shared/kevinHudMotion'
+import { OFFICIAL_CLASSICS } from '@shared/officialExtensions'
+import type { ThemeParamValue } from '@shared/themePack'
 import { isMediaFilename } from '@shared/mediaReferences'
+import { onHudSkinsChanged, themedHudFrame } from './themeHudSkin'
 import {
   normalizeLauncherFontFamily,
   resolveLauncherFonts
@@ -34,14 +37,16 @@ import {
   type KevinHudWindowPort
 } from './kevinHudLifecycle'
 import {
+  cancelKevinHudDeparture,
   playKevinHudDeparture,
   type KevinHudDepartureResult,
   type KevinHudDepartureWindow
 } from './kevinHudDeparture'
 import {
   measureKevinHudBaseHeight,
-  measureKevinHudFrameWidth,
+  measureKevinHudStableFrameWidth,
   measureKevinHudTargetHeight,
+  displayHintKey,
   placeKevinHud,
   type KevinHudDisplay,
   type KevinHudDisplayHint,
@@ -140,6 +145,8 @@ export interface KevinHudDisplaySnapshot {
 export type KevinHudMainWindow = KevinHudDepartureWindow & {
   id: number
   isVisible?(): boolean
+  once?(event: 'closed', listener: () => void): unknown
+  removeListener?(event: 'closed', listener: () => void): unknown
 }
 
 /** The actual HUD window API used by the controller (KevinHudWindow fits). */
@@ -156,6 +163,11 @@ export interface KevinHudWindowSink {
   measure?(frame: KevinHudFrame, hint?: KevinHudDisplayHint | null): KevinHudRect | null
   /** Strict ownership check used by the HUD ready handshake. */
   ownsWebContents?(contents: unknown): boolean
+  /**
+   * Re-assert the existing topmost window after the real game HWND appears or
+   * changes its rectangle. It must never create, show, focus or move the HUD.
+   */
+  assertTopOrder?(repaint?: boolean): void
 }
 
 /** A thin adapter over KevinHudMetricsService. */
@@ -238,6 +250,8 @@ export interface KevinHudPreparedTicket {
   fontFamily: string | null
   launcherFonts: LauncherFontSelection
   appGlass: GlassAppearance | null
+  nativeBrand?:string|null
+  appParams?: Record<string, ThemeParamValue>
   launchPid: number | null
   request: KevinHudLaunchRequest
   mainWindow: KevinHudMainWindow
@@ -308,14 +322,15 @@ function measuredGameRect(value: unknown): KevinHudWindowRect | null {
   return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
 }
 
-/** Stable identity for the display hint used by an open monitor surface. */
-function displayHintKey(hint: KevinHudDisplayHint | null | undefined): string {
-  if (!hint) return ''
-  const display = hint.displayId == null ? '' : String(hint.displayId)
-  const game = hint.gameWindowRect
-  return game
-    ? `${display}:${game.x},${game.y},${game.width},${game.height}`
-    : `${display}:`
+/** Stable identity for a real game rectangle; empty means it is unavailable. */
+function gameWindowKey(rect: KevinHudWindowRect | null): string {
+  return rect ? `${rect.x},${rect.y},${rect.width},${rect.height}` : ''
+}
+
+/** Stable identity for the Runtime-verified PID set of a launch. */
+function runtimePidKey(entry: KevinHudRuntimeEntry): string {
+  const pids = Array.isArray(entry.pids) ? [...entry.pids].sort((a, b) => a - b) : []
+  return `${entry.rootPid ?? ''}|${pids.join(',')}`
 }
 
 function runtimeEntryFor(
@@ -460,10 +475,23 @@ export class KevinHudController {
   private readonly hints = new Map<string, KevinHudDisplayHint | null>()
   private readonly appliedHints = new Map<string, string>()
   private readonly hintRefreshAt = new Map<string, number>()
+  /**
+   * Last real game-window rectangle per session. It is kept even for a
+   * primary-monitor HUD so a newly discovered or resized game HWND can trigger
+   * one bounded topmost recovery without changing the configured placement.
+   */
+  private readonly gameWindowKeys = new Map<string, string>()
+  /**
+   * Last Runtime-verified PID identity per live session. A launcher wrapper
+   * handing over to the real game process is another z-order transition.
+   */
+  private readonly runtimePidKeys = new Map<string, string>()
   private readonly reducedMotion = new Map<string, boolean>()
   private readonly initialFrames = new Map<string, KevinHudFrame>()
-  private readonly watchedWindows = new WeakSet<object>()
+  private readonly watchedWindows = new Map<KevinHudMainWindow, () => void>()
+  private restoreAfterDeparture = false
   private readonly windowPort: KevinHudWindowPort
+  private readonly unsubscribeSkins: () => void
   private runtimeUnsubscribe: (() => void) | null = null
   private pendingInitialView: { ticket: KevinHudPreparedTicket; reducedMotion: boolean } | null = null
   private latestFrame: KevinHudFrame | null = null
@@ -507,6 +535,15 @@ export class KevinHudController {
       clock: this.clock,
       log: (message) => this.report(message)
     })
+    this.unsubscribeSkins = onHudSkinsChanged(ids => {
+      const frame = this.latestFrame
+      if (!frame || frame.phase === 'exit' || (!ids.has(OFFICIAL_CLASSICS) && !ids.has(frame.config.skin ?? ''))) return
+      try {
+        this.options.windowSink.send(frame)
+      } catch (error) {
+        this.report(`could not refresh HUD skin (${this.errorText(error)})`)
+      }
+    })
     try {
       this.runtimeUnsubscribe = this.options.runtime.onChanged(() => this.handleRuntimeChanged())
     } catch (error) {
@@ -535,6 +572,8 @@ export class KevinHudController {
       config: app.kevinHud,
       iconFile: app.iconFile,
       glass: app.glass,
+      nativeBrand:app.themeColor,
+      appParams:app.themeWorkParams,
       launchPid: input.launchPid,
       senderId: input.senderId,
       windowId: input.windowId,
@@ -585,6 +624,8 @@ export class KevinHudController {
       config: owner.kevinHud,
       iconFile: owner.iconFile,
       glass: owner.glass,
+      nativeBrand:owner.themeColor,
+      appParams:owner.themeWorkParams,
       launchPid: input.launchPid,
       senderId: input.senderId,
       windowId: input.windowId,
@@ -630,6 +671,8 @@ export class KevinHudController {
       fontFamily: normalizeLauncherFontFamily(settings?.fontFamily),
       launcherFonts,
       appGlass: cloneGlass(app.glass),
+      nativeBrand:app.themeColor,
+      appParams:app.themeWorkParams,
       durationMs: this.options.previewMs ?? KEVIN_HUD_PREVIEW_MS
     })
     if (!handle) throw new Error('无法打开 HUD 预览')
@@ -754,16 +797,28 @@ export class KevinHudController {
   getLatestHudFrame(): KevinHudFrame | null {
     if (!this.latestFrame) return null
     if (this.options.windowSink.isOpen && !this.options.windowSink.isOpen()) return null
-    return this.latestFrame
+    return themedHudFrame(this.latestFrame)
   }
 
   get previewVisible(): boolean {
     return this.lifecycle.getState().preview
   }
 
-  async dispose(): Promise<void> {
+  async dispose(restoreAbsorbedLauncher = false): Promise<void> {
     if (this.disposed) return
     this.disposed = true
+    this.restoreAfterDeparture = restoreAbsorbedLauncher
+    for (const [win, closed] of this.watchedWindows) {
+      cancelKevinHudDeparture(win)
+      win.removeListener?.('closed', closed)
+    }
+    if (restoreAbsorbedLauncher && this.launcherAbsorbed &&
+        [...this.watchedWindows.keys()].some(win => !win.isDestroyed() && !win.isVisible?.())) {
+      try { this.options.shell.showMainWindow() }
+      catch (error) { this.report(`could not restore launcher at extension stop (${this.errorText(error)})`) }
+    }
+    this.watchedWindows.clear()
+    this.unsubscribeSkins()
     this.pendingInitialView = null
     this.launcherAbsorbed = false
     this.activeAbsorbLauncher = false
@@ -773,6 +828,8 @@ export class KevinHudController {
     this.hints.clear()
     this.appliedHints.clear()
     this.hintRefreshAt.clear()
+    this.gameWindowKeys.clear()
+    this.runtimePidKeys.clear()
     this.reducedMotion.clear()
     this.initialFrames.clear()
     const unsubscribe = this.runtimeUnsubscribe
@@ -948,7 +1005,10 @@ export class KevinHudController {
       this.report(`could not read Runtime for HUD cleanup (${this.errorText(error)})`)
       return
     }
-    const present = new Set(entries.map((entry) => entry.appId))
+    const present = new Map<string, KevinHudRuntimeEntry>()
+    for (const entry of entries) {
+      if (entry && typeof entry.appId === 'string') present.set(entry.appId, entry)
+    }
     let removed = false
     for (const key of [...this.live.keys()]) {
       if (present.has(key)) continue
@@ -956,9 +1016,23 @@ export class KevinHudController {
       this.hints.delete(key)
       this.appliedHints.delete(key)
       this.hintRefreshAt.delete(key)
+      this.gameWindowKeys.delete(key)
+      this.runtimePidKeys.delete(key)
       // Keep reduced-motion for the pending reverse exit; dispose clears it.
       this.initialFrames.delete(key)
       removed = true
+    }
+    // A launcher wrapper becoming the real game process is a top-level window
+    // hand-off as much as a rectangle change. Re-assert once for that live HUD;
+    // an empty/unconfirmed set is not yet evidence that a game window exists.
+    for (const [key, entry] of present) {
+      if (!this.live.has(key)) continue
+      const nextKey = runtimePidKey(entry)
+      const previous = this.runtimePidKeys.get(key)
+      this.runtimePidKeys.set(key, nextKey)
+      if (previous === undefined || previous === nextKey) continue
+      if (!Array.isArray(entry.pids) || entry.pids.length === 0) continue
+      this.assertLiveTopOrder(key)
     }
     if (removed) void this.requestMetricsStop()
   }
@@ -999,10 +1073,21 @@ export class KevinHudController {
     }
   }
 
-  private canRefreshGameHint(runtimeKey: string, session: LiveHudSession): boolean {
+  /**
+   * A visible always-on-top HUD may follow the real game window even when the
+   * user chose the primary monitor for placement. In that case the measurement
+   * is only a z-order signal, never a placement hint.
+   */
+  private canRefreshGameWindow(runtimeKey: string, session: LiveHudSession): boolean {
     if (this.disposed || !this.metrics) return false
-    if (!session.ticket.config.alwaysVisible || session.ticket.config.monitor !== 'game') return false
+    if (!session.ticket.config.alwaysVisible) return false
     if (this.live.get(runtimeKey) !== session) return false
+    return this.canRecoverLiveTopOrder(runtimeKey)
+  }
+
+  /** A visible monitor owns the native surface; no preview/lock/exit may move it. */
+  private canRecoverLiveTopOrder(runtimeKey: string): boolean {
+    if (this.disposed || !this.live.has(runtimeKey)) return false
     const state = this.lifecycle.getState()
     if (state.preview || state.locked || state.suspended || !state.visible) return false
     if (state.phase !== 'monitor' || state.runtimeKey !== runtimeKey) return false
@@ -1010,11 +1095,20 @@ export class KevinHudController {
     return true
   }
 
+  private assertLiveTopOrder(runtimeKey: string): void {
+    if (!this.canRecoverLiveTopOrder(runtimeKey)) return
+    try {
+      this.options.windowSink.assertTopOrder?.(true)
+    } catch (error) {
+      this.report(`could not re-assert HUD topmost order (${this.errorText(error)})`)
+    }
+  }
+
   private async refreshGameHint(
     runtimeKey: string,
     session: LiveHudSession
   ): Promise<void> {
-    if (!this.canRefreshGameHint(runtimeKey, session) || !this.metrics) return
+    if (!this.canRefreshGameWindow(runtimeKey, session) || !this.metrics) return
     const metrics = this.metrics
     const now = this.clock.now()
     const last = this.hintRefreshAt.get(runtimeKey)
@@ -1028,13 +1122,28 @@ export class KevinHudController {
       this.report(`could not refresh the game window rect (${this.errorText(error)})`)
       return
     }
+    if (!this.canRefreshGameWindow(runtimeKey, session)) return
     const rect = measuredGameRect(measured)
-    // A minimized/hidden game window is not a valid move of the monitor
-    // surface; keep the last known hint (and the normal primary fallback).
-    if (!rect || !this.canRefreshGameHint(runtimeKey, session)) return
-    const hint: KevinHudDisplayHint = { gameWindowRect: { ...rect } }
-    if (displayHintKey(this.hints.get(runtimeKey) ?? null) === displayHintKey(hint)) return
-    this.hints.set(runtimeKey, hint)
+    const key = gameWindowKey(rect)
+    const previous = this.gameWindowKeys.get(runtimeKey)
+    this.gameWindowKeys.set(runtimeKey, key)
+
+    // The game-screen placement follows a real rectangle. A minimized/hidden
+    // window keeps the last known hint (and the normal primary fallback).
+    if (session.ticket.config.monitor === 'game') {
+      if (!rect) return
+      const hint: KevinHudDisplayHint = { gameWindowRect: { ...rect } }
+      if (displayHintKey(this.hints.get(runtimeKey) ?? null) === displayHintKey(hint)) return
+      this.hints.set(runtimeKey, hint)
+      return
+    }
+
+    // Any other placement still cares about the real HWND's z-order. Its first
+    // appearance, a fullscreen/windowed rectangle change or a return from
+    // minimize is the moment a game can take the top layer from the HUD.
+    // Re-assert once; the window service owns the finite settle that follows.
+    if (!rect || previous === key) return
+    this.assertLiveTopOrder(runtimeKey)
   }
 
   private async buildTicket(input: {
@@ -1044,6 +1153,8 @@ export class KevinHudController {
     config: unknown
     iconFile: unknown
     glass: unknown
+    nativeBrand?: string|null
+    appParams?: Record<string, ThemeParamValue>
     launchPid: number | null
     senderId: number
     windowId: number
@@ -1064,6 +1175,8 @@ export class KevinHudController {
       fontFamily: normalizeLauncherFontFamily(settings?.fontFamily),
       launcherFonts,
       appGlass: cloneGlass(input.glass),
+      nativeBrand:input.nativeBrand,
+      appParams:input.appParams,
       absorbLauncher
     })
     if (!request) return null
@@ -1081,6 +1194,8 @@ export class KevinHudController {
       fontFamily: normalizeLauncherFontFamily(settings?.fontFamily),
       launcherFonts,
       appGlass: cloneGlass(input.glass),
+      nativeBrand:input.nativeBrand,
+      appParams:input.appParams,
       launchPid: positivePid(input.launchPid),
       request,
       mainWindow: input.mainWindow,
@@ -1098,7 +1213,8 @@ export class KevinHudController {
       this.report(`could not confirm the launch before showing HUD (${this.errorText(error)})`)
       return false
     }
-    if (!runtimeEntryFor(runtime, ticket.runtimeKey)) {
+    const runtimeEntry = runtimeEntryFor(runtime, ticket.runtimeKey)
+    if (!runtimeEntry) {
       this.report('the launched process disappeared before HUD started')
       return false
     }
@@ -1115,6 +1231,8 @@ export class KevinHudController {
     this.hints.delete(ticket.runtimeKey)
     this.appliedHints.delete(ticket.runtimeKey)
     this.hintRefreshAt.delete(ticket.runtimeKey)
+    this.gameWindowKeys.delete(ticket.runtimeKey)
+    this.runtimePidKeys.set(ticket.runtimeKey, runtimePidKey(runtimeEntry))
     const session: LiveHudSession = { ticket, sequence: ++this.nextSequence }
     this.live.set(ticket.runtimeKey, session)
     this.reducedMotion.set(ticket.runtimeKey, reducedMotion)
@@ -1123,6 +1241,7 @@ export class KevinHudController {
     if (!committed) {
       this.pendingInitialView = null
       this.live.delete(ticket.runtimeKey)
+      this.runtimePidKeys.delete(ticket.runtimeKey)
       this.reducedMotion.delete(ticket.runtimeKey)
       return false
     }
@@ -1176,14 +1295,9 @@ export class KevinHudController {
    */
   private watchMainWindow(win: KevinHudMainWindow): void {
     if (this.watchedWindows.has(win)) return
-    const evented = win as unknown as {
-      once?: (event: 'closed', listener: () => void) => unknown
-    }
-    if (typeof evented.once !== 'function') return
-    this.watchedWindows.add(win)
-    evented.once('closed', () => {
-      void this.dispose()
-    })
+    const closed = () => { void this.dispose() }
+    this.watchedWindows.set(win, closed)
+    win.once?.('closed', closed)
   }
 
   private launchWasTracked(runtimeKey: string, launchPid: number | null): boolean {
@@ -1269,6 +1383,8 @@ export class KevinHudController {
       fontFamily: ticket.fontFamily,
       launcherFonts: ticket.launcherFonts,
       appGlass: ticket.appGlass,
+      nativeBrand:ticket.nativeBrand,
+      appParams:ticket.appParams,
       sessionSeconds: elapsed + activeSeconds,
       totalSeconds: totalBase + activeSeconds,
       activeSeconds
@@ -1317,6 +1433,11 @@ export class KevinHudController {
     }
     try {
       const result = await this.departure(win, target, { immediate: reducedMotion })
+      if (this.disposed) {
+        if (result.hidden && this.restoreAfterDeparture && !win.isDestroyed() && !win.isVisible?.())
+          this.options.shell.showMainWindow()
+        return
+      }
       if (!result.hidden) {
         this.hideMainWindow(win)
       } else {
@@ -1325,7 +1446,7 @@ export class KevinHudController {
       }
     } catch (error) {
       this.report(`main-window departure failed (${this.errorText(error)})`)
-      this.hideMainWindow(win)
+      if (!this.disposed) this.hideMainWindow(win)
     }
   }
 
@@ -1340,6 +1461,8 @@ export class KevinHudController {
       fontFamilyEn: ticket.launcherFonts.en,
       fontFamilyZh: ticket.launcherFonts.zh,
       appGlass: ticket.appGlass,
+      nativeBrand:ticket.nativeBrand,
+      appParams:ticket.appParams,
       values: buildKevinHudValues({
         metrics: ticket.config.metrics,
         now: this.clock.now(),
@@ -1382,10 +1505,10 @@ export class KevinHudController {
     }
     if (!snapshot || !snapshot.displays.length) return null
     // Mirror KevinHudWindow.measure for embedders/tests that do not supply it:
-    // the departure targets the exact announcement host (identity-only auto
-    // width and the peak title height), while the settled plate stays at the
-    // configured height so preset placement keeps its visible inset.
-    const width = measureKevinHudFrameWidth(initial)
+    // the departure targets the same stable host width the window will use,
+    // including auto width, so the launcher collapse and the HUD do not disagree
+    // when the announcement hands over to the monitor bank.
+    const width = measureKevinHudStableFrameWidth(initial)
     const height = measureKevinHudTargetHeight(initial)
     try {
       return placeKevinHud({

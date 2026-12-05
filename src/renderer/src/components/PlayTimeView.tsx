@@ -100,7 +100,7 @@ export default function PlayTimeView({ entry, onBack }: PlayTimeViewProps): Reac
   const heatmapStyle = { '--hm-cell': `${cell}px`, '--hm-gap': `${GAP}px` } as CSSProperties
 
   return (
-    <div className="page">
+    <div className="page playtime-page">
       <div className="page-header">
         <div>
           <h1 className="page-title">使用时长 · {entry.name}</h1>

@@ -287,7 +287,8 @@ export default function Installer(): ReactElement | null {
             <h1 className="setup-title-lg">
               {progress?.phase === 'shortcuts' ? '正在创建快捷方式' : '正在安装'}
             </h1>
-            <div className="setup-bar">
+            <div className="setup-bar" role="progressbar" aria-label="安装进度"
+              aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
               <span style={{ width: `${percent}%` }} />
             </div>
             <div className="setup-meta">
@@ -358,7 +359,7 @@ export default function Installer(): ReactElement | null {
   )
 }
 /** Animated aurora built from the theme colour (brand + two complements). */
-function Aurora(): ReactElement {
+export function Aurora(): ReactElement {
   return (
     <div className="setup-aurora" aria-hidden="true">
       <span className="aurora-a" />

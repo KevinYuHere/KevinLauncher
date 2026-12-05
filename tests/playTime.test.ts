@@ -79,6 +79,20 @@ describe('使用时长', () => {
     expect(JSON.parse(await fs.readFile(file, 'utf8')).sessions).toEqual([record])
   })
 
+  it.each([
+    { version: 2, sessions: [], futureHistory: ['keep'] },
+    { version: 1, sessions: { previous: 'keep' } },
+    { version: 1, sessions: [null] }
+  ])('preserves an incompatible playtime file on the next recorded session', async (data) => {
+    const file = join(root, 'playtime.json')
+    const original = JSON.stringify(data)
+    await fs.writeFile(file, original)
+    const store = new PlayTimeStore()
+    await expect(store.addSession(session(local(1, 0), local(1, 1)))).rejects.toThrow('格式或版本')
+    await store.flush()
+    expect(await fs.readFile(file, 'utf8')).toBe(original)
+  })
+
   it('does not observe or accrue time outside an explicitly started runtime session', async () => {
     const scanner = { snapshot: vi.fn(async () => []), dispose: vi.fn(async () => {}) }
     const reopened = new Runtime(scanner)

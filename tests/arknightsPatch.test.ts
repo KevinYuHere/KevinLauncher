@@ -5,6 +5,7 @@ import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import {
   applyVfsManifest,
+  validateArknightsManifest,
   readDeleteList,
   stageStaticFiles,
   type PatchManifest
@@ -28,6 +29,25 @@ async function makeDirs(): Promise<{ root: string; gameDir: string; extractDir: 
 }
 
 describe('arknights delta patch', () => {
+  it('uses root-relative names from the 79 to 80 manifest for both inputs and outputs', async () => {
+    const {root, gameDir, extractDir, stageDir} = await makeDirs()
+    try {
+      const name = 'Arknights_Data/old.bundle'
+      await fs.writeFile(join(gameDir, name), 'base')
+      await fs.mkdir(join(extractDir, 'vfs_files/vfs_patch'), { recursive: true })
+      await fs.writeFile(join(extractDir, 'vfs_files/vfs_patch/change'), '')
+      await fs.writeFile(join(extractDir, 'whole.bin'), 'whole')
+      await applyVfsManifest({ gameDir, stageDir, extractDir, manifest: { vfs_base_path: '', files: [
+        {name: 'Arknights_Data/new.bundle', size: 4, md5: md5('base'), patch: [{base_file:name,base_md5:md5('base'),patch:'change'}]},
+        {name: 'Arknights_Data/added.bundle', size: 5, md5: md5('whole'),local_path:'whole.bin'}
+      ] } })
+      expect(await fs.readFile(join(stageDir, 'Arknights_Data/new.bundle'),'utf8')).toBe('base')
+      expect(await fs.readFile(join(stageDir, 'Arknights_Data/added.bundle'),'utf8')).toBe('whole')
+      for (const invalid of ['', '../bad', '/absolute', '_kl_stage/files/x']) {
+        expect(() => validateArknightsManifest({vfs_base_path:'',files:[{name:invalid,size:1}]})).toThrow()
+      }
+    } finally { await fs.rm(root, {recursive:true,force:true}) }
+  })
   it('stages, patches, commits and applies the delete list', async () => {
     const { root, gameDir, extractDir, stageDir } = await makeDirs()
     const vfs = 'Arknights_Data/StreamingAssets/AB/Windows'
@@ -160,5 +180,20 @@ describe('arknights delta patch', () => {
     } finally {
       await fs.rm(root, { recursive: true, force: true })
     }
+  })
+
+  it('keeps the journal if an already checkpointed file changed during the interruption', async () => {
+    const { root, gameDir, stageDir } = await makeDirs()
+    try {
+      await fs.writeFile(join(stageDir, 'file.bin'), 'prepared')
+      await fs.writeFile(join(stageDir, 'config.ini'), 'new marker')
+      await createArknightsCommit(gameDir, '1.2.3', [])
+      const pause = new AbortController()
+      await expect(finishArknightsCommit(gameDir, pause.signal, () => pause.abort())).rejects.toThrow()
+      await fs.writeFile(join(gameDir, 'file.bin'), 'replaced')
+      await expect(finishArknightsCommit(gameDir)).rejects.toThrow(/file.bin/)
+      expect(await arknightsRecoveryPending(gameDir)).toBe(true)
+      await expect(fs.stat(join(gameDir, 'config.ini'))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally { await fs.rm(root, { recursive: true, force: true }) }
   })
 })

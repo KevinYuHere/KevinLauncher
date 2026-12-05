@@ -53,6 +53,11 @@ function resumeLoop(): void {
   }
 }
 
+/** Whether the shared spring loop is allowed to advance continuous motion. */
+export function springsActive(): boolean {
+  return active
+}
+
 export function setSpringsActive(next: boolean): void {
   active = next
   if (next) resumeLoop()

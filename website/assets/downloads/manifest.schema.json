@@ -48,6 +48,15 @@
       "maxLength": 180,
       "pattern": "^(preview\\.png|assets/[\\w./-]+\\.(png|jpg|jpeg|webp|svg))$"
     },
+    "works": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["theme", "materials", "ambience", "click", "pageTransition", "launchTransition"]}
+    },
+    "hostModule": {
+      "const": "kevinHud",
+      "description": "仅随启动器发行的 KEVIN HUD 扩展可绑定此原生模块。"
+    },
     "capabilities": {
       "type": "array",
       "items": {
@@ -66,6 +75,8 @@
       }
     }
   },
+  "if": { "required": ["hostModule"] },
+  "then": { "properties": { "id": { "const": "official.kevinhud" }, "capabilities": { "contains": { "const": "modules" } } } },
   "$defs": {
     "label": {
       "type": "string",

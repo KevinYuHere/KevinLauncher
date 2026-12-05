@@ -4,7 +4,7 @@ import type { PlayTimeTotals } from '@shared/types'
 import { writeFileAtomic } from './atomicFile'
 import { openJsonStore } from './jsonStore'
 import { log } from './logger'
-import { calculatePlayTime } from './playTimeStats'
+import { calculatePlayTime, isPlayTimeData } from './playTimeStats'
 
 export interface PlaySessionRecord {
   appId: string
@@ -63,7 +63,8 @@ export class PlayTimeStore {
       () => ({ version: CURRENT_VERSION, sessions: [] }),
       'playTime'
     )
-    this.sessions = Array.isArray(data?.sessions) ? data.sessions : []
+    if (!isPlayTimeData(data)) throw new Error('使用时长文件格式或版本不受支持，已保留原文件')
+    this.sessions = data.sessions
     this.seen = new Set(this.sessions.map(sessionKey))
     this.saveBlocked = !writable
     this.loaded = true

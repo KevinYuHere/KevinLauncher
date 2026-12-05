@@ -16,7 +16,14 @@ import {
 import { downloadInstaller, downloadPayload, releasedAssets } from './verify-release.mjs'
 import { identifyFile, verifyLocalAssets } from './release-assets.mjs'
 import { readReleaseVersion } from './release-source.mjs'
+import {
+  STABLE_MIGRATION_VERSION,
+  assertStableMigrationPolicy,
+  readJson,
+  runStableMigrationAcceptance
+} from './verify-windows-migration.mjs'
 import windowsExecutable from './windows-executable.js'
+import { verifyWallpaperHost } from './verify-wallpaper-host.mjs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -524,12 +531,23 @@ async function launchWithEnv(extraEnv, file, ...args) {
 
 // The published v2.0.5 installer and installed launcher use Electron 44.7.0.
 // On the headless hosted runner their GPU process repeatedly crashes
-// (error_code=18) before setup IPC becomes reachable. These switches apply
-// only to those already hash-verified legacy programs in --live-beta-channel
-// mode. v2.0.5 calls bare app.relaunch(), which preserves argv, so the debug
-// port and these switches survive the update restart. Current Beta/release
-// launches keep their strict sandbox checks.
+// (error_code=18) before setup IPC becomes reachable. These switches apply only
+// to the exact programs whose bytes were already checked against the published
+// v2.0.5 manifest: the live channel path and the stable overlay path. New
+// candidate launches keep their strict sandbox checks. v2.0.5 calls bare
+// app.relaunch(), which preserves argv, so the debug port and these switches
+// survive the update restart.
 const LIVE_LEGACY_CHROMIUM_FLAGS = Object.freeze(['--no-sandbox', '--disable-gpu'])
+// Stable acceptance also launches the hash-verified public v2.0.5 installer and
+// installed launcher. On the headless hosted runner that exact Electron 44.7.0
+// build needs the same compatibility switches as the live channel path.
+let verifiedLegacyInstaller = null
+let verifiedLegacyEntry = null
+function launchVerifiedLegacy(env, file, ...args) {
+  const legacy = (verifiedLegacyInstaller && samePath(file, verifiedLegacyInstaller)) ||
+    (verifiedLegacyEntry && samePath(file, verifiedLegacyEntry))
+  return launchWithEnv(env, file, ...args, ...(legacy ? LIVE_LEGACY_CHROMIUM_FLAGS : []))
+}
 function launchLiveLegacy(file, ...args) {
   return launchLiveLegacyWithEnv({}, file, ...args)
 }
@@ -750,7 +768,7 @@ async function install(file, name, version, previousVersion) {
   await mkdir(data, { recursive: true })
   const ui = live && name === 'live-beta'
     ? await launchLiveLegacyWithEnv({ KEVIN_LAUNCHER_DATA_DIR: data }, file)
-    : await launch(file)
+    : await launchVerifiedLegacy({}, file)
   const info = await ui.run('window.api.installerInfo()')
   let selections
   assert.equal(info.version, version)
@@ -801,7 +819,7 @@ async function checkProfile(data, fixture, history) {
 
 async function seedProfile(target, data, version, { expectNoIntro = false } = {}) {
   const entry = join(target, windowsLayout.entry)
-  const ui = live && legacyLiveSource ? await launchLiveLegacy(entry) : await launch(entry)
+  const ui = live && legacyLiveSource ? await launchLiveLegacy(entry) : await launchVerifiedLegacy({}, entry)
   assert.equal(await ui.run('window.api.appVersion()'), version)
   assert.deepEqual(await ui.run('window.api.listApps()'), [])
   const fixture = await ui.run('window.api.addApp({ name: "Windows 验收夹具", launchMethods: [] })')
@@ -894,6 +912,68 @@ async function expectedOverlayHistory(data, previous) {
   return after
 }
 
+/**
+ * Seed one real video wallpaper through the published v2.0.5 bridge. A video
+ * is settled by the main process (single depth) and never enters the renderer
+ * ONNX queue, so the upgrade acceptance stays fast and deterministic while
+ * still exercising the real migration writer.
+ */
+async function seedMigrationWallpaper(ui, appId, data) {
+  const source = join(root, 'migration-video.webm')
+  await copyFile(fileURLToPath(new URL('../tests/fixtures/single-depth.webm', import.meta.url)), source)
+  const entry = await ui.run('window.api.wallpaperAdd(' +
+    JSON.stringify(appId) + ',' + JSON.stringify(source) + ')')
+  const wallpaper = entry.wallpapers.at(-1)
+  assert.equal(typeof wallpaper?.id, 'string')
+  assert.match(wallpaper.file, /\.webm$/i)
+  const stored = await identifyFile(join(data, 'bg', wallpaper.file))
+  return {
+    appId,
+    wallpaperId: wallpaper.id,
+    file: wallpaper.file,
+    name: wallpaper.name,
+    sha256: stored.sha256
+  }
+}
+
+/** A user colour/material must survive the one-time appearance task. */
+async function preserveFixtureAppearance(ui, appId) {
+  const themed = await ui.run('window.api.setThemeColor(' +
+    JSON.stringify(appId) + ',"#17468C")')
+  assert.equal(themed.themeColor, '#17468C')
+  const glass = await ui.run('window.api.setGlass(' +
+    JSON.stringify(appId) + ',{material:"mica"})')
+  assert.equal(glass.glass.material, 'mica')
+  return { [appId]: { themeColor: '#17468C', glassMaterial: 'mica' } }
+}
+
+/**
+ * A fake verified Genshin layout under an isolated ProgramFiles view. The app
+ * is launched with these environment overrides only; no runner path or registry
+ * is changed. This guarantees the manual discovery-review checkpoint exists so
+ * the verifier can prove resume-at-picker and no automatic import.
+ */
+async function migrationDiscoveryFixture() {
+  const programFiles = join(root, 'isolated-program-files')
+  const install = join(programFiles, 'Genshin Impact')
+  await mkdir(join(install, 'YuanShen_Data'), { recursive: true })
+  await copyFile(join(process.env.SystemRoot, 'System32', 'PING.EXE'),
+    join(install, 'YuanShen.exe'))
+  return {
+    programFiles,
+    install,
+    env: {
+      ProgramFiles: programFiles,
+      'ProgramFiles(x86)': programFiles,
+      ProgramW6432: programFiles
+    }
+  }
+}
+
+async function migrationPolicy(target, version) {
+  return readJson(join(target, 'resources', `app-${version}`, 'upgrade-migration.json'))
+}
+
 // The fresh Beta profile is seeded through the installed addApp path without a
 // per-app HUD. Reading the restarted app's first HUD entry proves the shared
 // product default reached the real profile instead of only this verifier.
@@ -904,10 +984,11 @@ function freshHudSettings(app) {
   return { app: app.name, ...hud }
 }
 
-async function startInstalled(target, version, fixture, { savedSession, data, intro } = {}) {
+async function startInstalled(target, version, fixture, { savedSession, data, intro, migration } = {}) {
   windowsExecutable.assertExecutionLevel(join(target, windowsLayout.entry), 'requireAdministrator')
   windowsExecutable.assertExecutionLevel(join(target, windowsLayout.runtime), 'asInvoker')
-  const ui = await launch(join(target, windowsLayout.entry))
+  const entry = join(target, windowsLayout.entry)
+  let ui = migration?.env ? await launchWithEnv(migration.env, entry) : await launch(entry)
   assert.equal(await ui.run('window.api.appVersion()'), version)
   assert.ok((await ui.run('navigator.userAgent')).includes('Electron/' + source.electron))
   const apps = await ui.run('window.api.listApps()')
@@ -930,15 +1011,28 @@ async function startInstalled(target, version, fixture, { savedSession, data, in
     const cleanup = await ui.run('window.api.setLauncherBehavior({ closeAction: "close" })')
     assert.equal(cleanup.closeAction, 'close')
   }
+  let migrationProof = null
+  if (migration) {
+    assert.ok(data, '升级验收缺少隔离数据目录')
+    const result = await runStableMigrationAcceptance(ui, {
+      version,
+      dataDir: data,
+      restart: () => launchWithEnv(migration.env ?? {}, entry),
+      ...migration
+    })
+    ui = result.ui
+    migrationProof = result.proof
+  }
   if (intro) {
     return {
       featureIntro: await verifyFeatureIntroOnce(
         ui, () => launch(join(target, windowsLayout.entry)), data, version, intro, '覆盖安装后的启动'
-      )
+      ),
+      migration: migrationProof
     }
   }
   await ui.close()
-  return {}
+  return { migration: migrationProof }
 }
 
 async function verifyBetaIntegration(target, data, selections) {
@@ -1054,7 +1148,22 @@ async function readFileTree(base, profile = '') {
   return indexed
 }
 
+const shippedThemePacks = ['official.classics', 'official.kevinhud', 'creators.signal-deck']
+function assertThemePayloadScope(files, label) {
+  const names = Object.keys(files)
+  for (const name of names) {
+    const base = name.split('/').pop() ?? ''
+    assert.ok(!/^official\.frostcrown(?:-.*)?\.kltheme$/.test(base),
+      label + '包含已退役主题包：' + name)
+  }
+  for (const id of shippedThemePacks)
+    assert.ok(names.some(name => name.includes('/' + id + '-') && name.endsWith('.kltheme')),
+      label + '缺少随包主题：' + id)
+}
+
 async function comparePayload(installed) {
+  const host = JSON.parse(await readFile(join(installed,'resources','release-compatibility.json'),'utf8'))
+  if (host.installProtocol >= 3) await verifyWallpaperHost(join(installed,'resources'))
   const target = beta ? join(dir, 'win-unpacked', 'resources', 'app-' + source.version) : join(root, 'payload')
   if (!beta) {
     await mkdir(target)
@@ -1064,6 +1173,7 @@ async function comparePayload(installed) {
       })
   }
   const packed = await readFileTree(target)
+  assertThemePayloadScope(packed, '应用载荷')
   assert.deepEqual(packed, await readFileTree(join(installed, 'resources', 'app-' + source.version)))
   if (!beta) {
     const manifest = JSON.parse(await readFile(join(dir, 'update-manifest.json'), 'utf8'))
@@ -1077,6 +1187,7 @@ async function compareLivePayload(installed) {
   execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'),
     ['-xf', liveBeta.payloadFile, '-C', target], { windowsHide: true, stdio: 'inherit' })
   const expected = await readFileTree(target)
+  assertThemePayloadScope(expected, '公开 Beta 应用载荷')
   const actual = await readFileTree(join(installed, 'resources', 'app-' + liveBeta.manifest.version))
   assert.deepEqual(actual, expected, '安装后的应用目录必须与公开应用 ZIP 完全一致')
   assert.equal(Object.values(expected).reduce((sum, file) => sum + file.length, 0), liveBeta.manifest.appSize)
@@ -1118,21 +1229,34 @@ async function verifyFreshBeta() {
 }
 
 async function verifyPublishedOverlay() {
-  const previousInstaller = await releasedAssets(process.argv[4] ?? 'latest')
+  // A stable 3.1.0 candidate must prove the exact old public client it replaces.
+  // The formal workflow does not pass a fourth argument, so pin v2.0.5 for this
+  // release instead of relying on whichever release is "latest" at tag time.
+  const stable310Migration = !beta && source.version === STABLE_MIGRATION_VERSION
+  const previousTag = process.argv[4] ?? (stable310Migration ? 'v2.0.5' : 'latest')
+  const previousInstaller = await releasedAssets(previousTag)
   const previous = beta ? await releasedAssets('v2.0.5') : previousInstaller
   assert.ok(isNewerVersion(source.version, previous.manifest.version), '候选版本必须高于已发布正式版本')
   const previousFile = join(root, previousInstaller.manifest.installerName)
   await downloadInstaller(previousInstaller, previousFile)
+  if (!beta && previous.manifest.version === '2.0.5' && previousInstaller.manifest.version === '2.0.5') {
+    verifiedLegacyInstaller = previousFile
+  }
   const { target: existing } = await install(previousFile, 'upgrade', previousInstaller.manifest.version)
+  if (!beta && previous.manifest.version === '2.0.5') {
+    verifiedLegacyEntry = join(existing, windowsLayout.entry)
+  }
   if (beta) await loadPublishedLegacyPayload(existing, previousInstaller, previous)
   const oldEntry = join(existing, windowsLayout.entry)
   const data = sandboxData('upgrade')
   const { fixture, history } = await seedProfile(existing, data, previous.manifest.version)
-  const previousUi = await launch(oldEntry)
+  const previousUi = await launchVerifiedLegacy({}, oldEntry)
   assert.equal(await previousUi.run('window.api.appVersion()'), previous.manifest.version)
   if (beta) assert.ok((await previousUi.run('navigator.userAgent')).includes('Electron/' + previous.manifest.electron))
   assert.ok((await previousUi.run('window.api.listApps()')).some(app => app.id === fixture.id))
   assert.equal((await previousUi.run('window.api.playTimeTotals()'))[fixture.id], 60)
+  const migrationWallpaper = stable310Migration ? await seedMigrationWallpaper(previousUi, fixture.id, data) : null
+  const preservedAppearance = stable310Migration ? await preserveFixtureAppearance(previousUi, fixture.id) : {}
   const checkUnrelated = beta ? await placeLegacyInTray(previousUi, existing, data) : null
   console.log('Verified and started the published application v' + previous.manifest.version +
     ' on the installed v' + previousInstaller.manifest.version + ' host')
@@ -1144,6 +1268,8 @@ async function verifyPublishedOverlay() {
     throw error
   })
   await previousUi.waitForExit()
+  verifiedLegacyInstaller = null
+  verifiedLegacyEntry = null
   assert.equal(existing, covering)
   const updatedHistory = await expectedOverlayHistory(data, history)
   if (beta) console.log('Legacy launcher exited normally and saved its running session')
@@ -1154,12 +1280,26 @@ async function verifyPublishedOverlay() {
     await activityProcess('stop-activity-process')
     activity = undefined
   }
-  const intro = beta ? await installedFeatureIntro(covering, source.version) : null
-  await startInstalled(covering, source.version, fixture, {
+  const intro = await installedFeatureIntro(covering, source.version)
+  const upgradePolicy = stable310Migration ? await migrationPolicy(covering, source.version) : null
+  if (upgradePolicy) assertStableMigrationPolicy(upgradePolicy, source.version)
+  const discoveryFixture = stable310Migration ? await migrationDiscoveryFixture() : null
+  const installed = await startInstalled(covering, source.version, fixture, {
     savedSession: beta ? updatedHistory.sessions.at(-1) : undefined,
     data,
-    intro
+    intro,
+    migration: stable310Migration ? {
+      fromVersion: previous.manifest.version,
+      policy: upgradePolicy,
+      env: discoveryFixture.env,
+      wallpaper: migrationWallpaper,
+      preserved: preservedAppearance,
+      receiptConsumed: !intro
+    } : undefined
   })
+  if (installed.migration) {
+    console.log('Verified the stable 3.1.0 one-time upgrade: ' + JSON.stringify(installed.migration))
+  }
   console.log('Verified overwrite upgrade, startup, saved history and previous profile backup' +
     (intro ? ', plus the real one-time feature introduction' : ''))
   return {
@@ -1167,6 +1307,7 @@ async function verifyPublishedOverlay() {
     ...(beta ? { previousInstallerVersion: previousInstaller.manifest.version,
       previousPayloadSha256: previous.manifest.payloadSha256 } : {}),
     ...(intro ? { featureIntroOnce: true } : {}),
+    ...(installed.migration ? { migration: installed.migration } : {}),
     fixture, history
   }
 }
@@ -1642,10 +1783,13 @@ try {
     const overlay = scenario === 'fresh' ? null : await verifyPublishedOverlay()
     if (!beta) {
       const { target: fresh } = await install(installer, 'fresh', source.version)
-      await startInstalled(fresh, source.version, overlay.fixture)
+      const freshData = sandboxData('fresh')
+      const { fixture: freshFixture, history: freshHistory } =
+        await seedProfile(fresh, freshData, source.version)
+      await startInstalled(fresh, source.version, freshFixture)
       await comparePayload(fresh)
       console.log('Verified fresh install, startup and byte-for-byte app payload')
-      await uninstallFresh(fresh, sandboxData('fresh'), overlay.fixture, overlay.history)
+      await uninstallFresh(fresh, freshData, freshFixture, freshHistory)
     }
     assert.deepEqual(beta ? await verifyBetaInstaller() : await verifyLocalAssets(dir, source.version, source.electron), assets)
     const verification = {
@@ -1658,6 +1802,7 @@ try {
       ...(overlay ? { previous: overlay.previousVersion, previousInstallerSha256: overlay.previousInstallerSha256,
         overwriteUpgrade: true, historyPreserved: true, backupVerified: true,
         ...(overlay.featureIntroOnce ? { featureIntroOnce: true } : {}) } : {}),
+      ...(overlay?.migration ? { migration: overlay.migration } : {}),
       ...(!beta || betaIntegration ? { freshInstall: true, payloadMatchesInstalled: true, uninstalled: true } : {}),
       entryMode: 'requireAdministrator',
       runtimeMode: 'asInvoker',
@@ -1680,6 +1825,7 @@ try {
         'Version: ' + source.version + ' / Electron ' + source.electron,
         ...(overlay ? ['Previous verified release: ' + overlay.previousVersion, 'Previous installer SHA-256: ' + overlay.previousInstallerSha256,
           'Verified overwrite upgrade, startup, backup and application history.'] : []),
+        ...(overlay?.migration ? ['Verified the stable one-time discovery review (resumed after restart), migrated appearance, video wallpaper depth and completed ledger.'] : []),
         ...(overlay?.previousPayloadSha256 ? ['Legacy runtime installer version: ' + overlay.previousInstallerVersion,
           'Historical application payload SHA-256: ' + overlay.previousPayloadSha256] : []),
         ...(!beta || betaIntegration ? ['Verified fresh install, launch and managed uninstall.'] : []),

@@ -14,7 +14,7 @@
 powershell -ExecutionPolicy Bypass -File scripts/install.ps1
 npm run typecheck
 npm test
-npm run package:test
+npm run package:test -- --version 3.1.0-beta.1
 ```
 
 `npm run test:core` 运行与操作系统无关的核心回归。Windows CI 额外执行原生归档、快捷方式/安装相关的 Windows 测试，正式发布再运行同一批成品的安装与覆盖演练。`npm run lint` 校验变更空白、构建脚本语法和 JSON，现有文件按改动渐进整理。

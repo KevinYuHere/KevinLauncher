@@ -12,6 +12,7 @@ import {
   STABLE_VERSION
 } from '../src/main/services/appUpdateManifest.ts'
 import { identifyFile, verifyLocalAssets } from './release-assets.mjs'
+import { assertNoWallpaperHostInPayload } from './verify-wallpaper-host.mjs'
 
 /**
  * Builds update assets from a staged Windows application.
@@ -187,6 +188,7 @@ export async function buildApplicationUpdate(options) {
   const installerUnpackedSize = await totalSize(unpacked, unpackedFiles)
 
   const files = await walkFiles(appSource)
+  assertNoWallpaperHostInPayload(files)
   const appSize = await totalSize(appSource, files)
   const payloadName = payloadAssetName(version)
   const zipPath = join(outDir, payloadName)

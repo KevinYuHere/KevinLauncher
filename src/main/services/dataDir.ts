@@ -3,13 +3,14 @@ import { execFile } from 'child_process'
 import { promises as fs } from 'fs'
 import { isAbsolute, join, relative } from 'path'
 import { directoriesOverlap, GAME_FILE_CATALOG_NAME } from '@shared/paths'
-import { loadJsonSafe, writeFileAtomic } from './atomicFile'
+import { loadJsonSafe, renameWithRetry, writeFileAtomic } from './atomicFile'
 import { createSiblingWorkspace, isFileSystemRoot, realDirectoryPath, sameDirectoryPath } from './directoryPath'
 import { normalizeLauncherConfig } from './configValidation'
 import { clearDataMoveJournal, DATA_MOVE_PREFIX, DataDirectoryRecoveryError, recordDataMove, recoverDataMove } from './dataMoveJournal'
 import { hasPersistedSettings, verifySnapshot } from './settingsBackup'
 import { log } from './logger'
 import { runPowerShellSync } from './powershell'
+import { windowsSystemPath } from './windowsSystem'
 import { launcherEntryPath, trialBuild, trialDirectory } from './buildIdentity'
 
 /**
@@ -79,7 +80,7 @@ export function writeDataDir(dir: string): Promise<void> {
   if (trialBuild) throw new Error('测试版使用固定的隔离数据目录')
   return new Promise((resolve, reject) => {
     execFile(
-      'reg',
+      windowsSystemPath('reg.exe'),
       ['add', APP_KEY, '/v', 'DataDir', '/t', 'REG_SZ', '/d', dir, '/f'],
       { windowsHide: true },
       (error) => (error ? reject(error) : resolve())
@@ -114,14 +115,18 @@ const TRANSIENT_ENTRIES = new Set([
   'logs',
   'update-staging',
   'thumbs',
+  'models',
   'hoyo-cache',
   'predownload',
   'data-move.json'
 ])
 
 /** True for entries a migration/backup must skip. */
-export function isTransientEntry(name: string): boolean {
+export function isTransientEntry(name: string, includeSnapshots = false): boolean {
   const lower = name.toLowerCase()
+  if (includeSnapshots && (lower === BACKUP_DIR_NAME || lower === PREVIOUS_BACKUP_DIR_NAME || GAME_FILE_INDEX.has(lower))) {
+    return false
+  }
   return (
     TRANSIENT_ENTRIES.has(lower) ||
     lower.endsWith('.log') ||
@@ -136,6 +141,25 @@ export function isTransientEntry(name: string): boolean {
     // the data being migrated / backed up.
     lower.startsWith(BACKUP_DIR_NAME)
   )
+}
+
+/** Count the same files the data copier will stage, including retained snapshots on a move. */
+export async function estimateDataCopyBytes(directory: string, includeSnapshots = false): Promise<number> {
+  async function walk(dir: string, top: boolean): Promise<number> {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (top && error.code === 'ENOENT') return []
+      throw error
+    })
+    let bytes = 0
+    for (const entry of entries) {
+      if ((top && isTransientEntry(entry.name, includeSnapshots)) || (entry.isFile() && entry.name.endsWith('.tmp'))) continue
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) bytes += await walk(path, false)
+      else if (entry.isFile()) bytes += (await fs.lstat(path)).size
+    }
+    return bytes
+  }
+  return walk(directory, true)
 }
 
 /**
@@ -155,11 +179,7 @@ export async function migrateData(
   const walk = async (dir: string, target: string, top: boolean): Promise<void> => {
     await fs.mkdir(target, { recursive: true })
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-      if (top && isTransientEntry(entry.name) &&
-        !(options.includeSnapshots && (
-          [BACKUP_DIR_NAME, PREVIOUS_BACKUP_DIR_NAME].includes(entry.name) ||
-          GAME_FILE_INDEX.has(entry.name.toLowerCase())
-        ))) continue
+      if (top && isTransientEntry(entry.name, options.includeSnapshots)) continue
       if (entry.isFile() && entry.name.endsWith('.tmp')) continue
       const source = join(dir, entry.name)
       const destination = join(target, entry.name)
@@ -273,10 +293,10 @@ export async function migrateDataDirectory(
       await recordDataMove({ source, target, work, hadTarget: targetExists }, stage)
     }
     if (targetExists) {
-      await fs.rename(target, previous)
+      await renameWithRetry(target, previous)
       originalSaved = true
     }
-    await fs.rename(stage, target)
+    await renameWithRetry(stage, target)
     stagedPublished = true
     await commit(target)
     if (journalArmed) {
@@ -298,8 +318,8 @@ export async function migrateDataDirectory(
     return copied
   } catch (error) {
     try {
-      if (stagedPublished) await fs.rename(target, stage)
-      if (originalSaved) await fs.rename(previous, target)
+      if (stagedPublished) await renameWithRetry(target, stage)
+      if (originalSaved) await renameWithRetry(previous, target)
       if (journalArmed) await clearDataMoveJournal(source)
     } catch (rollback) {
       preserveWork = true

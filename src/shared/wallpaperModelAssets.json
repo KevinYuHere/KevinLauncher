@@ -1,0 +1,42 @@
+{
+  "ort.webgpu.min.mjs": {
+    "size": 70742,
+    "sha256": "329cd956772397a1aedd668e911195d39afefb182f6fc14aafa4f08ac8d8f379",
+    "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs"
+  },
+  "ort.wasm.min.mjs": {
+    "size": 53725,
+    "sha256": "c21d9c326d453a4a61398270c804d5979e118540597cb0c07f7b3d64e6098234",
+    "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort.wasm.min.mjs"
+  },
+  "ort-wasm-simd-threaded.asyncify.mjs": {
+    "size": 53457,
+    "sha256": "59cf781530e1a16df2a291d78798e3ec1152467edaec402d6f9599d85047c302",
+    "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.mjs"
+  },
+  "ort-wasm-simd-threaded.asyncify.wasm": {
+    "size": 28747738,
+    "sha256": "ca319e9539cd0f1e291cf56074760121eaf39650f5dbf84b6e52c07f4b2944ec",
+    "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.asyncify.wasm"
+  },
+  "ort-wasm-simd-threaded.mjs": {
+    "size": 24738,
+    "sha256": "30ed0b5cd1182ede931fea448afb567d4dc705ec957af09f108a2be5f770dac3",
+    "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.mjs"
+  },
+  "ort-wasm-simd-threaded.wasm": {
+    "size": 14848852,
+    "sha256": "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d",
+    "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm"
+  },
+  "subject-int8.onnx": {
+    "size": 44189478,
+    "sha256": "2cce998a97b89f3d3afadbebfb39fcc41d232d7f1d1aec8fff64c9e8efc2b73a",
+    "source": "repository"
+  },
+  "fill-cpu.onnx": {
+    "size": 62074990,
+    "sha256": "cab19978adc306622fe37ef60d4a52103b99c98141d499c2a2366a7ed1255dbe",
+    "url": "https://huggingface.co/g-ronimo/lama/resolve/386a67cedf9b8bb4fe76798c10c8d77abc0a5cc8/lama_512_int8.onnx"
+  }
+}

@@ -1,0 +1,441 @@
+// Run with Electron after building. All apps, records, OCR and paths are fixtures.
+const { app, BrowserWindow, ipcMain } = require('electron')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+
+const output = path.resolve(process.argv[2] || path.join(__dirname, '../out'))
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kl-game-layout-'))
+app.setPath('userData', temp)
+app.commandLine.appendSwitch('force-device-scale-factor', '1')
+app.disableHardwareAcceleration()
+const longLabel = '具有很长中文名称的测试卡池'.repeat(7)
+const entries = [
+  'genshin',
+  'nte',
+  'petitplanet',
+  'endfield',
+  'identityv',
+  'starrail',
+  'zzz',
+  'arknights',
+].map((id) => ({
+  id,
+  name: id === 'genshin' ? '原神' : longLabel,
+  addonId: id,
+  launchMethods: [],
+  linkedLaunchIds: [],
+  wallpapers: [],
+  wallpaperIndex: 0,
+  wallpaperSettings: {},
+  monitorProcessNames: [],
+  environmentVariables: {},
+  glass: { material: 'blur' },
+  homeModules: {},
+}))
+const pool = {
+  group: 'test',
+  bannerName: longLabel,
+  topRank: 5,
+  secondRank: 4,
+  total: 2,
+  rankCounts: { 4: 1, 5: 1 },
+  topPity: 0,
+  topPityKnown: true,
+  secondPityKnown: true,
+}
+const screenshot = {
+  categories: [{ id: 'fork', label: longLabel }],
+  preview: {
+    batchId: 'example',
+    sources: [{}],
+    canFinalize: true,
+    requiresAcknowledgement: true,
+    issues: [],
+    notes: [],
+    completeness: { pagesSeen: [1], pagesTotal: 2, missingPages: [2] },
+    rows: [
+      {
+        key: 'example',
+        kind: 'pull',
+        position: 0,
+        sourceIndex: 0,
+        pageNumber: 1,
+        pageTotal: 2,
+        count: 1,
+        time: '2026-01-01 12:00:00',
+        itemName: '示例',
+        rankType: 5,
+        poolName: longLabel,
+      },
+    ],
+  },
+}
+const answers = {
+  'apps:list': entries,
+  'addons:list': entries.map(({ id }) => ({
+    id,
+    name: id,
+    capabilities: { gacha: id !== 'identityv', update: true, gallery: true },
+  })),
+  'ui:getPrefs': {},
+  'runtime:list': [],
+  'linked:list': [],
+  'playtime:totals': {},
+  'fonts:list': [],
+  'app:version': 'fixture',
+  'app:ready': null,
+  'app:upgradeFeatures': null,
+  'wallpaper:desktop': null,
+  'launcher:getSettings': { themeAreas: {}, themeLocks: {} },
+  'themes:list': {
+    choice: { global: null, areas: {}, disabled: [], scopes: {}, params: {} },
+    packs: [{
+      manifest: { id: 'example.layout', name: '布局样例', version: '1.0.0', capabilities: ['modules', 'pages'] },
+      modules: { details: { id: 'details', name: '布局样例', elements: [{ id: 'message', kind: 'text', text: longLabel }] } },
+      pages: { records: { id: 'records', name: 'ExtensionPage'.repeat(8), modules: ['details'] } },
+      light: {}, dark: {}, css: {}, patches: {}, materials: {}, areas: {}, parameters: [],
+    }],
+    safe: false,
+    quarantined: [],
+    warnings: [],
+  },
+  'dataDir:get': {},
+  'modules:data': { disabledPacks: [], instances: {} },
+  'housekeeping:usage': {},
+  'appUpdate:status': {},
+  'appUpdate:state': { phase: 'idle' },
+  'appUpdate:hostNeeded': false,
+  'window:isMaximized': false,
+  'window:activity': true,
+  'gallery:screenshotSuggestion': null,
+  'gacha:stats': { total: 2, topRank: 5, secondRank: 4, rankCounts: pool.rankCounts, pools: [pool] },
+  'gacha:page': { matched: 0, limit: 30, offset: 0, records: [] },
+  'gameHistory:screenshot:analyze': screenshot,
+  'gameHistory:petit:ocr': { lines: [{ line: 1, text: longLabel }] },
+  'update:status': { phase: 'idle' },
+  'update:info': { currentVersion: '1', latestVersion: '2', hasUpdate: true, preDownloadVersion: '3' },
+}
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function verify() {
+  await app.whenReady()
+  answers['themes:list'].packs.unshift(...require('./fixtures/bundled-extensions.cjs')())
+  for (const [channel, value] of Object.entries(answers)) ipcMain.handle(channel, () => value)
+  const installDir = 'C:\\Example\\KevinLauncher'
+  const dataDir = 'C:\\ExampleData\\' + longLabel
+  const installTarget = { isInstalled: false, version: null, fileCount: 0 }
+  for (const [channel, value] of Object.entries({
+    'installer:info': {
+      defaultDir: installDir,
+      prefillDir: installDir,
+      target: installTarget,
+      detected: null,
+      running: [],
+      version: '1.0.0',
+      payloadSize: 100,
+      dataDir,
+    },
+    'installer:inspect': installTarget,
+    'installer:freeSpace': 200,
+    'installer:running': [],
+    'uninstaller:info': { installDir, dataDir, version: '1.0.0', installSize: 100, dataSize: 10 },
+    'gameDiscovery:scan': { mode: 'quick', candidates: [], warnings: [] },
+    'playtime:summary': { daily: [], totalSec: 0, todaySec: 0, weekSec: 0, monthSec: 0 },
+  }))
+    ipcMain.handle(channel, () => value)
+  let finishInstall
+  ipcMain.handle(
+    'installer:run',
+    () =>
+      new Promise((resolve) => {
+        finishInstall = resolve
+      }),
+  )
+  ipcMain.handle('uninstaller:run', () => undefined)
+  const win = new BrowserWindow({
+    width: 950,
+    height: 680,
+    frame: false,
+    show: false,
+    skipTaskbar: true,
+    webPreferences: {
+      preload: path.join(output, 'preload/index.js'),
+      sandbox: true,
+      offscreen: true,
+      backgroundThrottling: false,
+    },
+  })
+  win.webContents.on('console-message', event => {
+    if (event.level === 'error') console.error(event.message)
+  })
+  const run = (expression) => win.webContents.executeJavaScript(expression)
+  async function until(condition) {
+    const deadline = Date.now() + 6000
+    while (Date.now() < deadline) {
+      if (await run(condition)) return
+      await delay(35)
+    }
+    throw Error(condition + ' — ' + (await run('document.body.innerText.slice(0,650)')))
+  }
+  async function click(selector) {
+    const q = 'document.querySelector(' + JSON.stringify(selector) + ')'
+    await until(q)
+    await run(q + '.click()')
+  }
+  async function button(label) {
+    const q =
+      "[...document.querySelectorAll('button')].find(b=>b.innerText.includes(" + JSON.stringify(label) + '))'
+    await until(q)
+    await run(q + '.click()')
+  }
+  async function pickGame(index) {
+    await click('.rail-item[aria-label="主页"]')
+    await run('document.querySelectorAll(".game-chip")[' + index + '].click()')
+    await until('document.querySelector(".home")')
+  }
+  async function nav(label) {
+    await click('.rail-item[aria-label="' + label + '"]')
+    await until('document.querySelector(".page")')
+    await delay(370)
+  }
+  function pageGeometry() {
+    const page = document.querySelector('.page')
+    const header = page.querySelector('.page-header').getBoundingClientRect()
+    const body = page.querySelector('.page-body').getBoundingClientRect()
+    const stage = page.parentElement.getBoundingClientRect()
+    const overflow = []
+    for (const el of page.querySelectorAll('.page-actions, .btn, [role=combobox], [role=switch], .settings-action, .panel')) {
+      const box = el.getBoundingClientRect()
+      if (!box.width || !box.height || el.closest('.collapse:not(.open) .collapse-body, [aria-hidden=true]')) continue
+      if (box.left < body.left - 1 || box.right > body.right + 1)
+        overflow.push([el.className, el.getAttribute('aria-label') || el.textContent.slice(0, 30), box.left, box.right])
+    }
+    return { width: innerWidth, header: [header.left,header.right], body: [body.left,body.right],
+      gutters: [body.left - stage.left, stage.right - body.right], overflow }
+  }
+  const layoutErrors = []
+  async function checkPage(label) {
+    const geometry = await run('(' + pageGeometry.toString() + ')()')
+    console.log(label, JSON.stringify(geometry))
+    assert.deepEqual(geometry.header, geometry.body, label + ' header/body alignment')
+    assert.ok(geometry.gutters[0] >= 12 && Math.abs(geometry.gutters[0] - geometry.gutters[1]) <= 1, label + ' gutters')
+    if (geometry.overflow.length) layoutErrors.push([label, geometry])
+  }
+  async function checkMenu(selector, enforceMargin = false) {
+    const q = 'document.querySelector(' + JSON.stringify(selector) + ')'
+    await until(q)
+    await run(q + '.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"})')
+    await delay(100)
+    await run(
+      q + '.focus();' + q + '.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}))',
+    )
+    await until('document.querySelector("[role=listbox]:not([aria-hidden=true])")')
+    const measures = await run('(' + measure.toString() + ')(' + JSON.stringify(selector) + ')')
+    if (enforceMargin) console.log('menu geometry', JSON.stringify(measures))
+    assert.ok(measures.left >= 0 && measures.right <= measures.viewportWidth, JSON.stringify(measures))
+    assert.ok(
+      measures.menuLeft >= 0 && measures.menuRight <= measures.viewportWidth,
+      JSON.stringify(measures),
+    )
+    assert.ok(
+      measures.menuTop >= 0 && measures.menuBottom <= measures.viewportHeight,
+      JSON.stringify(measures),
+    )
+    assert.ok(measures.unclipped, 'option label clipped ' + JSON.stringify(measures))
+    assert.ok(measures.clickable, 'menu behind its overlay ' + JSON.stringify(measures))
+    if (enforceMargin) {
+      assert.ok(
+        Math.abs(measures.right - measures.contentRight) < 1,
+        'trigger right margin ' + JSON.stringify(measures),
+      )
+      assert.ok(
+        Math.abs(measures.menuRight - measures.contentRight) < 1,
+        'menu right margin ' + JSON.stringify(measures),
+      )
+    }
+    await run(q + '.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))')
+    await until('!document.querySelector("[role=listbox]")')
+  }
+  function measure(selector) {
+    const page = document.querySelector('.page')
+    const button = document.querySelector(selector)
+    const boundary = button.closest('.theme-library') || page
+    const pageBox = boundary.getBoundingClientRect()
+    const trigger = button.getBoundingClientRect()
+    const menu = document.querySelector('[role=listbox]')
+    const rect = menu.getBoundingClientRect()
+    return {
+      left: trigger.left,
+      right: trigger.right,
+      menuLeft: rect.left,
+      menuRight: rect.right,
+      menuTop: rect.top,
+      menuBottom: rect.bottom,
+      viewportWidth: innerWidth,
+      viewportHeight: innerHeight,
+      contentRight:
+        pageBox.left + boundary.clientLeft + boundary.clientWidth - parseFloat(getComputedStyle(boundary).paddingRight),
+      clickable: menu.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + 12)),
+      unclipped: [...menu.querySelectorAll('.select-option-label')].every(
+        (label) => label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1,
+      ),
+    }
+  }
+  await win.loadURL('about:blank')
+  win.webContents.debugger.attach('1.3')
+  await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+  await win.loadFile(path.join(output, 'renderer/index.html'))
+  await until('document.querySelector(".home")')
+  for (const width of [1280, 900, 470]) {
+    win.setContentSize(width, 650)
+    await until('innerWidth === ' + width)
+    await delay(100)
+    const bar = await run(`(() => {
+      const games = document.querySelector('.games')
+      const controls = document.querySelector('.win-controls').getBoundingClientRect()
+      const drag = document.querySelector('.topbar-drag').getBoundingClientRect()
+      games.dispatchEvent(new WheelEvent('wheel', {bubbles:true,deltaY:1000}))
+      const add = document.querySelector('.game-add').getBoundingClientRect()
+      const right = games.getBoundingClientRect().right
+      return { width: innerWidth, controls: [controls.left,controls.right], drag: drag.width,
+        overflow: games.scrollWidth > games.clientWidth + 1, scrolled: games.scrollLeft, addVisible: add.right <= right + 1 }
+    })()`)
+    console.log('游戏栏', JSON.stringify(bar))
+    assert.ok(bar.controls[1] <= width && bar.drag >= 24 && bar.addVisible)
+    if (bar.overflow) assert.ok(bar.scrolled > 0)
+    for (const label of ['使用时长', '图库', '更新', '关联启动', '抽卡记录', '高级功能']) {
+      await nav(label)
+      if (label === '高级功能') await button('模块管理')
+      await checkPage(label)
+    }
+    await button('打开页面')
+    await until('document.querySelector(".dynamic-module")')
+    await delay(370)
+    await checkPage('扩展页面')
+    for (const label of ['设置', '外观']) {
+      await nav(label)
+      await checkPage('应用' + label)
+      await click('button[data-seg="launcher"]')
+      await delay(400)
+      await checkPage('启动器' + label)
+      if (label === '外观') {
+        await checkMenu('.theme-library .select-trigger', true)
+        await button('选择区域主题')
+        await checkPage('区域混搭')
+        await nav('高级功能')
+        await button('扩展管理')
+        await checkPage('扩展包管理')
+      }
+    }
+  }
+  assert.deepEqual(layoutErrors, [], 'controls outside the page content')
+  await nav('抽卡记录')
+  for (const width of [1280, 900, 600, 470]) {
+    win.setContentSize(width, 650)
+    await delay(120)
+    await checkMenu('.gacha-rank-filter .select-trigger', true)
+  }
+  await pickGame(1)
+  await nav('抽卡记录')
+  await checkMenu('.gacha-rank-filter .select-trigger', true)
+  await button('选择历史截图并识别')
+  await checkMenu('#nte-batch-category')
+  await checkMenu('#nte-batch-rank')
+  await checkMenu('[aria-label="第 1 行星级"]')
+  await checkMenu('[aria-label="第 1 行卡池类型"]')
+  await click('button[aria-label="关闭截图核对"]')
+  await pickGame(2)
+  await nav('抽卡记录')
+  await button('从图片提取文字')
+  await checkMenu('#petit-ocr-row')
+  await checkMenu('#petit-ocr-field')
+  await click('button[aria-label="关闭图片文字填表辅助"]')
+  await pickGame(3)
+  await nav('抽卡记录')
+  await until('document.querySelector("[aria-label=终末地官方寻访页面链接]")')
+  await nav('图库')
+  await until('document.querySelector(".empty-title")')
+  await nav('更新')
+  await until('document.querySelector(".desc dd")')
+  assert.ok(
+    await run("document.querySelector('.page').scrollWidth <= document.querySelector('.page').clientWidth"),
+  )
+  await pickGame(4)
+  await nav('更新')
+  assert.ok(await run("document.body.innerText.includes('idv-login')"))
+  for (const index of [5, 6, 7]) {
+    await pickGame(index)
+    await nav('抽卡记录')
+    await checkMenu('.gacha-rank-filter .select-trigger', true)
+  }
+  await nav('使用时长')
+  await until('document.querySelector(".heatmap-wrap")')
+  await nav('关联启动')
+  await until('document.querySelector(".settings-empty")')
+  await click('.game-add')
+  await checkMenu('[aria-label="绑定游戏模块"]')
+  await click('[aria-label="关闭添加应用"]')
+  async function loadRole(hash, selector) {
+    await win.loadURL('about:blank')
+    await win.loadFile(path.join(output, 'renderer/index.html'), { hash })
+    await until('document.querySelector(' + JSON.stringify(selector) + ')')
+  }
+  await loadRole('viewer=' + encodeURIComponent(installDir + '\\' + longLabel + '.png'), '.viewer-actions')
+  assert.ok(
+    await run("document.querySelector('.viewer-actions').getBoundingClientRect().right <= innerWidth"),
+  )
+  win.setContentSize(940, 620)
+  await loadRole('install', '.setup-path input')
+  await button('下一步')
+  await until('document.querySelector(".setup-list")')
+  await button('开始安装')
+  await until('document.querySelector("[aria-label=安装进度]")')
+  win.webContents.send('installer:progress', { phase: 'copying', done: 40, total: 100, current: longLabel })
+  await until('document.querySelector("[aria-label=安装进度]").getAttribute("aria-valuenow")==="40"')
+  finishInstall()
+  await until('document.body.innerText.includes("安装完成")')
+  await loadRole('uninstall', '[role=checkbox]')
+  const check = '.setup-check [role=checkbox]'
+  assert.equal(
+    await run('document.querySelector(' + JSON.stringify(check) + ').getAttribute("aria-checked")'),
+    'true',
+  )
+  await click(check)
+  await until('document.querySelector(".setup-warn")')
+  assert.equal(
+    await run('document.querySelector(' + JSON.stringify(check) + ').getAttribute("aria-checked")'),
+    'false',
+  )
+  await click(check)
+  await until('!document.querySelector(".setup-warn")')
+  await button('确认卸载')
+  await until('document.querySelector("[aria-label=卸载进度]")')
+  ipcMain.removeHandler('apps:list')
+  ipcMain.handle('apps:list', () => [])
+  await loadRole('', '.welcome-discovery')
+  await button('快速查找')
+  await until('document.querySelector(".game-discovery-empty")')
+  await until('document.querySelector("button.toast")')
+  const toast = await run("document.querySelector('.toast').getBoundingClientRect().toJSON()")
+  assert.ok(toast.left >= 15 && toast.right <= (await run('innerWidth')) - 15)
+  await click('button.toast')
+  await until('!document.querySelector(".toast")')
+  win.destroy()
+  console.log('Verified game pages and popup geometry with narrow, wide and long-label fixtures.')
+}
+verify().then(
+  () => app.exit(0),
+  (error) => {
+    console.error(error)
+    app.exit(1)
+  },
+)
+app.on('quit', () => {
+  try {
+    fs.rmSync(temp, { recursive: true, force: true })
+  } catch {
+    /* Chromium can still own transient cache files. */
+  }
+})

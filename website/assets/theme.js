@@ -1,6 +1,7 @@
 try {
   const saved = localStorage.getItem('kl-web-theme')
-  if (['blue', 'winter', 'orbit', 'light'].includes(saved)) document.documentElement.dataset.theme = saved
+  const theme = saved === 'blue' ? 'hacker' : saved
+  if (['hacker', 'light'].includes(theme)) document.documentElement.dataset.theme = theme
 } catch {
   /* Reading remains available when local storage is disabled. */
 }

@@ -4,6 +4,22 @@ import { join } from 'node:path'
 const reserved = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i
 const privateRoots = new Set(['_kl_pre', '_kl_delta', '_kl_stage', '_kl_packages', 'diffs'])
 
+export const ARKNIGHTS_EXECUTABLE = 'Arknights.exe'
+export const ARKNIGHTS_DATA_DIRECTORY = 'Arknights_Data'
+
+/** Both Hypergryph games share a version-file cipher. Verify the game before any package query or write. */
+export async function requireArknightsInstallation(gameDir: string): Promise<void> {
+  const stat = async (name: string) => {
+    const path = await arknightsPath(gameDir, name)
+    return fs.lstat(path).catch(error => {
+      if (missingPath(error)) return null
+      throw error
+    })
+  }
+  const [exe, data] = await Promise.all([stat(ARKNIGHTS_EXECUTABLE), stat(ARKNIGHTS_DATA_DIRECTORY)])
+  if (!exe?.isFile() || !data?.isDirectory()) throw new Error('无法识别明日方舟客户端，请选择已安装的游戏目录')
+}
+
 export function arknightsRelativePath(value: unknown): string {
   if (typeof value !== 'string') throw new Error('补丁路径无效')
   const normalized = value.replace(/\\/g, '/')

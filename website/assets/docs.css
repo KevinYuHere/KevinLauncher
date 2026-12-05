@@ -288,6 +288,36 @@ kbd {
     display: none;
   }
 }
+/* DATA HACKER surfaces on documentation pages. */
+.prose,
+.doc-nav,
+#search-dialog {
+  border-radius: 0;
+}
+.prose {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 94%, var(--brand)), var(--surface));
+  border-color: var(--line);
+}
+.doc-nav {
+  border-color: var(--line);
+}
+.doc-nav [aria-current='page'] {
+  border-left-color: var(--brand);
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+}
+.docs-modes [aria-current='page'] {
+  border-color: var(--brand);
+}
+.copy-code,
+.prose code,
+#search-hits a,
+#search-dialog {
+  border-radius: 0;
+}
+#search-dialog::backdrop {
+  background: #02070dbd;
+}
+
 @media (max-width: 800px) {
   .docs-top {
     align-items: start;

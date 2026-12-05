@@ -1,5 +1,5 @@
 import {
-  LAUNCH_EFFECTS,
+  isNativeLaunchEffect,
   MATERIAL_DEFAULTS,
   type FeatureIntro,
   type GlassAppearance,
@@ -50,70 +50,6 @@ export interface SpecialThemeDefinition {
   motion: Record<string, string>
 }
 
-export const SPECIAL_THEMES: SpecialThemeDefinition[] = [
-  {
-    id: 'default',
-    label: '默认',
-    description: '保留启动器原有配色与动效',
-    tokens: {},
-    motion: {}
-  },
-  {
-    id: 'starsnow',
-    label: '霆骇列律',
-    description: '霆光霜律 · 电轨、霜盾与极夜星屑',
-    tokens: {
-      '--sn-purple': '#8b7cf6',
-      '--sn-cyan': '#7dd3fc',
-      '--sn-gold': '#f5d48a',
-      '--sn-deep': '#0b1020',
-      '--sn-ice': '#e6f6ff',
-      '--sn-aurora': '#7ef0c0',
-      '--sn-ease': 'cubic-bezier(0.22, 1, 0.36, 1)',
-      '--sn-dur': '260ms',
-      '--sn-glow': '0 0 18px rgba(139, 124, 246, 0.28)'
-    },
-    motion: {
-      jelly: 'frost-snap',
-      dialogIn: 'shield-open',
-      dialogOut: 'shield-close',
-      popupIn: 'orbit-slide',
-      popupOut: 'frost-fold',
-      page: 'star-wipe',
-      toast: 'stardust-rise'
-    }
-  },
-  {
-    id: 'mitia',
-    label: '星轨手记',
-    description: '星芒、坐标轴与手记立方 · 米提亚',
-    tokens: {
-      '--mt-void': '#0e1430',
-      '--mt-night': '#1b2350',
-      '--mt-violet': '#6c4bd8',
-      '--mt-lilac': '#a78bfa',
-      '--mt-cyan': '#8fe3ff',
-      '--mt-gold': '#e8c87a',
-      '--mt-paper': '#f2eeff',
-      '--mt-ease': 'cubic-bezier(0.22, 1, 0.36, 1)',
-      '--mt-glow': '0 0 18px rgba(108, 75, 216, 0.3)',
-      /* 40 px coordinate paper, drawn with two hairlines. */
-      '--mt-grid':
-        'linear-gradient(rgba(167, 139, 250, 0.07) 1px, transparent 1px), linear-gradient(90deg, rgba(167, 139, 250, 0.07) 1px, transparent 1px)',
-      '--mt-grid-size': '40px 40px'
-    },
-    motion: {
-      jelly: 'star-press',
-      dialogIn: 'cube-unfold',
-      dialogOut: 'cube-fold',
-      popupIn: 'axis-slide',
-      popupOut: 'axis-retract',
-      page: 'plot-curve',
-      toast: 'axis-rise'
-    }
-  }
-]
-
 /** Every UI surface that can pick a theme independently (order = settings order). */
 export const SPECIAL_AREAS: SpecialAreaDefinition[] = [
   { id: 'titlebar', label: '标题栏 / 窗口按钮', group: '窗口与提示', hint: '窗口顶部、最小化与关闭按钮', defaultTheme: 'default' },
@@ -141,12 +77,10 @@ export const SPECIAL_AREAS: SpecialAreaDefinition[] = [
   { id: 'switch', label: '开关', group: '界面元素', hint: '自动主题等开关', defaultTheme: 'default' },
   { id: 'tabs', label: '标签页', group: '界面元素', hint: '设置页顶部的标签页', defaultTheme: 'default' },
   { id: 'inputs', label: '输入框', group: '界面元素', hint: '文本输入与就地改名', defaultTheme: 'default' },
-  { id: 'clickEffect', label: '点击特效', group: '界面元素', hint: '点击时从鼠标位置散开的几何碎片', defaultTheme: 'default' },
   { id: 'gallery', label: '图库', group: '图库', hint: '截图网格与全屏查看器', defaultTheme: 'default' },
   { id: 'skeleton', label: '加载占位', group: '图库', hint: '图片加载完成前显示的占位块', defaultTheme: 'default' }
 ]
 
-const THEME_BY_ID = new Map(SPECIAL_THEMES.map((theme) => [theme.id, theme]))
 const AREA_BY_ID = new Map(SPECIAL_AREAS.map((area) => [area.id, area]))
 
 export type ThemeAssignments = Partial<Record<SpecialAreaId, SpecialThemeId>>
@@ -154,22 +88,12 @@ export type ThemeLocks = Partial<Record<SpecialAreaId, SpecialThemeId>>
 
 /** True for a theme id that exists in the registry. */
 export function isSpecialThemeId(value: unknown): value is SpecialThemeId {
-  return typeof value === 'string' && THEME_BY_ID.has(value)
+  return value === 'default' || value === 'starsnow' || value === 'mitia'
 }
 
 /** True for a registered area id. */
 export function isSpecialAreaId(value: unknown): value is SpecialAreaId {
   return typeof value === 'string' && AREA_BY_ID.has(value as SpecialAreaId)
-}
-
-/** Display name of a theme id (`default` when unknown). */
-export function specialThemeLabel(id: SpecialThemeId | undefined): string {
-  return THEME_BY_ID.get(id ?? 'default')?.label ?? '默认'
-}
-
-/** Definition of a theme id (`default` when unknown). */
-export function specialThemeDefinition(id: SpecialThemeId | undefined): SpecialThemeDefinition {
-  return THEME_BY_ID.get(id ?? 'default') ?? SPECIAL_THEMES[0]
 }
 
 /** Resolve one area; unknown/missing values fall back to `default`. */
@@ -205,11 +129,11 @@ export function withAreaTheme(
  * global change can never fight with "由开发者指定".
  */
 export function withAllThemes(
-  _assignments: ThemeAssignments | undefined,
+  assignments: ThemeAssignments | undefined,
   themeId: SpecialThemeId,
   locks: ThemeLocks = {}
 ): ThemeAssignments {
-  const next: ThemeAssignments = {}
+  const next: ThemeAssignments = assignments?.clickEffect ? { clickEffect: assignments.clickEffect } : {}
   for (const area of SPECIAL_AREAS) {
     const lock = locks[area.id]
     if (lock) {
@@ -342,7 +266,7 @@ export function normalizeThemePolicy(raw: unknown): ThemePolicy | null {
       : undefined
   const launchEffect =
     typeof value.launchEffect === 'string' &&
-    LAUNCH_EFFECTS.some((effect) => effect.id === value.launchEffect)
+    isNativeLaunchEffect(value.launchEffect)
       ? (value.launchEffect as LaunchEffect)
       : undefined
   return {
@@ -376,7 +300,7 @@ export function normalizeReleaseThemePolicy(raw: unknown): ReleaseThemePolicy | 
       : undefined
   const launchEffect =
     typeof value.launchEffect === 'string' &&
-    LAUNCH_EFFECTS.some((effect) => effect.id === value.launchEffect)
+    isNativeLaunchEffect(value.launchEffect)
       ? (value.launchEffect as LaunchEffect)
       : undefined
   const hasTheme = !!themeId &&

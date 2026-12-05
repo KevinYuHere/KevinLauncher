@@ -26,11 +26,24 @@
   --fg-3: rgba(255, 255, 255, 0.5);
   --fg-4: rgba(255, 255, 255, 0.32);
 
-  /* Over-background foreground (page titles, rail, top bar): black or white,
-     chosen by the theme colour. `applyTheme` overrides these. */
+  /* Over-background foreground (page titles, top bar): black or white, chosen
+     from the composited wallpaper/scrim. `contrast.ts` overrides these. */
   --chrome-fg: #ffffff;
   --chrome-fg-2: rgba(255, 255, 255, 0.72);
   --chrome-fg-3: rgba(255, 255, 255, 0.5);
+
+  /* Rail foregrounds are sampled from the rail's own strip (and the sidebar
+     glass when it is enabled), never from the page-wide average. */
+  --contrast-rail-fg: #ffffff;
+  --contrast-rail-fg-2: rgba(255, 255, 255, 0.72);
+  --contrast-rail-fg-3: rgba(255, 255, 255, 0.5);
+  /* Black/white for text/icons on an active/selected control surface. The
+     contrast pass writes this per active control from its real paint stack
+     (brand fill, glass, translucent theme gradient); packs may reuse it. */
+  --contrast-selection-fg: #ffffff;
+  --contrast-selection-bg: transparent;
+  /* Black/white over an opaque brand-filled control (slider thumb, brand cap). */
+  --contrast-brand-fg: #ffffff;
 
   --line: rgba(255, 255, 255, 0.14);
   --line-strong: rgba(255, 255, 255, 0.26);
@@ -51,6 +64,10 @@
   --glass-sheen: none;
   --glass-repeat: no-repeat;
   --glass-size: auto;
+  /* Session-stable tile origin. The stage owns a per-page field, global chrome
+     owns a material-only field, and a home module overrides its own origin. */
+  --glass-texture-x: 0px;
+  --glass-texture-y: 0px;
 
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
   color-scheme: dark;
@@ -149,6 +166,46 @@ textarea {
   z-index: 0;
 }
 
+.wallpaper-depth { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+.wallpaper-depth img { position: absolute; object-fit: cover; }
+@media (prefers-reduced-motion:no-preference) {
+  .bg-layer:has(+ .wallpaper-depth[data-rest]),.wallpaper-depth[data-rest] img { transition:transform 180ms ease-out; }
+}
+.depth-settings { margin: 8px 16px 16px; padding: 12px; min-width: 0; border: 1px solid var(--line); border-radius: 10px; color: var(--fg); }
+.depth-settings h3 { margin: 0 6px 8px; font-size: 14px; overflow-wrap: anywhere; }
+.depth-settings > .media-row, .depth-settings > .btn { margin: 8px 6px; }
+.depth-settings .settings-row, .cutout-tools .settings-row { min-height: 44px; padding: 8px 6px; gap: 10px; }
+.depth-settings .media-row, .cutout-tools .media-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cutout-workbench { position: fixed; inset: 0; z-index: 45; display: flex; flex-direction: column; gap: 12px; background: var(--glass); color: var(--fg); backdrop-filter: var(--glass-backdrop); padding: clamp(12px, 2vw, 24px); -webkit-app-region: no-drag; }
+.cutout-workbench header { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.cutout-workbench header h2 { margin: 0; font-size: 20px; }
+.cutout-workbench header span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
+.cutout-content { display: grid; grid-template-columns: minmax(0, 1fr) clamp(245px, 27vw, 330px); grid-template-rows: minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; }
+.cutout-content[data-tools-open=false] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.cutout-area { container-type: size; display: grid; place-items: center; background: var(--field-bg); overflow: hidden; min-height: 0; min-width: 0; border-radius: 10px; }
+.cutout-area canvas, .cutout-area .cutout-lasso { grid-area: 1 / 1; display: block; height: auto; max-width: 100%; max-height: 100%; }
+.cutout-area canvas { touch-action: none; }
+.cutout-area .cutout-lasso { pointer-events: none; }
+.cutout-status { padding: 6px 12px; background: var(--glass); backdrop-filter: var(--glass-backdrop); border-radius: 8px; color: var(--fg); font-size: 13px; }
+.cutout-tools { display: flex; flex-direction: column; gap: 6px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.cutout-tools .settings-row { display: flex; flex-wrap: wrap; }
+.cutout-tools .settings-main { flex: 1 1 75px; }
+.cutout-tools .settings-action { max-width: 100%; }
+.cutout-tools .settings-action .select-box { min-width: 0; width: 145px; max-width: 100%; }
+.cutout-tools .range-row .slider { width: 95px; }
+.cutout-tools p, .cutout-workbench aside [role=status] { margin: 2px 0; color: var(--fg-2); line-height: 1.5; font-size: 12px; }
+.cutout-workbench aside { padding: 12px; overflow: auto; min-height: 0; }
+@media (max-width: 640px) {
+  .cutout-content { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1.65fr) minmax(132px, 1fr); }
+  .cutout-workbench { gap: 8px; padding: 8px; }
+  .cutout-workbench header { gap: 6px; flex-wrap: wrap; }
+  .cutout-workbench header h2 { font-size: 17px; }
+  .cutout-workbench header span { min-width: 24px; }
+  .cutout-workbench aside { padding: 8px 10px; }
+  .depth-settings .settings-row { display: flex; flex-wrap: wrap; justify-content: space-between; }
+  .depth-settings .settings-action .select-box { min-width: 140px; }
+}
+
 .bg-scrim {
   position: fixed;
   inset: -64px;
@@ -220,7 +277,7 @@ textarea {
   width: 3px;
   height: 22px;
   border-radius: 0 3px 3px 0;
-  background: var(--on-brand);
+  background: var(--contrast-selection-fg, var(--on-brand));
   z-index: 0;
   pointer-events: none;
   will-change: transform;
@@ -235,8 +292,8 @@ textarea {
   place-items: center;
   border: none;
   background: transparent;
-  /* Over the game background → black/white by the theme colour. */
-  color: var(--chrome-fg-2);
+  /* Over the game background → black/white from the rail strip's paint. */
+  color: var(--contrast-rail-fg-2, var(--chrome-fg-2));
   cursor: pointer;
   border-radius: 12px;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
@@ -244,32 +301,35 @@ textarea {
 /* Hover just brightens the icon (no grey background), matching the other
    segmented controls. */
 .rail-item:hover {
-  color: var(--chrome-fg);
+  color: var(--contrast-rail-fg, var(--chrome-fg));
 }
 .rail-item.active {
-  color: var(--on-brand);
+  color: var(--contrast-selection-fg, var(--on-brand));
 }
 /* Sidebar applies the current app's material: a glass strip behind the icons.
    Its right edge stops between the rail icons and the first game icon (a little
    narrower than the 64px rail). */
-/* With material on, the rail is a glass surface → its icons follow the glass
-   brightness (so sliding the brightness changes them), like other glass text. */
+/* With material on, the rail is a glass surface → the sampled rail contrast
+   already includes that glass (and brightness), so its icons follow it. */
 :root[data-sidebar-material='true'] .rail-item {
-  color: var(--fg-2);
+  /* The rail strip is a glass surface now: the contrast pass already composited
+     that glass into `--contrast-rail-fg*`. The `--fg*` fallback covers the first
+     frame before the pass runs. */
+  color: var(--contrast-rail-fg-2, var(--fg-2));
 }
 :root[data-sidebar-material='true'] .rail-item:hover {
-  color: var(--fg);
+  color: var(--contrast-rail-fg, var(--fg));
 }
-/* The active item's background is the theme colour → highest precedence: its
-   icon follows the theme colour regardless of the sidebar material. */
+/* The active item's background can be the brand fill, a translucent theme
+   gradient or a clipped decoration → use the per-control selection token. */
 :root[data-sidebar-material='true'] .rail-item.active {
-  color: var(--on-brand);
+  color: var(--contrast-selection-fg, var(--on-brand));
 }
 :root[data-sidebar-material='true'] .rail-update-btn {
-  color: var(--fg-2);
+  color: var(--contrast-rail-fg-2, var(--fg-2));
 }
 :root[data-sidebar-material='true'] .rail-update-btn:hover {
-  color: var(--fg);
+  color: var(--contrast-rail-fg, var(--fg));
 }
 .rail-glass {
   display: none;
@@ -287,6 +347,7 @@ textarea {
   background-image: var(--glass-sheen);
   background-repeat: var(--glass-repeat, no-repeat);
   background-size: var(--glass-size, auto);
+  background-position: var(--glass-texture-x, 0px) var(--glass-texture-y, 0px);
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
   border-right: 1px solid var(--line);
@@ -391,6 +452,7 @@ textarea {
 }
 .games-wrap {
   display: flex;
+  min-width: 0;
   align-items: flex-start;
   /* Aligns the chips with the rail's home icon (top offset + top alignment). */
   align-self: flex-start;
@@ -404,6 +466,7 @@ textarea {
 .games-collapser {
   position: relative;
   display: grid;
+  min-width: 0;
   grid-template-columns: 1fr;
   transition:
     grid-template-columns 0.32s var(--ease),
@@ -424,6 +487,52 @@ textarea {
   overflow: clip;
   overflow-clip-margin: 32px;
   min-width: 0;
+}
+.games-collapser:not(.collapsed) > .games[data-overflow] {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+/* The game-bar reveal is the rain frontier, not a second CSS width wipe.
+   `startGamesBarSignal` writes one paint-only mask with the same
+   `hudSweepEdgePx` boundary as the HUD and keeps the real row at the measured
+   open width. That way collapse cannot reach 0fr and erase the chips before
+   the rain has carried them away; the menu button follows the same edge. */
+.games-wrap[data-kl-games-sweep] .games-collapser {
+  flex: 0 0 auto;
+  overflow: visible;
+  opacity: 1;
+  transition: none;
+}
+/* Each real surface is masked by the same rain frontier: the chip row and the
+   linked-launch strip keep their own full width and use the same shared edge
+   fraction, so neither can disappear because the outer layout hit 0fr first.
+   The bar writes one paint-only `mask-image` per surface (no inherited CSS
+   variables), so chips are not restyled on every frame. */
+.games-wrap[data-kl-games-sweep] .games-collapser > .games,
+.games-wrap[data-kl-games-sweep] .games-collapser > .linked-row-wrap {
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+.games-wrap[data-kl-games-sweep] .games-collapser > .games {
+  width: var(--kl-games-sweep-retained, 100%);
+  min-width: var(--kl-games-sweep-retained, 100%);
+  max-width: none;
+  /* No bar scrollbar may appear while the frontier is still opening/closing. */
+  overflow: clip;
+}
+/* The menu button follows the frontier by transform; promote only during the
+   gesture so the normal toolbar stays on its ordinary paint path. */
+.games-wrap[data-kl-games-sweep] .games-toggle {
+  will-change: transform;
+}
+/* Reduced motion does not mount the mask/rain sweep at all; the native state
+   switch must also be immediate instead of keeping the 0.32s grid tween. */
+@media (prefers-reduced-motion: reduce) {
+  .games-collapser {
+    transition: none;
+  }
 }
 .games-toggle {
   flex: 0 0 auto;
@@ -452,11 +561,12 @@ textarea {
   margin-left: 0;
 }
 .topbar-drag {
-  flex: 1;
+  flex: 1 0 24px;
   height: 100%;
 }
 .win-controls {
   display: flex;
+  flex-shrink: 0;
   -webkit-app-region: no-drag;
 }
 .win-btn {
@@ -799,15 +909,24 @@ textarea {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 11px 30px 30px;
+  padding: 11px clamp(16px, 3.34vw, 30px) 30px;
 }
 .page-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line-strong);
+}
+.page-header > :first-child {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.page-header > .page-actions {
+  margin-inline-start: auto;
 }
 .page-title {
   margin: 0;
@@ -823,6 +942,7 @@ textarea {
 }
 .page-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .page-body {
@@ -1111,6 +1231,28 @@ textarea {
 }
 .settings-action .inline-edit-input {
   text-align: right;
+}
+.page .settings-section > .media-row {
+  flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+  .page .settings-row,
+  .modal .discovery-lookup {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .page .settings-action,
+  .modal .discovery-lookup .settings-action {
+    max-width: 100%;
+    flex-wrap: wrap;
+    margin-inline-start: auto;
+  }
+  .page .settings-action > .media-row {
+    max-width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
 }
 /* Card-layout method header: grip + number + name inline. */
 .method-head-inline {
@@ -1664,6 +1806,8 @@ textarea {
   position: fixed;
   top: 78px;
   left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 32px);
   transform: translateX(-50%);
   z-index: 80;
   display: flex;
@@ -1674,6 +1818,9 @@ textarea {
 }
 .toast {
   position: static;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
   cursor: pointer;
   pointer-events: auto;
   padding: 10px 18px;
@@ -1760,14 +1907,8 @@ textarea {
   margin: 0 0 8px;
   color: var(--fg-2);
 }
-/* Empty state + first-run scan: centred on the stage, scrolls inside the
-   glass card when the candidate list is taller than the window. */
-.welcome-discovery {
-  width: min(860px, calc(100% - 40px));
-  max-height: calc(100% - 36px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
+/* Empty state + first-run scan: the shared task workspace in
+   `upgradeLoading.css` owns the centred card and the bounded review list. */
 .welcome-discovery .game-discovery {
   width: 100%;
 }
@@ -1896,11 +2037,11 @@ textarea {
   color: var(--fg);
 }
 .seg.active {
-  color: var(--on-brand);
+  color: var(--contrast-selection-fg, var(--on-brand));
 }
 /* Sliding highlight (see components/Segmented.tsx): a themed pill for the active
-   option, on top of the control's card-glass surface. Its label uses `--on-brand`
-   (black or white, chosen from the theme colour). */
+   option, on top of the control's card-glass surface. Its label uses the
+   per-control contrast token (brand/glass/gradient composited). */
 .seg-thumb,
 .tab-thumb {
   position: absolute;
@@ -1915,6 +2056,19 @@ textarea {
   top: 3px;
   bottom: 3px;
   border-radius: 7px;
+}
+
+/* The spring already settles the highlight immediately while the visual gate
+   is closed. Its width is part of the same alignment, so do not leave a late
+   width tween contradicting the snapped transform. Reduced motion gets the
+   same immediate switch. */
+[data-visual-paused] :is(.seg-thumb, .tab-thumb) {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.seg-thumb, .tab-thumb) {
+    transition: none !important;
+  }
 }
 
 /* --------------------------------------------------------------- slider */
@@ -1935,7 +2089,7 @@ textarea {
   height: 16px;
   border-radius: 50%;
   background: var(--brand);
-  border: 2px solid var(--on-brand);
+  border: 2px solid var(--contrast-brand-fg, var(--on-brand));
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
   cursor: pointer;
   transition:
@@ -1991,7 +2145,7 @@ textarea {
   color: var(--fg);
 }
 .tab.active {
-  color: var(--on-brand);
+  color: var(--contrast-selection-fg, var(--on-brand));
 }
 .tab-thumb {
   top: 4px;
@@ -2244,8 +2398,9 @@ textarea {
   }
 }
 .select-option {
-  height: 36px;
-  padding: 0 10px;
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 6px 10px;
   display: flex;
   align-items: center;
   border: none;
@@ -2259,9 +2414,8 @@ textarea {
   transition: background 0.12s var(--ease);
 }
 .select-option-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 .select-option:hover,
@@ -2324,7 +2478,70 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+}
+.pool-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+.pool-controls > .hint {
+  flex: 1 1 22em;
+  max-width: 46em;
+}
+.gacha-rank-filter {
+  flex: 0 1 176px;
+  width: 176px;
+  max-width: 100%;
+}
+.gacha-rank-filter .select-box,
+.history-dialog .select-box,
+.history-fields > * {
+  min-width: 0;
+}
+.history-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  align-items: end;
+  gap: 10px;
+}
+.history-ocr-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+}
+.history-dialog [role='cell'] .select-trigger {
+  height: 30px;
+  gap: 4px;
+  padding-inline: 6px;
+  font-size: 13px;
+}
+.gallery-page .empty .media-row,
+.update-page .panel-head,
+.update-page .dl-row {
+  flex-wrap: wrap;
+}
+.update-page .desc {
+  grid-template-columns: minmax(90px, min(34%, 200px)) minmax(0, 1fr);
+}
+/* The update page's panel owns the rounded edge. Clip the header and the themed
+   ornament to that same edge instead of letting a smaller decorative corner
+   paint a second arc and show the glass outside it. */
+.update-page .panel {
+  overflow: clip;
+}
+.update-page .panel-head {
+  border-radius: inherit;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.update-page .panel > .kl-ornament {
+  border-radius: inherit;
 }
 /* Over the game background (not inside a glass card) → theme-colour foreground. */
 .pools-bar .panel-title {
@@ -2372,6 +2589,9 @@ textarea {
   position: fixed;
   top: 78px;
   left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
   transform: translateX(-50%);
   z-index: 70;
   display: flex;
@@ -2573,7 +2793,7 @@ textarea {
      can never push the knob slightly down. */
   margin-block: auto;
   border-radius: 999px;
-  background: var(--on-brand);
+  background: var(--contrast-selection-fg, var(--on-brand));
   /* A downward drop shadow made the knob read as sitting ~1-2 px low. */
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
   /* transform (position + jelly pop) is driven by useJelly. */
@@ -2610,6 +2830,8 @@ textarea {
 }
 /* Colour editor — react-colorful expanded in place inside the settings row. */
 .settings-color-panel {
+  min-width: 0;
+  max-width: 100%;
   padding: 10px 18px 18px 22px;
 }
 .settings-color-panel .color-editor {
@@ -2618,6 +2840,7 @@ textarea {
 .color-editor {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 12px;
 }
 .color-editor .react-colorful {
@@ -2656,8 +2879,9 @@ textarea {
 }
 .color-presets {
   display: grid;
-  grid-template-columns: repeat(8, 1fr);
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 6px;
+  min-width: 0;
 }
 .color-swatch {
   width: 100%;
@@ -2808,6 +3032,7 @@ textarea {
 }
 .viewer-actions {
   display: flex;
+  flex: 0 0 auto;
   -webkit-app-region: no-drag;
 }
 .viewer-stage {
@@ -3278,53 +3503,6 @@ textarea:focus-visible {
   padding-top: 20px;
 }
 
-/* ------------------------------------------------- appearance presets */
-.preset-list {
-  display: grid;
-  gap: 8px;
-  padding: 2px 18px 16px;
-}
-.preset-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--glass);
-  backdrop-filter: var(--glass-backdrop);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-}
-.preset-item-main {
-  min-width: 0;
-}
-.preset-item-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg);
-}
-.preset-item-meta {
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--fg-3);
-}
-.preset-item-actions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 6px;
-}
-.preset-empty,
-.preset-error {
-  padding: 0 18px 16px;
-  font-size: 12px;
-  color: var(--fg-3);
-}
-.preset-error {
-  color: var(--error);
-}
-
 /* ---------------------------------------------------- game discovery */
 .game-discovery {
   width: min(760px, 100%);
@@ -3339,6 +3517,7 @@ textarea:focus-visible {
 }
 .game-discovery-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -3346,6 +3525,7 @@ textarea:focus-visible {
   border-bottom: 1px solid var(--line);
 }
 .game-discovery-copy {
+  flex: 1 1 18rem;
   min-width: 0;
 }
 .game-discovery-title {
@@ -3361,7 +3541,7 @@ textarea:focus-visible {
 }
 .game-discovery-actions {
   display: flex;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .game-discovery-hint,
@@ -3441,8 +3621,18 @@ textarea:focus-visible {
   color: var(--fg-3);
   font-size: 11px;
 }
+.game-discovery-meta .checkbox {
+  align-items: flex-start;
+  color: var(--fg-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.game-discovery-meta .checkbox-label {
+  overflow-wrap: anywhere;
+}
 .game-discovery-confirm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -3520,10 +3710,10 @@ textarea:focus-visible {
   position: relative;
 }
 .rail-update-btn {
-  color: var(--chrome-fg-2);
+  color: var(--contrast-rail-fg-2, var(--chrome-fg-2));
 }
 .rail-update-btn:hover {
-  color: var(--chrome-fg);
+  color: var(--contrast-rail-fg, var(--chrome-fg));
 }
 .rail-update-icon {
   position: relative;
@@ -3554,14 +3744,14 @@ textarea:focus-visible {
   fill: transparent;
 }
 .rail-ring .atom-progress {
-  stroke: #ffffff;
-  filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.7));
+  stroke: currentColor;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 55%, transparent));
 }
 .rail-ring .atom-progress-track {
-  stroke: rgba(255, 255, 255, 0.26);
+  stroke: color-mix(in srgb, currentColor 26%, transparent);
 }
 .rail-ring .atom-orbit {
-  stroke: rgba(255, 255, 255, 0.42);
+  stroke: color-mix(in srgb, currentColor 42%, transparent);
 }
 .rail-ring .rail-shield {
   inset: -8px;
@@ -3581,7 +3771,7 @@ textarea:focus-visible {
   font-size: 9px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: var(--fg);
+  color: var(--contrast-rail-fg, var(--fg));
 }
 /* Opens to the right of the rail, like the game download popover. */
 .rail-pop {
@@ -4156,11 +4346,13 @@ textarea:focus-visible {
   color: #ffffff;
   cursor: pointer;
 }
-.setup-check input {
-  margin-top: 3px;
-  width: 16px;
-  height: 16px;
-  accent-color: var(--brand);
+.setup-check .checkbox {
+  align-items: flex-start;
+  color: inherit;
+}
+.setup-check .checkbox-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .setup-check-path {
   display: block;
@@ -4224,6 +4416,39 @@ textarea:focus-visible {
   background-image: var(--glass-sheen);
   background-repeat: var(--glass-repeat, no-repeat);
   background-size: var(--glass-size, auto);
+  /* Session-stable tile origin (these surfaces paint one texture layer). */
+  background-position: var(--glass-texture-x, 0px) var(--glass-texture-y, 0px);
+}
+
+/* Home modules keep distinct, stable texture origins. The page-level origin
+   comes from the route/app; these deltas are keyed by the semantic module id,
+   never by list index or drag position. Only tiled materials use them, so the
+   shine band stays centred. */
+.home-module[data-texture-id='home-module:wallpaper'] {
+  --glass-texture-module-x: 43px;
+  --glass-texture-module-y: 17px;
+}
+.home-module[data-texture-id='home-module:info'] {
+  --glass-texture-module-x: 79px;
+  --glass-texture-module-y: 131px;
+}
+.home-module[data-texture-id='home-module:playtime'] {
+  --glass-texture-module-x: 151px;
+  --glass-texture-module-y: 67px;
+}
+.home-module[data-texture-id='home-module:linkedLaunch'] {
+  --glass-texture-module-x: 211px;
+  --glass-texture-module-y: 103px;
+}
+.home-module[data-texture-id='home-module:launch'] {
+  --glass-texture-module-x: 263px;
+  --glass-texture-module-y: 149px;
+}
+:root[data-material='mica'] .home-module .glass,
+:root[data-material='starfrost'] .home-module .glass,
+:root[data-material='astral'] .home-module .glass {
+  background-position: calc(var(--glass-texture-x, 0px) + var(--glass-texture-module-x, 0px))
+    calc(var(--glass-texture-y, 0px) + var(--glass-texture-module-y, 0px));
 }
 
 /* Portal popup (see components/GlassPopup.tsx) — matches the current material. */
@@ -4284,6 +4509,7 @@ textarea:focus-visible {
 .btn {
   background-color: var(--glass);
   background-image: var(--glass-sheen);
+  background-position: var(--glass-texture-x, 0px) var(--glass-texture-y, 0px);
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
 }
@@ -4373,6 +4599,7 @@ textarea:focus-visible {
   background-image: var(--glass-sheen);
   background-repeat: var(--glass-repeat, no-repeat);
   background-size: var(--glass-size, auto);
+  background-position: var(--glass-texture-x, 0px) var(--glass-texture-y, 0px);
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
@@ -4459,7 +4686,7 @@ textarea:focus-visible {
   border: 1.5px solid var(--line-strong);
   border-radius: 7px;
   background: var(--field-bg);
-  color: var(--on-brand);
+  color: var(--contrast-selection-fg, var(--on-brand));
   cursor: pointer;
   will-change: transform;
 }
@@ -5135,7 +5362,7 @@ textarea:focus-visible {
 /* The gacha URL editor fills the available row space. */
 .gacha-url {
   flex: 1;
-  min-width: 280px;
+  min-width: min(280px, 100%);
 }
 
 /* Plan-A popup background: an inner layer paints the exact wallpaper region
@@ -5163,9 +5390,13 @@ textarea:focus-visible {
   background-image: var(--glass-sheen), linear-gradient(var(--glass), var(--glass)),
     linear-gradient(rgba(0, 0, 0, var(--wallpaper-dim, 0)), rgba(0, 0, 0, var(--wallpaper-dim, 0))),
     var(--wallpaper-image);
-  background-size: auto, auto, auto, var(--wallpaper-display-w, 100%) var(--wallpaper-display-h, 100%);
-  background-position: center, center, center, var(--wp-x, 0px) var(--wp-y, 0px);
-  background-repeat: no-repeat, no-repeat, no-repeat, no-repeat;
+  background-size: var(--glass-size, auto), auto, auto,
+    var(--wallpaper-display-w, 100%) var(--wallpaper-display-h, 100%);
+  /* First layer is the material texture; the remaining layers keep the exact
+     wallpaper region position (an inline position used to overwrite all four). */
+  background-position: var(--glass-texture-x, 0px) var(--glass-texture-y, 0px),
+    center, center, var(--wp-x, 0px) var(--wp-y, 0px);
+  background-repeat: var(--glass-repeat, no-repeat), no-repeat, no-repeat, no-repeat;
   /* Apply the current material's blur / saturation (and the wallpaper blur) to
      the region image itself. The liquid filter overrides this for liquid/shine. */
   filter: blur(calc(var(--glass-blur, 0px) + var(--wallpaper-blur, 0px)))
@@ -5211,615 +5442,6 @@ textarea:focus-visible {
 
 
 
-/* ==================================================================
-   特别版主题「霆骇列律」
-
-   Every rule is scoped to one area's attribute
-   (`data-special-<area>="<themeId>"` on <html>), so each surface can pick
-   「默认 / 霆骇列律」 independently. Adding a theme = another definition in
-   `shared/specialTheme.ts` + a block like this; adding an area = one registry
-   entry + selectors. Components never branch on a theme id.
-   ================================================================== */
-
-/* ---- tokens (defaults; applySpecialTheme writes the same values) ---- */
-:root {
-  --sn-purple: #8b7cf6;
-  --sn-cyan: #7dd3fc;
-  --sn-gold: #f5d48a;
-  --sn-deep: #0b1020;
-  --sn-ice: #e6f6ff;
-  --sn-aurora: #7ef0c0;
-  --sn-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --sn-dur: 260ms;
-  --sn-glow: 0 0 18px rgba(139, 124, 246, 0.28);
-}
-
-/* -------------------------------------------------- starfrost material */
-/* 星霜: sparse frost-shard triangles + star glints (the tiled image comes from
-   theme.ts), a cool rim and a purple/cyan edge glow. Never a solid fill. */
-:root[data-material='starfrost'] {
-  --glass-backdrop: blur(calc(var(--glass-blur) * 1.15))
-    saturate(calc(var(--glass-saturate) * 1.2)) brightness(1.02);
-  --glass-rim:
-    inset 0 0 0 1px rgba(125, 211, 252, 0.18),
-    inset 0 1px 0 rgba(230, 246, 255, 0.32),
-    inset 0 -1px 0 rgba(139, 124, 246, 0.16);
-}
-:root[data-material='starfrost'] .glass,
-:root[data-material='starfrost'] .panel,
-:root[data-material='starfrost'] .settings,
-:root[data-material='starfrost'] .modal,
-:root[data-material='starfrost'] .glass-pop,
-:root[data-material='starfrost'] .toast,
-:root[data-material='starfrost'] .home-info {
-  box-shadow:
-    var(--glass-rim),
-    0 0 24px rgba(139, 124, 246, 0.12);
-}
-
-/* ---------------------------------------------------- astral material */
-/* 星轨 (米提亚): deep purple interior, gold hairline and the molecule texture
-   generated in theme.ts. */
-:root[data-material='astral'] {
-  /* The brightness / opacity sliders keep working: the tint comes from
-     `--glass`, which applyGlass derives from them. */
-  --glass-backdrop: blur(var(--glass-blur)) saturate(calc(var(--glass-saturate) * 1.08));
-  --glass-rim:
-    inset 0 0 0 1px rgba(232, 200, 122, 0.42),
-    inset 0 1px 0 rgba(232, 200, 122, 0.55),
-    inset 0 -1px 0 rgba(108, 75, 216, 0.35);
-}
-:root[data-material='astral'] .glass,
-:root[data-material='astral'] .panel,
-:root[data-material='astral'] .settings,
-:root[data-material='astral'] .modal,
-:root[data-material='astral'] .glass-pop,
-:root[data-material='astral'] .toast,
-:root[data-material='astral'] .home-info,
-:root[data-material='astral'] .select-menu,
-:root[data-material='astral'] .confirm-modal,
-:root[data-material='astral'] .dl-pop-glass,
-:root[data-material='astral'] .rail-pop,
-:root[data-material='astral'] .tabs {
-  /* The tint stays `var(--glass)` so brightness / opacity keep working. */
-  border-color: rgba(232, 200, 122, 0.42);
-  box-shadow:
-    var(--glass-rim),
-    0 0 22px rgba(108, 75, 216, 0.2);
-}
-/* These already paint their own material layer; just keep the gold hairline. */
-:root[data-material='astral'] .rail-glass,
-:root[data-material='astral'] .rail-pop {
-  border-color: rgba(232, 200, 122, 0.35);
-}
-
-/* ------------------------------------------------------- star-core atom */
-.atom-shield {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--sn-purple, #8b7cf6);
-  pointer-events: none;
-}
-.atom-shield svg {
-  display: block;
-  overflow: visible;
-}
-.atom-halo {
-  fill: rgba(11, 16, 32, 0.35);
-  stroke: rgba(125, 211, 252, 0.12);
-  stroke-width: 0.5;
-}
-.atom-progress-track {
-  fill: none;
-  stroke: color-mix(in srgb, var(--brand) 20%, transparent);
-  stroke-width: 1.2;
-  transform: rotate(-90deg);
-  transform-origin: 16px 16px;
-}
-.atom-progress {
-  fill: none;
-  stroke: var(--brand);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--brand) 70%, transparent));
-  transform: rotate(-90deg);
-  transform-origin: 16px 16px;
-  filter: drop-shadow(0 0 2px rgba(245, 212, 138, 0.7));
-}
-.atom-orbit {
-  fill: none;
-  stroke: rgba(139, 124, 246, 0.55);
-  stroke-width: 0.7;
-}
-.atom-orbit-wrapper {
-  transform-origin: 16px 16px;
-  animation: atom-wobble 7.5s ease-in-out infinite;
-  animation-delay: calc(var(--orbit, 0) * -1.9s);
-}
-@keyframes atom-wobble {
-  0%,
-  100% {
-    transform: rotate(-2.4deg);
-  }
-  50% {
-    transform: rotate(2.4deg);
-  }
-}
-.atom-shield.is-paused .atom-orbit-wrapper {
-  animation-play-state: paused;
-}
-.atom-orbit-1 {
-  stroke: rgba(125, 211, 252, 0.55);
-}
-.atom-orbit-2 {
-  stroke: rgba(245, 212, 138, 0.5);
-}
-.atom-electron {
-  fill: var(--sn-cyan, #7dd3fc);
-  filter: drop-shadow(0 0 2px rgba(125, 211, 252, 0.9));
-}
-.atom-core {
-  filter: drop-shadow(0 0 4px rgba(139, 92, 246, 0.78));
-  animation: atom-core-pulse 3.6s ease-in-out infinite;
-}
-@keyframes atom-core-pulse {
-  50% {
-    filter: drop-shadow(0 0 9px rgba(185, 166, 255, 0.98));
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .atom-orbit-wrapper,
-  .atom-core {
-    animation: none;
-  }
-}
-.atom-core-ring {
-  fill: none;
-  stroke: color-mix(in srgb, var(--brand) 55%, transparent);
-  stroke-width: 0.8;
-}
-.atom-shield-frame {
-  transform-origin: 16px 16px;
-}
-.atom-shield-seg {
-  stroke: rgba(230, 246, 255, 0.32);
-  stroke-width: 1.3;
-  stroke-linecap: round;
-  transition:
-    stroke 0.25s var(--ease),
-    filter 0.25s var(--ease),
-    opacity 0.25s var(--ease);
-}
-.atom-shield-seg.lit {
-  stroke: var(--sn-cyan, #7dd3fc);
-  filter: drop-shadow(0 0 2.5px rgba(125, 211, 252, 0.95));
-}
-.atom-shield.is-idle .atom-shield-frame {
-  opacity: 0.5;
-  animation: sn-shield-breathe 6s ease-in-out infinite;
-}
-.atom-shield.is-selected .atom-shield-frame {
-  opacity: 0.28;
-}
-.atom-shield.is-selected .atom-shield-seg {
-  stroke-width: 1;
-}
-.atom-shield.is-paused {
-  opacity: 0.7;
-}
-.atom-shield.is-applying .atom-shield-frame {
-  animation: kl-atom-focused 900ms ease-in-out infinite alternate;
-}
-.atom-shield.is-preparing .atom-shield-seg {
-  animation: kl-shield-pulse 1.2s ease-in-out infinite;
-  animation-delay: calc(var(--seg, 0) * 120ms);
-}
-.atom-shield.is-error {
-  animation: kl-atom-shake 0.4s ease;
-}
-.atom-shield.is-error .atom-shield-seg {
-  stroke: #f08a8e;
-}
-.atom-shield.is-done .atom-core {
-  animation: kl-atom-flash 600ms ease;
-}
-.atom-shield.is-done .atom-shield-seg {
-  stroke: var(--sn-gold, #f5d48a);
-}
-@keyframes sn-shield-breathe {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 0.45;
-  }
-  50% {
-    transform: scale(1.035);
-    opacity: 0.6;
-  }
-}
-@keyframes kl-atom-focused {
-  from {
-    transform: scale(1);
-    opacity: 0.8;
-  }
-  to {
-    transform: scale(0.92);
-    opacity: 1;
-  }
-}
-@keyframes kl-shield-pulse {
-  0%,
-  100% {
-    opacity: 0.2;
-  }
-  50% {
-    opacity: 1;
-    stroke: var(--sn-gold, #f5d48a);
-  }
-}
-@keyframes kl-atom-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  25% {
-    transform: translateX(-1.5px);
-  }
-  75% {
-    transform: translateX(1.5px);
-  }
-}
-@keyframes kl-atom-flash {
-  0% {
-    r: 3.4;
-    filter: drop-shadow(0 0 4px rgba(245, 212, 138, 0.7));
-  }
-  40% {
-    filter: drop-shadow(0 0 12px rgba(245, 212, 138, 1));
-  }
-  100% {
-    filter: drop-shadow(0 0 4px rgba(245, 212, 138, 0.7));
-  }
-}
-
-/* Atom displayed directly on the launch button (inside its left cap). */
-/* 瓦列里式霜盾 around the launch button: draws in on hover, pulses on click. */
-.launch-shield {
-  position: absolute;
-  left: -20px;
-  right: -20px;
-  top: -20px;
-  bottom: -20px;
-  z-index: 3;
-  pointer-events: none;
-  opacity: 0;
-  transform: scale(0.88);
-  transition:
-    opacity 0.25s var(--ease),
-    transform 0.38s var(--sn-ease);
-  filter:
-    drop-shadow(0 0 2px rgba(0, 0, 0, 0.55))
-    drop-shadow(0 0 10px color-mix(in srgb, var(--brand) 45%, transparent));
-}
-.start-wrap:hover .launch-shield,
-.launch-shield.is-burst {
-  opacity: 1;
-  transform: scale(1);
-}
-.launch-shield svg {
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.shield-fill {
-  fill: color-mix(in srgb, var(--sn-cyan, #7dd3fc) 5%, transparent);
-}
-.shield-segments path {
-  fill: none;
-  stroke: var(--sn-ice, #e6f6ff);
-  stroke-width: 1.6;
-  stroke-opacity: 0.95;
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
-  vector-effect: non-scaling-stroke;
-  transition: stroke-dashoffset 0.5s var(--sn-ease);
-}
-.start-wrap:hover .shield-segments path,
-.launch-shield.is-burst .shield-segments path {
-  stroke-dashoffset: 0;
-}
-.shield-wings {
-  filter: drop-shadow(0 0 5px #8b5cf6);
-}
-.shield-wing {
-  fill: color-mix(in srgb, #a78bfa 22%, transparent);
-  stroke: #c4b5fd;
-  stroke-width: 0.9;
-  stroke-opacity: 0.8;
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  transition:
-    opacity 0.3s var(--ease),
-    transform 0.42s var(--sn-ease);
-}
-.shield-wing-l {
-  transform: translateX(-5px) scale(0.8);
-}
-.shield-wing-r {
-  transform: translateX(5px) scale(0.8);
-}
-.start-wrap:hover .shield-wing,
-.launch-shield.is-burst .shield-wing {
-  opacity: 0.9;
-  transform: translateX(0) scale(1);
-  animation: shield-wing-breathe 2.6s ease-in-out infinite;
-}
-@keyframes shield-wing-breathe {
-  50% {
-    opacity: 0.55;
-    transform: translateX(0) scale(0.96);
-  }
-}
-.shield-runes line {
-  stroke: var(--sn-ice, #e6f6ff);
-  stroke-width: 1;
-  stroke-linecap: round;
-  opacity: 0;
-  transition: opacity 0.4s 0.08s var(--ease);
-}
-.start-wrap:hover .shield-runes line,
-.launch-shield.is-burst .shield-runes line {
-  opacity: 0.75;
-}
-.shield-orbit {
-  fill: none;
-  stroke: color-mix(in srgb, var(--sn-cyan, #7dd3fc) 70%, transparent);
-  stroke-width: 0.8;
-  stroke-dasharray: 2 6;
-  opacity: 0;
-  transform-origin: 60px 30px;
-  transform: rotate(var(--shield-angle, 0deg));
-  transition: opacity 0.35s var(--ease);
-}
-.start-wrap:hover .shield-orbit,
-.launch-shield.is-burst .shield-orbit {
-  opacity: 0.75;
-  animation: shield-spin 14s linear infinite;
-}
-.shield-orbit-b {
-  stroke: color-mix(in srgb, var(--sn-gold, #f5d48a) 60%, transparent);
-  animation-direction: reverse;
-}
-.start-wrap:hover .shield-orbit-b,
-.launch-shield.is-burst .shield-orbit-b {
-  animation-duration: 9s;
-}
-.shield-nodes circle {
-  fill: #c4b5fd;
-  opacity: 0;
-  transition: opacity 0.35s 0.12s var(--ease);
-}
-.shield-nodes circle:nth-child(even) {
-  fill: #7dd3fc;
-}
-.start-wrap:hover .shield-nodes circle,
-.launch-shield.is-burst .shield-nodes circle {
-  opacity: 1;
-  filter: drop-shadow(0 0 4px #a78bfa);
-}
-.shield-core {
-  display: none;
-}
-.launch-shield.is-burst {
-  animation: shield-burst 0.7s var(--sn-ease);
-}
-@keyframes shield-spin {
-  from {
-    transform: rotate(var(--shield-angle, 0deg));
-  }
-  to {
-    transform: rotate(calc(var(--shield-angle, 0deg) + 360deg));
-  }
-}
-@keyframes shield-core-pulse {
-  50% {
-    opacity: 0.45;
-  }
-}
-@keyframes shield-burst {
-  0% {
-    transform: scale(1);
-  }
-  28% {
-    transform: scale(1.06);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-.start-atom {
-  position: absolute;
-  left: -17px;
-  top: 50%;
-  z-index: 2;
-  width: 88px;
-  height: 88px;
-  display: grid;
-  place-items: center;
-  transform: translateY(-50%);
-  pointer-events: none;
-  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--brand) 40%, transparent));
-}
-.start-wrap .start-btn {
-  z-index: 1;
-}
-.start-atom .atom-halo {
-  display: none;
-}
-/* Progress ring occupies the atom's centre: keep the orbits/electrons, remove
-   only the nucleus and leave the ring's inner space empty. */
-.start-atom.has-progress .atom-core {
-  display: none;
-}
-.start-atom .atom-shield-frame,
-.rail-atom .atom-shield-frame {
-  display: none;
-}
-.start-atom .atom-orbit {
-  stroke-width: 1.1;
-  stroke-opacity: 0.9;
-}
-.start-label {
-  position: relative;
-  z-index: 2;
-}
-
-/* Atom as the rail's selected marker (replaces the moving highlight). */
-.rail-atom {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  opacity: 0.95;
-}
-.rail-shield {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  pointer-events: none;
-  filter: drop-shadow(0 0 5px rgba(139, 92, 246, 0.6));
-}
-.rail-shield svg {
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.rail-shield-segments path {
-  fill: none;
-  stroke: var(--sn-ice, #e6f6ff);
-  stroke-width: 1.2;
-  stroke-opacity: 0.92;
-  stroke-linecap: round;
-  stroke-dasharray: 100;
-  stroke-dashoffset: 100;
-  vector-effect: non-scaling-stroke;
-  animation: rail-shield-draw 0.55s var(--sn-ease, ease-out) forwards;
-}
-.rail-shield-segments path:nth-child(2) {
-  animation-delay: 0.04s;
-}
-.rail-shield-segments path:nth-child(3) {
-  animation-delay: 0.08s;
-}
-.rail-shield-segments path:nth-child(4) {
-  animation-delay: 0.12s;
-}
-.rail-shield-segments path:nth-child(5) {
-  animation-delay: 0.16s;
-}
-.rail-shield-segments path:nth-child(6) {
-  animation-delay: 0.2s;
-}
-.rail-shield-wing {
-  fill: rgba(167, 139, 250, 0.42);
-  stroke: #ecdcff;
-  stroke-width: 1.5;
-  stroke-opacity: 1;
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  filter: drop-shadow(0 0 3px rgba(139, 92, 246, 0.9));
-  animation:
-    rail-shield-wing 0.6s 0.12s var(--sn-ease, ease-out) forwards,
-    rail-wing-breathe 2.8s 0.8s ease-in-out infinite;
-}
-.rail-shield-wing-r {
-  animation-delay: 0.18s, 0.9s;
-}
-.rail-shield-streak {
-  fill: none;
-  stroke: #c4b5fd;
-  stroke-width: 1.1;
-  stroke-linecap: round;
-  stroke-opacity: 0.9;
-  opacity: 0;
-  animation: rail-streak 0.55s 0.3s var(--sn-ease, ease-out) forwards;
-}
-.rail-shield-streak-r {
-  animation-delay: 0.38s;
-}
-.rail-shield-nodes circle {
-  fill: var(--sn-gold, #f5d48a);
-  opacity: 0;
-  animation: rail-shield-node 0.4s 0.28s var(--ease) forwards;
-}
-.rail-shield-orbit {
-  fill: none;
-  stroke: color-mix(in srgb, var(--sn-cyan, #7dd3fc) 72%, transparent);
-  stroke-width: 0.7;
-  stroke-dasharray: 2 5;
-  opacity: 0.55;
-  transform-origin: 50px 50px;
-  animation: rail-shield-spin 11s linear infinite;
-}
-@keyframes rail-shield-draw {
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-@keyframes rail-shield-wing {
-  0% {
-    opacity: 0;
-    transform: scale(0.7);
-  }
-  100% {
-    opacity: 0.95;
-    transform: scale(1);
-  }
-}
-@keyframes rail-wing-breathe {
-  50% {
-    opacity: 0.55;
-  }
-}
-@keyframes rail-streak {
-  0% {
-    opacity: 0;
-    stroke-dasharray: 0 80;
-  }
-  100% {
-    opacity: 1;
-    stroke-dasharray: 80 0;
-  }
-}
-@keyframes rail-shield-node {
-  to {
-    opacity: 1;
-  }
-}
-@keyframes rail-shield-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.rail-atom .atom-shield {
-  filter: drop-shadow(0 0 6px rgba(125, 211, 252, 0.45));
-}
-/* Around the icon only: the nucleus would cover the nav glyph, so the rail's
-   selected marker is the orbit + shield frame. */
-.rail-atom .atom-halo,
-.rail-atom .atom-core,
-.rail-atom .atom-progress {
-  display: none;
-}
-.rail-atom .atom-orbits {
-  opacity: 0.85;
-}
-
 /* ------------------------------------------------ settings theme drawer */
 /* Group titles inside the theme drawer line up with `.collapse-inner` rows. */
 .collapse-inner .settings-group-title {
@@ -5833,1393 +5455,6 @@ textarea:focus-visible {
 .settings-action .select-trigger:disabled {
   opacity: 0.55;
   cursor: default;
-}
-
-/* ------------------------------------------------- click / text sweep FX */
-.theme-click-burst {
-  position: fixed;
-  inset: 0;
-  z-index: 200;
-  overflow: hidden;
-  pointer-events: none;
-}
-.theme-click-shard {
-  position: absolute;
-  display: block;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  will-change: transform, opacity;
-}
-.theme-input-sweep {
-  position: fixed;
-  z-index: 145;
-  overflow: hidden;
-  pointer-events: none;
-}
-.theme-input-sweep-fill {
-  position: absolute;
-  inset: 0;
-  display: block;
-  background: #fff;
-  opacity: 0.16;
-  transform-origin: left center;
-}
-.theme-input-sweep-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  display: block;
-  background: #fff;
-  box-shadow: 0 0 7px rgba(255, 255, 255, 0.75);
-  transform-origin: left center;
-}
-.theme-text-sweep {
-  position: fixed;
-  z-index: 140;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.12);
-  transform-origin: left center;
-  pointer-events: none;
-}
-.theme-text-sweep-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: rgba(255, 255, 255, 0.58);
-}
-
-/* ------------------------------------------- 霆骇列律 geometry (octagon edges)
-   The theme replaces rounded corners with octagons. `clip-path` does not affect
-   layout; only the clip is applied (no filter/stroke pass). */
-:root[data-special-theme~='starsnow'] {
-  --sn-oct-pill: polygon(
-    14px 0,
-    calc(100% - 14px) 0,
-    100% 14px,
-    100% calc(100% - 14px),
-    calc(100% - 14px) 100%,
-    14px 100%,
-    0 calc(100% - 14px),
-    0 14px
-  );
-  --sn-oct-sm: polygon(
-    7px 0,
-    calc(100% - 7px) 0,
-    100% 7px,
-    100% calc(100% - 7px),
-    calc(100% - 7px) 100%,
-    7px 100%,
-    0 calc(100% - 7px),
-    0 7px
-  );
-  --sn-oct-card: polygon(
-    14px 0,
-    calc(100% - 14px) 0,
-    100% 14px,
-    100% calc(100% - 14px),
-    calc(100% - 14px) 100%,
-    14px 100%,
-    0 calc(100% - 14px),
-    0 14px
-  );
-  --sn-oct-icon: polygon(
-    28% 0,
-    72% 0,
-    100% 28%,
-    100% 72%,
-    72% 100%,
-    28% 100%,
-    0 72%,
-    0 28%
-  );
-  --sn-oct-knob: polygon(
-    30% 0,
-    70% 0,
-    100% 30%,
-    100% 70%,
-    70% 100%,
-    30% 100%,
-    0 70%,
-    0 30%
-  );
-}
-:root[data-special-theme~='starsnow'] .btn,
-:root[data-special-theme~='starsnow'] .modal-close,
-:root[data-special-theme~='starsnow'] .win-btn,
-:root[data-special-theme~='starsnow'] .games-toggle,
-:root[data-special-theme~='starsnow'] .game-add,
-:root[data-special-theme~='starsnow'] .gear-btn,
-:root[data-special-theme~='starsnow'] .font-item,
-:root[data-special-theme~='starsnow'] .color-trigger,
-:root[data-special-theme~='starsnow'] .seg,
-:root[data-special-theme~='starsnow'] .tab,
-:root[data-special-theme~='starsnow'] .seg-thumb,
-:root[data-special-theme~='starsnow'] .tab-thumb,
-:root[data-special-theme~='starsnow'] .segmented,
-:root[data-special-theme~='starsnow'] .tabs,
-:root[data-special-theme~='starsnow'] .input,
-:root[data-special-theme~='starsnow'] .select-trigger,
-:root[data-special-theme~='starsnow'] .select-option,
-:root[data-special-theme~='starsnow'] .drawer-opt,
-:root[data-special-theme~='starsnow'] .linked-cap,
-:root[data-special-theme~='starsnow'] .playtime-pill,
-:root[data-special-theme~='starsnow'] .switch-track {
-  clip-path: var(--sn-oct-sm);
-  --sn-cut: 7px;
-}
-/* Kill the old pill radius as well: otherwise the background is rounded first
-   and the octagon clip only intersects it, which reads as a rounded groove. */
-:root[data-special-theme~='starsnow'] .segmented,
-:root[data-special-theme~='starsnow'] .tabs,
-:root[data-special-theme~='starsnow'] .seg,
-:root[data-special-theme~='starsnow'] .tab,
-:root[data-special-theme~='starsnow'] .seg-thumb,
-:root[data-special-theme~='starsnow'] .tab-thumb,
-:root[data-special-theme~='starsnow'] .switch-track,
-:root[data-special-theme~='starsnow'] .switch-knob {
-  border-radius: 0;
-}
-:root[data-special-theme~='starsnow'] .segmented,
-:root[data-special-theme~='starsnow'] .tabs {
-  clip-path: polygon(
-    10px 0,
-    calc(100% - 10px) 0,
-    100% 10px,
-    100% calc(100% - 10px),
-    calc(100% - 10px) 100%,
-    10px 100%,
-    0 calc(100% - 10px),
-    0 10px
-  );
-}
-/* The launch button intentionally keeps its rounded pill (the atom sits on it). */
-:root[data-special-theme~='starsnow'] .switch-knob {
-  clip-path: var(--sn-oct-knob);
-}
-:root[data-special-theme~='starsnow'] .game-chip,
-:root[data-special-theme~='starsnow'] .rail-item,
-:root[data-special-theme~='starsnow'] .rail-thumb {
-  clip-path: var(--sn-oct-icon);
-  --sn-cut: 28%;
-}
-:root[data-special-theme~='starsnow'] .home-info,
-:root[data-special-theme~='starsnow'] .settings,
-:root[data-special-theme~='starsnow'] .panel,
-:root[data-special-theme~='starsnow'] .modal,
-:root[data-special-theme~='starsnow'] .glass-pop,
-:root[data-special-theme~='starsnow'] .toast,
-:root[data-special-theme~='starsnow'] .gacha-toast,
-:root[data-special-theme~='starsnow'] .critical-card,
-:root[data-special-theme~='starsnow'] .welcome,
-:root[data-special-theme~='starsnow'] .method-card,
-:root[data-special-theme~='starsnow'] .ll-card,
-:root[data-special-theme~='starsnow'] .launch-drawer,
-:root[data-special-theme~='starsnow'] .select-menu,
-:root[data-special-theme~='starsnow'] .rail-pop,
-:root[data-special-theme~='starsnow'] .dl-pop,
-:root[data-special-theme~='starsnow'] .pool-col,
-:root[data-special-theme~='starsnow'] .stat-card,
-:root[data-special-theme~='starsnow'] .pity-card,
-:root[data-special-theme~='starsnow'] .list,
-:root[data-special-theme~='starsnow'] .gallery-thumb {
-  clip-path: var(--sn-oct-card);
-  --sn-cut: 14px;
-}
-:root[data-special-theme~='starsnow'] .inline-edit-field::after {
-  /* The themed input sweep provides both the fill and the bottom line. */
-  display: none;
-}
-
-/* ------------------------------------------------------------ titlebar */
-:root[data-special-theme~='starsnow'] .page-title {
-  text-shadow:
-    0 0 22px color-mix(in srgb, var(--brand) 30%, transparent),
-    0 0 2px color-mix(in srgb, var(--sn-ice) 55%, transparent);
-}
-:root[data-special-theme~='starsnow'] .page-header {
-  position: relative;
-}
-:root[data-special-theme~='starsnow'] .page-header::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  bottom: -7px;
-  width: 74px;
-  height: 1px;
-  pointer-events: none;
-  background: linear-gradient(90deg, var(--brand), transparent);
-}
-
-[data-special-titlebar='starsnow'] .topbar {
-  background: linear-gradient(180deg, rgba(11, 16, 32, 0.62), rgba(11, 16, 32, 0));
-}
-[data-special-titlebar='starsnow'] .win-btn {
-  color: var(--sn-ice);
-}
-[data-special-titlebar='starsnow'] .win-btn:hover {
-  color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 22%, transparent);
-}
-[data-special-titlebar='starsnow'] .win-btn.close:hover {
-  background: #c04048;
-  color: #fff;
-}
-
-/* ----------------------------------------------------------- focus ring */
-[data-special-focus-ring='starsnow'] :focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 18%, transparent);
-}
-
-/* ------------------------------------------------------- text selection */
-[data-special-text-accent='starsnow'] ::selection {
-  background: color-mix(in srgb, var(--brand) 45%, transparent);
-  color: var(--fg);
-}
-[data-special-text-accent='starsnow'] .about-link {
-  color: var(--brand);
-}
-[data-special-text-accent='starsnow'] .about-link:hover {
-  color: var(--brand-hover);
-}
-
-/* ---------------------------------------------------------------- toast */
-[data-special-toast='starsnow'] .toast {
-  border-color: rgba(125, 211, 252, 0.28);
-  box-shadow:
-    0 0 0 1px rgba(139, 124, 246, 0.15),
-    0 14px 36px rgba(0, 0, 0, 0.45),
-    0 0 26px rgba(139, 124, 246, 0.18);
-  animation: sn-toast-in 0.34s var(--sn-ease) both;
-}
-[data-special-toast='starsnow'] .toast.closing {
-  animation: sn-toast-out 0.2s var(--ease) both;
-}
-@keyframes sn-toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-@keyframes sn-toast-out {
-  to {
-    opacity: 0;
-    transform: translateY(6px) scale(0.96);
-  }
-}
-
-/* ----------------------------------------------------- page transitions */
-/* Only the page content animates. The rail, top bar and wallpaper used to
-   inherit the container's fade, so every page switch made the sidebar and the
-   background scrim blink out and back in. They now stay perfectly still. */
-[data-special-transition='starsnow'] .app-anim-run {
-  animation: none;
-}
-[data-special-transition='starsnow'] .app-anim-run .stage {
-  animation: sn-page-in 0.4s var(--sn-ease);
-}
-[data-special-transition='starsnow'] .app-anim-run .bg-layer,
-[data-special-transition='starsnow'] .app-anim-run .bg-scrim,
-[data-special-transition='starsnow'] .app-anim-run .rail,
-[data-special-transition='starsnow'] .app-anim-run .topbar {
-  animation: none;
-}
-[data-special-transition='starsnow'] .app-anim-run::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  pointer-events: none;
-  background:
-    radial-gradient(circle at 20% 18%, rgba(230, 246, 255, 0.3) 0 1px, transparent 2px),
-    radial-gradient(circle at 72% 62%, rgba(245, 212, 138, 0.35) 0 1px, transparent 2px),
-    radial-gradient(circle at 44% 82%, rgba(125, 211, 252, 0.3) 0 1px, transparent 2px);
-  background-size: 180px 180px, 240px 240px, 210px 210px;
-  animation: sn-star-wipe 0.5s ease-out both;
-}
-/* 霆骇列律 page switch: a quick thunder flash + frost shard sweep. */
-[data-special-transition='starsnow'] .app-anim-run::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  pointer-events: none;
-  background:
-    linear-gradient(112deg, transparent 42%, rgba(230, 246, 255, 0.26) 45%, transparent 48%),
-    linear-gradient(100deg, transparent 61%, color-mix(in srgb, var(--brand) 30%, transparent) 64%, transparent 67%),
-    linear-gradient(90deg, transparent 76%, rgba(230, 246, 255, 0.12) 78%, transparent 80%);
-  animation: sn-thunder-wipe 0.42s ease-out both;
-}
-/* Sliding only: an opacity animation on an ancestor of the glass surfaces makes
-   Chromium paint `backdrop-filter` late, so the page looked "unstyled" until
-   the fade finished. Transform keeps the frost / blur material live from frame
-   one. */
-@keyframes sn-page-in {
-  from {
-    transform: translateX(calc(var(--anim-x, 26px) * 1.2));
-  }
-  to {
-    transform: none;
-  }
-}
-@keyframes sn-star-wipe {
-  from {
-    opacity: 0;
-    transform: translateX(30px);
-  }
-  35% {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-    transform: none;
-  }
-}
-@keyframes sn-thunder-wipe {
-  from {
-    opacity: 0;
-    transform: translateX(-40px) skewX(-6deg);
-  }
-  22% {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
-    transform: translateX(60px) skewX(4deg);
-  }
-}
-
-/* -------------------------------------------------------------- sidebar */
-[data-special-sidebar='starsnow'] .rail {
-  background: linear-gradient(180deg, rgba(11, 16, 32, 0.6), rgba(11, 16, 32, 0.12));
-  box-shadow: inset -1px 0 rgba(125, 211, 252, 0.16);
-}
-[data-special-sidebar='starsnow'] .rail-glass {
-  background-image: linear-gradient(180deg, rgba(139, 124, 246, 0.16), rgba(125, 211, 252, 0.05));
-  border-right-color: rgba(125, 211, 252, 0.2);
-}
-[data-special-nav-selected='starsnow'] .rail-item.active::after {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  border-radius: 50%;
-  pointer-events: none;
-  background: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--brand) 22%, transparent),
-    transparent 68%
-  );
-}
-
-/* ----------------------------------------------------- update indicator */
-[data-special-update-indicator='starsnow'] .rail-update-dot {
-  background: var(--fg);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--fg) 60%, transparent);
-}
-.rail-update-critical {
-  position: absolute;
-  right: 1px;
-  top: -1px;
-  width: 13px;
-  height: 13px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--sn-gold, #f5d48a);
-  color: #1a1400;
-  font-size: 9px;
-  font-weight: 800;
-}
-.rail-update-icon {
-  position: relative;
-}
-
-/* ----------------------------------------------------------- game cards */
-[data-special-cards='starsnow'] .home-info {
-  border-color: rgba(125, 211, 252, 0.3);
-  box-shadow:
-    inset 0 0 0 1px rgba(139, 124, 246, 0.18),
-    0 18px 44px rgba(0, 0, 0, 0.35);
-}
-[data-special-cards='starsnow'] .game-chip {
-  border-color: rgba(125, 211, 252, 0.22);
-}
-[data-special-cards='starsnow'] .game-chip.active {
-  border-color: var(--brand);
-  box-shadow:
-    0 0 0 2px var(--brand-dim),
-    0 0 18px color-mix(in srgb, var(--brand) 35%, transparent);
-}
-[data-special-cards='starsnow'] .stat-card {
-  border-color: rgba(125, 211, 252, 0.2);
-}
-
-/* ---------------------------------------------------------- launch button */
-[data-special-launch-button='starsnow'] .start-btn:not(.stop):not(.update) {
-  /* White launch surface with a permanent, slow prismatic sheen. */
-  background-color: #f8fbff;
-  background-image: none;
-  color: #141a2b;
-  padding-left: 70px;
-  padding-right: 26px;
-  overflow: hidden;
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, #8b5cf6 28%, transparent),
-    0 10px 28px color-mix(in srgb, #8b5cf6 24%, transparent);
-}
-[data-special-launch-button='starsnow'] .start-btn:not(.stop):not(.update)::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0.94;
-  background:
-    radial-gradient(38% 55% at 18% 30%, rgba(139, 92, 246, 0.82), transparent 64%),
-    radial-gradient(44% 60% at 84% 18%, rgba(125, 211, 252, 0.74), transparent 66%),
-    radial-gradient(48% 64% at 62% 88%, rgba(240, 171, 252, 0.68), transparent 68%),
-    radial-gradient(34% 46% at 34% 72%, rgba(245, 212, 138, 0.36), transparent 66%);
-  background-size: 220% 220%;
-  background-position: 0% 40%, 100% 0%, 50% 100%, 30% 80%;
-  background-repeat: no-repeat;
-  filter: blur(8px) saturate(1.3);
-  animation: start-aurora 9s ease-in-out infinite alternate;
-}
-[data-special-launch-button='starsnow'] .start-btn:not(.stop):not(.update):hover {
-  background-color: #ffffff;
-}
-[data-special-launch-button='starsnow'] .start-label {
-  z-index: 3;
-}
-@keyframes start-aurora {
-  0% {
-    background-position: 0% 40%, 100% 0%, 50% 100%, 30% 80%;
-    filter: blur(8px) saturate(1.3) hue-rotate(0deg);
-  }
-  45% {
-    background-position: 70% 10%, 20% 70%, 90% 30%, 60% 20%;
-    filter: blur(10px) saturate(1.45) hue-rotate(20deg);
-  }
-  100% {
-    background-position: 100% 80%, 0% 30%, 20% 60%, 80% 10%;
-    filter: blur(8px) saturate(1.35) hue-rotate(-14deg);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-special-launch-button='starsnow'] .start-btn::before {
-    animation: none;
-  }
-}
-
-/* --------------------------------------------------------------- games bar */
-[data-special-games-bar='starsnow'] .games-collapser {
-  border-radius: 14px;
-  background: linear-gradient(180deg, rgba(11, 16, 32, 0.32), rgba(11, 16, 32, 0.04));
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent),
-    inset 0 0 18px color-mix(in srgb, var(--brand) 12%, transparent);
-  transition:
-    grid-template-columns 0.32s var(--ease),
-    opacity 0.24s var(--ease);
-}
-[data-special-games-bar='starsnow'] .games-collapser:not(.collapsed) {
-  animation: sn-shield-gather 0.32s var(--sn-ease);
-}
-@keyframes sn-shield-gather {
-  from {
-    opacity: 0.4;
-    transform: scaleX(0.98);
-    box-shadow:
-      0 0 0 1px transparent,
-      inset 0 0 0 transparent;
-  }
-}
-
-/* --------------------------------------------------------------- avatars */
-[data-special-avatars='starsnow'] .linked-cap {
-  border-color: rgba(125, 211, 252, 0.2);
-  box-shadow: inset 0 0 0 1px rgba(139, 124, 246, 0.12);
-}
-[data-special-avatars='starsnow'] .linked-cap.running {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--brand) 55%, transparent),
-    0 0 14px color-mix(in srgb, var(--brand) 35%, transparent);
-}
-[data-special-avatars='starsnow'] .linked-cap-dot {
-  background: var(--brand);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--brand) 85%, transparent);
-}
-
-/* ------------------------------------------------------------ empty states */
-[data-special-empty-state='starsnow'] .welcome,
-[data-special-empty-state='starsnow'] .empty,
-[data-special-empty-state='starsnow'] .settings-empty {
-  border-color: rgba(125, 211, 252, 0.22);
-  background-image:
-    radial-gradient(circle at 22% 24%, rgba(230, 246, 255, 0.16) 0 1px, transparent 2px),
-    radial-gradient(circle at 76% 70%, rgba(245, 212, 138, 0.18) 0 1px, transparent 2px);
-  background-size: 180px 180px, 220px 220px;
-}
-[data-special-empty-state='starsnow'] .empty-icon {
-  color: var(--brand);
-  text-shadow: 0 0 12px color-mix(in srgb, var(--brand) 50%, transparent);
-}
-
-/* -------------------------------------------------------------- update page */
-[data-special-update-page='starsnow'] .update-page .panel {
-  border-color: rgba(125, 211, 252, 0.22);
-  box-shadow: inset 0 0 0 1px rgba(139, 124, 246, 0.12);
-}
-[data-special-update-page='starsnow'] .update-page .progress-fill {
-  background: linear-gradient(
-    90deg,
-    var(--brand),
-    color-mix(in srgb, var(--brand) 55%, white)
-  );
-  box-shadow: 0 0 14px color-mix(in srgb, var(--brand) 45%, transparent);
-}
-[data-special-update-page='starsnow'] .update-page .dl-row-percent {
-  color: var(--brand);
-}
-.update-critical-hint {
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border: 1px solid rgba(245, 212, 138, 0.35);
-  border-radius: 10px;
-  background: rgba(245, 212, 138, 0.1);
-  color: var(--sn-gold, #f5d48a);
-  font-size: 12px;
-  line-height: 1.6;
-}
-.update-modal.is-critical {
-  border-color: rgba(245, 212, 138, 0.45);
-  box-shadow:
-    inset 0 0 0 1px rgba(139, 124, 246, 0.2),
-    0 0 28px rgba(139, 124, 246, 0.25);
-}
-
-/* --------------------------------------------------------- download overlay */
-[data-special-download-overlay='starsnow'] .dl-pop-glass,
-[data-special-download-overlay='starsnow'] .rail-pop {
-  border-color: color-mix(in srgb, var(--brand) 38%, transparent);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent),
-    0 14px 34px rgba(0, 0, 0, 0.45),
-    0 0 22px color-mix(in srgb, var(--brand) 22%, transparent);
-  animation: sn-orbit-in 0.2s var(--sn-ease) both;
-}
-@keyframes sn-orbit-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.96) rotate(-1deg);
-  }
-}
-
-/* ----------------------------------------------------------- download ring */
-/* The launch button's cap ring is the stock one; only the sidebar ring is
-   themed (shield + atom arc + black/white percentage). */
-[data-special-download-ring='starsnow'] .rail-ring-percent {
-  color: var(--fg);
-}
-
-/* ===================================================== 星轨手记 (mitia) */
-/* 星轨 is a cubist theme: every rounded rectangle control becomes a true
-   rectangle (the progress circle, switch knob and avatars stay round). */
-:is(
-    [data-special-theme~='mitia']
-  )
-  :is(
-    .start-btn,
-    .btn,
-    .game-chip,
-    .linked-cap,
-    .rail-thumb,
-    .home-info,
-    .panel,
-    .settings,
-    .modal,
-    .toast,
-    .seg,
-    .segmented,
-    .seg-thumb,
-    .tabs,
-    .tab,
-    .tab-thumb,
-    .input,
-    .select-trigger,
-    .select-menu,
-    .select-option,
-    .glass-pop,
-    .dl-pop-glass,
-    .rail-pop,
-    .launch-drawer,
-    .confirm-modal,
-    .color-trigger,
-    .games-collapser,
-    .games-toggle,
-    .switch-track,
-    .switch-knob,
-    .radio-dot,
-    .radio-knob,
-    .checkbox-box,
-    .linked-cap,
-    .linked-launch-pill,
-    .linked-thumb,
-    .wp-region-layer,
-    .wallpaper-switch,
-    .wp-btn,
-    .dl-pop,
-    .gallery-thumb,
-    .thumb-skeleton,
-    .viewer,
-    .viewer-bar,
-    .viewer-img,
-    .stat-card,
-    .playtime-pill,
-    .card,
-    .home-card,
-    .gacha-toast,
-    .game-add,
-    .rail-item,
-    .win-btn,
-    .modal-close,
-    .inline-edit-btn,
-    .ll-grip,
-    .path-field,
-    .path-field-icon,
-    .wl-thumb,
-    .hm-cell,
-    .launcher-icon,
-    .launcher-brand,
-    .crop-img,
-    .crop-box,
-    .drawer-opt,
-    .font-item,
-    .icon-picker-sm
-  ) {
-  border-radius: 0 !important;
-}
-[data-special-theme~='mitia'] .slider::-webkit-slider-thumb {
-  border-radius: 0 !important;
-}
-
-/* Mitia's four marks: the tilted cross star (selection / launch), the axes +
-   sine curve (progress / data), the molecule (connections) and the wireframe
-   cube held by two hands (the sidebar's selected item). */
-
-/* ------------------------------------------------ marks (shared shapes) */
-.star-cross {
-  display: block;
-  overflow: visible;
-  transform: rotate(-15deg);
-}
-.star-cross-bloom {
-  animation: mt-ink-breathe 9s ease-in-out infinite;
-}
-.star-cross-shape {
-  filter: drop-shadow(0 0 9px rgba(108, 75, 216, 0.55))
-    drop-shadow(0 0 3px rgba(232, 200, 122, 0.35));
-}
-/* Restrained gold light running along the star's outline (smooth band, no
-   dashes; motion comes from the SVG gradient). */
-.mitia-flow {
-  fill: none;
-  stroke: #e8c87a;
-  stroke-width: 1.1;
-  stroke-linejoin: round;
-  filter: drop-shadow(0 0 4px rgba(232, 200, 122, 0.55));
-}
-.star-cross-sheen {
-  mix-blend-mode: screen;
-}
-.star-cross-edge {
-  stroke-width: 0.9;
-  stroke-opacity: 0.65;
-}
-@keyframes mt-ink-breathe {
-  0%,
-  100% {
-    opacity: 0.72;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-/* A real 3D cube that never stops turning. */
-.cube3d {
-  display: block;
-  width: var(--cube-edge, 30px);
-  height: var(--cube-edge, 30px);
-  perspective: 340px;
-  pointer-events: none;
-  filter: drop-shadow(0 0 6px rgba(143, 227, 255, 0.28));
-}
-.cube3d-spin {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 100%;
-  transform-style: preserve-3d;
-  animation: cube3d-turn 12s linear infinite;
-}
-.cube3d-face {
-  position: absolute;
-  inset: 0;
-  border: 1px solid rgba(232, 200, 122, 0.62);
-  background: linear-gradient(135deg, rgba(167, 139, 250, 0.18), rgba(24, 16, 52, 0.42));
-  box-shadow: inset 0 0 10px rgba(143, 227, 255, 0.12);
-}
-.cube3d-front {
-  transform: translateZ(calc(var(--cube-edge) / 2));
-}
-.cube3d-back {
-  transform: rotateY(180deg) translateZ(calc(var(--cube-edge) / 2));
-}
-.cube3d-right {
-  transform: rotateY(90deg) translateZ(calc(var(--cube-edge) / 2));
-}
-.cube3d-left {
-  transform: rotateY(-90deg) translateZ(calc(var(--cube-edge) / 2));
-}
-.cube3d-top {
-  transform: rotateX(90deg) translateZ(calc(var(--cube-edge) / 2));
-}
-.cube3d-bottom {
-  transform: rotateX(-90deg) translateZ(calc(var(--cube-edge) / 2));
-}
-/* White triangle glyph on the front face (the name card's cube). */
-@keyframes cube3d-turn {
-  0% {
-    transform: rotateX(-16deg) rotateY(0deg) rotateZ(0deg);
-  }
-  35% {
-    transform: rotateX(22deg) rotateY(130deg) rotateZ(12deg);
-  }
-  70% {
-    transform: rotateX(-20deg) rotateY(250deg) rotateZ(-10deg);
-  }
-  100% {
-    transform: rotateX(-16deg) rotateY(360deg) rotateZ(0deg);
-  }
-}
-.rail-cube {
-  z-index: 1;
-}
-@media (prefers-reduced-motion: reduce) {
-  .cube3d-spin {
-    animation: none;
-    transform: rotateX(-18deg) rotateY(-32deg);
-  }
-}
-
-/* ---------------------------------------------------------------- rail */
-[data-special-sidebar='mitia'] .rail {
-  background:
-    linear-gradient(180deg, rgba(14, 20, 48, 0.94), rgba(14, 20, 48, 0.52) 58%, rgba(14, 20, 48, 0.9)),
-    repeating-linear-gradient(
-      180deg,
-      rgba(167, 139, 250, 0.08) 0 1px,
-      transparent 1px 40px
-    ),
-    repeating-linear-gradient(90deg, rgba(167, 139, 250, 0.05) 0 1px, transparent 1px 40px);
-  box-shadow: inset -1px 0 rgba(232, 200, 122, 0.24);
-}
-[data-special-sidebar='mitia'] .rail-glass {
-  background-color: var(--glass);
-  background-image: var(--glass-sheen, none),
-    linear-gradient(180deg, rgba(108, 75, 216, 0.22), rgba(143, 227, 255, 0.05));
-  background-size: 900px 900px, auto;
-  border-right-color: rgba(232, 200, 122, 0.28);
-}
-/* Decorative gold y-axis on the rail's right edge: an upward arrow, a
-   hairline and hand-placed ticks / glints (not a strict ruler). It sits on the
-   very edge so it meets the page-title x-axis at the corner. */
-[data-special-sidebar='mitia'] .rail::after {
-  content: '';
-  position: absolute;
-  top: 14px;
-  bottom: 14px;
-  right: 0;
-  width: 10px;
-  z-index: 4;
-  pointer-events: none;
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Cpath d='M4 0.6 7.4 7.4 0.6 7.4Z' fill='%23e8c87a' fill-opacity='0.9'/%3E%3C/svg%3E"),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='220'%3E%3Cg stroke='%23e8c87a' stroke-linecap='round'%3E%3Cline x1='6' y1='0' x2='6' y2='220' stroke-opacity='0.32' stroke-width='1.6'/%3E%3Cline x1='0' y1='28' x2='6' y2='28' stroke-opacity='0.7' stroke-width='1.4'/%3E%3Cline x1='2' y1='62' x2='6' y2='62' stroke-opacity='0.45' stroke-width='1.4'/%3E%3Cline x1='0' y1='96' x2='6' y2='96' stroke-opacity='0.85' stroke-width='1.8'/%3E%3Cline x1='3' y1='132' x2='6' y2='132' stroke-opacity='0.4' stroke-width='1.4'/%3E%3Cline x1='1' y1='168' x2='6' y2='168' stroke-opacity='0.65' stroke-width='1.4'/%3E%3Cline x1='4' y1='198' x2='6' y2='198' stroke-opacity='0.35' stroke-width='1.4'/%3E%3C/g%3E%3Ccircle cx='6' cy='45' r='1.4' fill='%23e8c87a' fill-opacity='0.8'/%3E%3Ccircle cx='6' cy='150' r='1.2' fill='%238fe3ff' fill-opacity='0.7'/%3E%3Ccircle cx='6' cy='182' r='1.3' fill='%23e8c87a' fill-opacity='0.6'/%3E%3C/svg%3E");
-  background-position: right 0 top 0, right 0 top 10px;
-  background-size: 8px 8px, 10px 220px;
-  background-repeat: no-repeat, repeat-y;
-}
-[data-special-nav-selected='mitia'] .rail-item.active::after {
-  content: '';
-  position: absolute;
-  inset: 4px;
-  border-radius: 6px;
-  pointer-events: none;
-  background: radial-gradient(circle, rgba(108, 75, 216, 0.28), transparent 72%);
-}
-/* The cube sits *behind* the glyph: the icon is inscribed in the wireframe. */
-[data-special-nav-selected='mitia'] .rail-item > svg {
-  position: relative;
-  z-index: 2;
-}
-
-/* -------------------------------------------------------- launch button */
-[data-special-launch-button='mitia'] .start-btn:not(.update):not(.stop) {
-  background: linear-gradient(135deg, #232a5c 0%, #3a2f78 56%, #4a3a92 100%);
-  color: var(--mt-paper, #f2eeff);
-  box-shadow:
-    0 12px 30px rgba(6, 8, 20, 0.5),
-    0 0 0 1px rgba(232, 200, 122, 0.3),
-    0 0 22px rgba(108, 75, 216, 0.32);
-}
-/* Apple-Music-like flowing light: soft gold / lilac / ice blobs drifting and
-   morphing behind the label — not a straight sweep. */
-[data-special-launch-button='mitia'] .start-btn:not(.update):not(.stop)::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0.92;
-  background:
-    radial-gradient(38% 58% at 18% 28%, rgba(232, 200, 122, 0.55), transparent 62%),
-    radial-gradient(44% 62% at 78% 18%, rgba(255, 243, 207, 0.42), transparent 64%),
-    radial-gradient(46% 64% at 62% 86%, rgba(167, 139, 250, 0.5), transparent 66%),
-    radial-gradient(34% 48% at 28% 74%, rgba(143, 227, 255, 0.28), transparent 68%);
-  background-size: 220% 220%;
-  background-repeat: no-repeat;
-  filter: blur(10px) saturate(1.25);
-  animation: mt-btn-aurora 11s ease-in-out infinite alternate;
-}
-@keyframes mt-btn-aurora {
-  0% {
-    background-position: 0% 40%, 100% 0%, 50% 100%, 30% 80%;
-    filter: blur(10px) saturate(1.25) hue-rotate(0deg);
-  }
-  45% {
-    background-position: 70% 10%, 20% 70%, 90% 30%, 60% 20%;
-    filter: blur(12px) saturate(1.4) hue-rotate(12deg);
-  }
-  100% {
-    background-position: 100% 80%, 0% 30%, 20% 60%, 80% 10%;
-    filter: blur(10px) saturate(1.3) hue-rotate(-10deg);
-  }
-}
-[data-special-launch-button='mitia'] .start-btn:not(.update):not(.stop) .start-label {
-  color: inherit;
-}
-[data-special-launch-button='mitia'] .start-btn:not(.update):not(.stop):hover {
-  background: linear-gradient(135deg, #2a3270 0%, #443689 56%, #5544a6 100%);
-  box-shadow:
-    0 12px 30px rgba(6, 8, 20, 0.5),
-    0 0 0 1px rgba(232, 200, 122, 0.45),
-    0 0 28px rgba(108, 75, 216, 0.45);
-}
-/* The ink star sits ON TOP of the pill: its arms cross the button's left edge. */
-[data-special-launch-button='mitia'] .start-atom {
-  left: -28px;
-  z-index: 3;
-}
-[data-special-launch-button='mitia'] .start-atom .star-cross {
-  transform: rotate(-15deg) scale(0.9);
-  /* The star breathes all the time, not only on hover. */
-  animation: mt-star-open 3.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-/* Energy spiral: hidden by default, appears and is sucked inwards on hover /
-   long press. */
-.star-spiral {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 240px;
-  height: 240px;
-  margin: -120px 0 0 -120px;
-  opacity: 0;
-  transform: scale(1.18);
-  transform-origin: 50% 50%;
-  pointer-events: none;
-  transition:
-    opacity 0.32s ease,
-    transform 0.45s ease;
-}
-/* The rotor keeps spinning while the bands are hidden, so leaving and
-   re-entering the button never restarts the rotation. */
-.star-spiral-rotor {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  animation: mt-spiral-spin 120s linear infinite;
-}
-.star-spiral path {
-  stroke: none;
-}
-.star-spiral {
-  filter: blur(0.35px) drop-shadow(0 0 6px rgba(232, 200, 122, 0.28));
-}
-[data-special-launch-button='mitia'] .start-wrap:hover .star-spiral,
-[data-special-launch-button='mitia'] .start-wrap:has(.start-btn:active) .star-spiral {
-  opacity: 1;
-  animation: mt-spiral-suck 3.8s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
-}
-@keyframes mt-spiral-spin {
-  to {
-    rotate: 360deg;
-  }
-}
-/* Seamless in/out breath (alternate) instead of a jump back to the start. */
-@keyframes mt-spiral-suck {
-  from {
-    transform: scale(1.1);
-  }
-  to {
-    transform: scale(0.9);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .star-spiral {
-    animation: none !important;
-  }
-}
-/* One slow breath per cycle: swell to 1.16× and settle back — no extra dip. */
-@keyframes mt-star-open {
-  0% {
-    transform: rotate(-15deg) scale(0.9);
-  }
-  50% {
-    transform: rotate(-15deg) scale(1.16);
-  }
-  100% {
-    transform: rotate(-15deg) scale(0.9);
-  }
-}
-
-/* ---------------------------------------- click / trail particles */
-.mitia-burst-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  pointer-events: none;
-  overflow: hidden;
-}
-.mitia-hold-star {
-  position: absolute;
-  width: 76px;
-  height: 76px;
-  margin: -38px 0 0 -38px;
-  filter: drop-shadow(0 0 10px rgba(108, 75, 216, 0.55))
-    drop-shadow(0 0 4px rgba(232, 200, 122, 0.4));
-  /* Open from a point, then breathe slowly while it is held. */
-  animation:
-    mitia-hold-open 0.34s cubic-bezier(0.34, 1.56, 0.64, 1) both,
-    mitia-hold-pulse 3.2s cubic-bezier(0.45, 0, 0.55, 1) 0.34s infinite;
-}
-.mitia-hold-star svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.mitia-hold-star.out {
-  animation: mitia-hold-out 0.24s ease-in forwards;
-}
-@keyframes mitia-hold-open {
-  0% {
-    opacity: 0;
-    transform: translate(0, 0) rotate(-15deg) scale(0.04);
-  }
-  70% {
-    opacity: 1;
-    transform: translate(0, 0) rotate(-15deg) scale(1.08);
-  }
-  100% {
-    opacity: 1;
-    transform: translate(0, 0) rotate(-15deg) scale(1);
-  }
-}
-/* Slow "swallow / spit" breathing: one swell per cycle, no extra dip. */
-@keyframes mitia-hold-pulse {
-  0% {
-    transform: translate(0, 0) rotate(-15deg) scale(1);
-  }
-  50% {
-    transform: translate(0, -2px) rotate(-15deg) scale(1.12);
-  }
-  100% {
-    transform: translate(0, 0) rotate(-15deg) scale(1);
-  }
-}
-@keyframes mitia-hold-out {
-  0% {
-    opacity: 1;
-    transform: translate(0, 0) rotate(-15deg) scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(0, 0) rotate(-15deg) scale(0.02);
-  }
-}
-.mitia-burst-molecule {
-  position: absolute;
-  width: 64px;
-  height: 32px;
-  margin: -16px 0 0 -32px;
-  animation: mitia-molecule-fly 1s cubic-bezier(0.16, 0.9, 0.3, 1) both;
-}
-/* Gold trail: a single SVG polyline (no canvas alpha stacking). */
-.mitia-gold-trail-svg {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 89;
-  pointer-events: none;
-  overflow: visible;
-  transition: opacity 0.24s ease-out;
-}
-.mitia-gold-canvas {
-  position: fixed;
-  inset: 0;
-  z-index: 89;
-  pointer-events: none;
-}
-/* Gold trail dot left behind while the hold star follows the pointer. */
-.mitia-gold-trail {
-  position: absolute;
-  width: 7px;
-  height: 7px;
-  margin: -3.5px 0 0 -3.5px;
-  border-radius: 50%;
-  background: radial-gradient(circle, #fff3cf, rgba(232, 200, 122, 0.55) 55%, transparent 72%);
-  box-shadow: 0 0 8px rgba(232, 200, 122, 0.55);
-  animation: mitia-gold-trail 0.62s ease-out both;
-}
-@keyframes mitia-gold-trail {
-  0% {
-    opacity: 0.9;
-    transform: scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(0.3);
-  }
-}
-.mitia-burst-molecule svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-@keyframes mitia-molecule-fly {
-  0% {
-    opacity: 0;
-    transform: scale(0.55) rotate(0deg);
-  }
-  18% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-    transform: translate(var(--dx, 0px), var(--dy, 0px)) scale(1.05) rotate(var(--rot, 0deg));
-  }
-}
-
-/* ------------------------------------------------ 星轨坍缩 launch effect */
-/* The warp itself is the black-hole shader (LaunchTransition mode 5); this is
-   only the star that sits on top of it. */
-.mitia-nova {
-  position: fixed;
-  inset: 0;
-  z-index: 92;
-  overflow: hidden;
-  pointer-events: none;
-}
-/* Launch variant of the energy bands: scaled up, spun fast and sucked into
-   the star, then gone. */
-.mitia-nova-spiral {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  z-index: 1;
-  width: 0;
-  height: 0;
-  opacity: 0;
-  animation: nova-spiral-burst 1.35s cubic-bezier(0.4, 0, 0.6, 1) forwards;
-}
-/* Molecule formulas dragged into the star, like the material texture. */
-.mitia-nova-molecule {
-  position: absolute;
-  z-index: 2;
-  pointer-events: none;
-  transform-origin: 50% 50%;
-  filter: drop-shadow(0 0 6px rgba(232, 200, 122, 0.35));
-  animation: nova-molecule-in 1.15s cubic-bezier(0.4, 0, 0.7, 1) both;
-}
-@keyframes nova-molecule-in {
-  0% {
-    opacity: 0;
-    transform: translate(0, 0) rotate(0deg) scale(1);
-  }
-  18% {
-    opacity: 0.95;
-  }
-  100% {
-    opacity: 0;
-    transform: translate(var(--dx), var(--dy)) rotate(var(--rot)) scale(0.12);
-    filter: blur(2px);
-  }
-}
-.mitia-nova-spiral .star-spiral {
-  opacity: 1 !important;
-  animation: mt-spiral-spin 5s linear infinite !important;
-}
-@keyframes nova-spiral-burst {
-  0% {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(9) rotate(0deg);
-  }
-  20% {
-    opacity: 1;
-  }
-  70% {
-    opacity: 0.9;
-  }
-  100% {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(1.4) rotate(200deg);
-  }
-}
-.mitia-nova-star {
-  position: absolute;
-  z-index: 4;
-  left: var(--nova-x, 50%);
-  top: var(--nova-y, 50%);
-  width: 88px;
-  height: 88px;
-  margin: -44px 0 0 -44px;
-  will-change: transform;
-  backface-visibility: hidden;
-  /* Only a moderate scale: the huge final cover is a cheap colour flood. */
-  animation: mitia-nova-star 1.05s cubic-bezier(0.42, 0, 0.8, 1) both;
-}
-.mitia-nova-star svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-@keyframes mitia-nova-star {
-  0% {
-    opacity: 1;
-    transform: rotate(-15deg) scale(1);
-  }
-  55% {
-    opacity: 1;
-    transform: rotate(-15deg) scale(5);
-  }
-  100% {
-    opacity: 0;
-    transform: rotate(-15deg) scale(9);
-  }
-}
-/* Solid ink flood that finishes the window cover without rasterising a
-   multi-thousand-pixel SVG (that was the late-phase stutter). */
-.mitia-nova-flood {
-  position: absolute;
-  z-index: 3;
-  border-radius: 50%;
-  background: radial-gradient(circle, #241a52 0%, #150e34 72%);
-  transform: translate(-50%, -50%) scale(0);
-  animation: nova-flood 0.65s cubic-bezier(0.4, 0, 0.6, 1) 0.72s forwards;
-}
-@keyframes nova-flood {
-  from {
-    transform: translate(-50%, -50%) scale(0);
-  }
-  to {
-    transform: translate(-50%, -50%) scale(1);
-  }
-}
-/* While the cap ring is shown the star keeps full opacity and re-centres on
-   the circle (54 px ring → centre 27 px from the wrap's left edge). */
-[data-special-launch-button='mitia'] .start-atom.has-progress {
-  left: -17px;
-}
-[data-special-launch-button='mitia'] .start-atom.has-progress .star-cross {
-  opacity: 1;
-}
-
-/* ------------------------------------------------------------- surfaces */
-[data-special-cards='mitia'] .home-info,
-[data-special-dialogs='mitia'] .modal,
-[data-special-forms='mitia'] .settings,
-[data-special-forms='mitia'] .panel,
-[data-special-dropdowns='mitia'] .select-menu,
-[data-special-dialogs='mitia'] .confirm-modal {
-  border-color: rgba(232, 200, 122, 0.26);
-  border-radius: 3px;
-  /* Molecule texture at its native 900 px scale; the tint stays `var(--glass)`
-     so the brightness / opacity sliders still apply. */
-  background-color: var(--glass);
-  background-image: var(--glass-sheen, none);
-  background-size: 900px 900px;
-  box-shadow:
-    inset 0 1px 0 rgba(232, 200, 122, 0.3),
-    inset 0 0 0 1px rgba(108, 75, 216, 0.16),
-    0 18px 40px rgba(6, 8, 20, 0.45);
-}
-/* The drawer floats over the page: a flat tint, no second material layer (that
-   would restart the texture and look discontinuous). */
-[data-special-drawer='mitia'] .launch-drawer,
-[data-special-drawer='mitia'] .drawer-scroll,
-[data-special-drawer='mitia'] .drawer-opt {
-  background-image: none !important;
-}
-[data-special-drawer='mitia'] .launch-drawer {
-  background-color: var(--glass) !important;
-  border-color: rgba(232, 200, 122, 0.32);
-  box-shadow: 0 18px 44px rgba(6, 8, 20, 0.55);
-}
-/* No material inside material: anything nested inside a material panel (the
-   module-management drawer, expanded settings groups, inner cards) drops the
-   texture and the backdrop blur, so the parent's pattern stays continuous. */
-:root[data-material='astral'] .settings :is(.glass, .panel, .collapse-inner, .settings-section, .module-panel, .row, .field, .range-row, .media-row, .settings, .launch-editor, .launch-editor--drawer),
-:root[data-material='astral'] .panel :is(.glass, .panel, .collapse-inner, .settings-section, .module-panel, .row, .field, .range-row, .media-row, .settings, .launch-editor),
-:root[data-material='astral'] .modal :is(.glass, .panel, .collapse-inner, .settings-section, .module-panel),
-:root[data-material='astral'] .glass-pop :is(.glass, .panel) {
-  background-image: none !important;
-  background-color: transparent !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  box-shadow: none !important;
-}
-[data-special-toast='mitia'] .toast {
-  border-color: rgba(232, 200, 122, 0.3);
-  background-color: var(--glass);
-  background-image: var(--glass-sheen, none);
-  background-size: 900px 900px;
-}
-
-/* -------------------------------------------------------------- accents */
-[data-special-text-accent='mitia'] ::selection {
-  background: rgba(108, 75, 216, 0.5);
-  color: #f2eeff;
-}
-[data-special-focus-ring='mitia'] :focus-visible {
-  outline-color: rgba(232, 200, 122, 0.8);
-}
-[data-special-tabs='mitia'] .tab.active,
-[data-special-segmented='mitia'] .seg.active {
-  box-shadow: inset 0 0 0 1px rgba(232, 200, 122, 0.34);
-}
-[data-special-switch='mitia'] .switch.on,
-[data-special-slider='mitia'] .slider-fill {
-  box-shadow: 0 0 12px rgba(232, 200, 122, 0.35);
-}
-[data-special-empty-state='mitia'] .empty-icon {
-  color: var(--mt-gold, #e8c87a);
-}
-[data-special-skeleton='mitia'] .skeleton {
-  background-image: linear-gradient(
-    90deg,
-    rgba(167, 139, 250, 0.08),
-    rgba(232, 200, 122, 0.14),
-    rgba(167, 139, 250, 0.08)
-  );
-}
-
-/* The grey page-title divider becomes a gold x-axis: hairline, ticks every
-   26 px and a right-pointing arrow. */
-[data-special-theme~='mitia'] .page-header {
-  position: relative;
-  border-bottom-color: transparent;
-}
-/* Analytic curve: y(x) = a*t*e^(-t) - L*(1 - e^(-t)), t = x/tau (a=900,
-   L=500, tau=60). Starts at 0, peaks ~80 px above the axis, then falls
-   monotonically towards a horizontal asymptote near the page bottom. */
-/* Analytic curve: y(x) = a*t*e^(-t) - L*(1 - e^(-t)), t = x/tau
-   (a=1126, L=563, tau=128): starts at 0, peaks ~120 px above the axis,
-   crosses the axis ~2.5x farther out, then falls towards the asymptote. */
-/* The curve lives on its own fixed layer: the stage clips its content, which
-   used to cut the peak off above the header. */
-.page-curve {
-  position: fixed;
-  left: 64px;
-  right: 0;
-  z-index: 3;
-  height: 710px;
-  pointer-events: none;
-  display: none;
-  background: url("data:image/svg+xml,%3Csvg xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' width%3D'600' height%3D'710' viewBox%3D'0 0 600 710' preserveAspectRatio%3D'none'%3E%3Cdefs%3E%3ClinearGradient id%3D'f' x1%3D'0' y1%3D'0' x2%3D'1' y2%3D'0'%3E%3Cstop offset%3D'0' stop-color%3D'%238f7cf0' stop-opacity%3D'0.30'%2F%3E%3Cstop offset%3D'0.45' stop-color%3D'%236c4bd8' stop-opacity%3D'0.09'%2F%3E%3Cstop offset%3D'0.85' stop-color%3D'%236c4bd8' stop-opacity%3D'0.04'%2F%3E%3Cstop offset%3D'1' stop-color%3D'%236c4bd8' stop-opacity%3D'0'%2F%3E%3C%2FlinearGradient%3E%3ClinearGradient id%3D's' x1%3D'0' y1%3D'0' x2%3D'1' y2%3D'0'%3E%3Cstop offset%3D'0' stop-color%3D'%238fe3ff'%2F%3E%3Cstop offset%3D'0.45' stop-color%3D'%23a78bfa'%2F%3E%3Cstop offset%3D'0.8' stop-color%3D'%23e8c87a'%2F%3E%3Cstop offset%3D'0.93' stop-color%3D'%23e8c87a' stop-opacity%3D'0.55'%2F%3E%3Cstop offset%3D'1' stop-color%3D'%23e8c87a' stop-opacity%3D'0'%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Cpath d%3D'M0 130 L1 125.65 L2 121.41 L3 117.26 L4 113.22 L5 109.27 L6 105.42 L7 101.66 L8 98 L9 94.43 L10 90.95 L11 87.57 L12 84.27 L13 81.06 L14 77.93 L15 74.9 L16 71.94 L17 69.07 L18 66.29 L19 63.58 L20 60.95 L21 58.41 L22 55.94 L23 53.54 L24 51.23 L25 48.99 L26 46.82 L27 44.72 L28 42.7 L29 40.75 L30 38.86 L31 37.05 L32 35.3 L33 33.62 L34 32.01 L35 30.46 L36 28.98 L37 27.56 L38 26.2 L39 24.9 L40 23.66 L41 22.49 L42 21.37 L43 20.31 L44 19.3 L45 18.36 L46 17.47 L47 16.63 L48 15.85 L49 15.12 L50 14.44 L51 13.82 L52 13.24 L53 12.72 L54 12.24 L55 11.82 L56 11.44 L57 11.11 L58 10.82 L59 10.58 L60 10.39 L61 10.24 L62 10.13 L63 10.07 L64 10.05 L65 10.07 L66 10.13 L67 10.23 L68 10.37 L69 10.55 L70 10.77 L71 11.03 L72 11.33 L73 11.66 L74 12.03 L75 12.43 L76 12.87 L77 13.34 L78 13.85 L79 14.39 L80 14.96 L81 15.56 L82 16.2 L83 16.87 L84 17.56 L85 18.29 L86 19.05 L87 19.84 L88 20.65 L89 21.49 L90 22.37 L91 23.26 L92 24.19 L93 25.14 L94 26.12 L95 27.12 L96 28.14 L97 29.2 L98 30.27 L99 31.37 L100 32.49 L101 33.63 L102 34.8 L103 35.99 L104 37.2 L105 38.43 L106 39.68 L107 40.95 L108 42.24 L109 43.55 L110 44.88 L111 46.23 L112 47.59 L113 48.98 L114 50.38 L115 51.8 L116 53.23 L117 54.69 L118 56.15 L119 57.64 L120 59.14 L121 60.65 L122 62.18 L123 63.73 L124 65.28 L125 66.86 L126 68.44 L127 70.04 L128 71.65 L129 73.28 L130 74.91 L131 76.56 L132 78.22 L133 79.89 L134 81.58 L135 83.27 L136 84.98 L137 86.69 L138 88.42 L139 90.15 L140 91.9 L141 93.65 L142 95.41 L143 97.19 L144 98.97 L145 100.76 L146 102.55 L147 104.36 L148 106.17 L149 107.99 L150 109.82 L151 111.65 L152 113.49 L153 115.34 L154 117.2 L155 119.06 L156 120.92 L157 122.79 L158 124.67 L159 126.55 L160 128.44 L161 130.33 L162 132.23 L163 134.13 L164 136.04 L165 137.95 L166 139.87 L167 141.78 L168 143.71 L169 145.63 L170 147.56 L171 149.49 L172 151.43 L173 153.36 L174 155.3 L175 157.25 L176 159.19 L177 161.14 L178 163.09 L179 165.04 L180 166.99 L181 168.95 L182 170.9 L183 172.86 L184 174.82 L185 176.78 L186 178.74 L187 180.7 L188 182.66 L189 184.62 L190 186.59 L191 188.55 L192 190.51 L193 192.47 L194 194.44 L195 196.4 L196 198.36 L197 200.32 L198 202.28 L199 204.24 L200 206.2 L201 208.16 L202 210.12 L203 212.08 L204 214.03 L205 215.99 L206 217.94 L207 219.89 L208 221.84 L209 223.79 L210 225.73 L211 227.68 L212 229.62 L213 231.56 L214 233.5 L215 235.43 L216 237.37 L217 239.3 L218 241.23 L219 243.15 L220 245.08 L221 247 L222 248.92 L223 250.83 L224 252.74 L225 254.65 L226 256.56 L227 258.46 L228 260.36 L229 262.26 L230 264.15 L231 266.04 L232 267.93 L233 269.81 L234 271.69 L235 273.57 L236 275.44 L237 277.31 L238 279.17 L239 281.03 L240 282.89 L241 284.74 L242 286.59 L243 288.44 L244 290.28 L245 292.11 L246 293.95 L247 295.78 L248 297.6 L249 299.42 L250 301.23 L251 303.04 L252 304.85 L253 306.65 L254 308.45 L255 310.24 L256 312.03 L257 313.81 L258 315.59 L259 317.37 L260 319.14 L261 320.9 L262 322.66 L263 324.42 L264 326.17 L265 327.91 L266 329.65 L267 331.39 L268 333.12 L269 334.84 L270 336.56 L271 338.28 L272 339.99 L273 341.69 L274 343.39 L275 345.08 L276 346.77 L277 348.46 L278 350.14 L279 351.81 L280 353.48 L281 355.14 L282 356.8 L283 358.45 L284 360.1 L285 361.74 L286 363.38 L287 365.01 L288 366.63 L289 368.25 L290 369.87 L291 371.47 L292 373.08 L293 374.68 L294 376.27 L295 377.86 L296 379.44 L297 381.01 L298 382.58 L299 384.15 L300 385.71 L301 387.26 L302 388.81 L303 390.35 L304 391.89 L305 393.42 L306 394.95 L307 396.47 L308 397.98 L309 399.49 L310 400.99 L311 402.49 L312 403.98 L313 405.47 L314 406.95 L315 408.43 L316 409.9 L317 411.36 L318 412.82 L319 414.27 L320 415.72 L321 417.16 L322 418.59 L323 420.02 L324 421.45 L325 422.87 L326 424.28 L327 425.69 L328 427.09 L329 428.49 L330 429.88 L331 431.26 L332 432.64 L333 434.01 L334 435.38 L335 436.75 L336 438.1 L337 439.45 L338 440.8 L339 442.14 L340 443.47 L341 444.8 L342 446.13 L343 447.44 L344 448.76 L345 450.06 L346 451.36 L347 452.66 L348 453.95 L349 455.24 L350 456.51 L351 457.79 L352 459.06 L353 460.32 L354 461.58 L355 462.83 L356 464.07 L357 465.31 L358 466.55 L359 467.78 L360 469 L361 470.22 L362 471.44 L363 472.64 L364 473.85 L365 475.04 L366 476.24 L367 477.42 L368 478.6 L369 479.78 L370 480.95 L371 482.12 L372 483.28 L373 484.43 L374 485.58 L375 486.73 L376 487.86 L377 489 L378 490.13 L379 491.25 L380 492.37 L381 493.48 L382 494.59 L383 495.69 L384 496.79 L385 497.88 L386 498.97 L387 500.05 L388 501.13 L389 502.2 L390 503.27 L391 504.33 L392 505.39 L393 506.44 L394 507.48 L395 508.53 L396 509.56 L397 510.59 L398 511.62 L399 512.64 L400 513.66 L401 514.67 L402 515.68 L403 516.68 L404 517.68 L405 518.67 L406 519.66 L407 520.64 L408 521.62 L409 522.59 L410 523.56 L411 524.53 L412 525.49 L413 526.44 L414 527.39 L415 528.34 L416 529.28 L417 530.21 L418 531.14 L419 532.07 L420 532.99 L421 533.91 L422 534.82 L423 535.73 L424 536.63 L425 537.53 L426 538.43 L427 539.32 L428 540.2 L429 541.08 L430 541.96 L431 542.83 L432 543.7 L433 544.56 L434 545.42 L435 546.27 L436 547.12 L437 547.97 L438 548.81 L439 549.65 L440 550.48 L441 551.31 L442 552.13 L443 552.95 L444 553.77 L445 554.58 L446 555.39 L447 556.19 L448 556.99 L449 557.79 L450 558.58 L451 559.36 L452 560.15 L453 560.92 L454 561.7 L455 562.47 L456 563.23 L457 564 L458 564.76 L459 565.51 L460 566.26 L461 567.01 L462 567.75 L463 568.49 L464 569.22 L465 569.95 L466 570.68 L467 571.4 L468 572.12 L469 572.84 L470 573.55 L471 574.26 L472 574.96 L473 575.66 L474 576.36 L475 577.05 L476 577.74 L477 578.42 L478 579.1 L479 579.78 L480 580.46 L481 581.13 L482 581.79 L483 582.46 L484 583.12 L485 583.77 L486 584.43 L487 585.07 L488 585.72 L489 586.36 L490 587 L491 587.64 L492 588.27 L493 588.9 L494 589.52 L495 590.14 L496 590.76 L497 591.37 L498 591.98 L499 592.59 L500 593.2 L501 593.8 L502 594.4 L503 594.99 L504 595.58 L505 596.17 L506 596.75 L507 597.34 L508 597.91 L509 598.49 L510 599.06 L511 599.63 L512 600.19 L513 600.76 L514 601.32 L515 601.87 L516 602.43 L517 602.98 L518 603.52 L519 604.07 L520 604.61 L521 605.14 L522 605.68 L523 606.21 L524 606.74 L525 607.27 L526 607.79 L527 608.31 L528 608.82 L529 609.34 L530 609.85 L531 610.36 L532 610.86 L533 611.37 L534 611.87 L535 612.36 L536 612.86 L537 613.35 L538 613.84 L539 614.32 L540 614.8 L541 615.28 L542 615.76 L543 616.24 L544 616.71 L545 617.18 L546 617.64 L547 618.11 L548 618.57 L549 619.03 L550 619.48 L551 619.94 L552 620.39 L553 620.84 L554 621.28 L555 621.72 L556 622.16 L557 622.6 L558 623.04 L559 623.47 L560 623.9 L561 624.33 L562 624.75 L563 625.18 L564 625.6 L565 626.02 L566 626.43 L567 626.84 L568 627.25 L569 627.66 L570 628.07 L571 628.47 L572 628.87 L573 629.27 L574 629.67 L575 630.06 L576 630.46 L577 630.85 L578 631.23 L579 631.62 L580 632 L581 632.38 L582 632.76 L583 633.14 L584 633.51 L585 633.88 L586 634.25 L587 634.62 L588 634.99 L589 635.35 L590 635.71 L591 636.07 L592 636.43 L593 636.78 L594 637.13 L595 637.48 L596 637.83 L597 638.18 L598 638.52 L599 638.86 L600 639.21 L600 130 L0 130 Z' fill%3D'url(%23f)'%2F%3E%3Cpath d%3D'M0 130 L1 125.65 L2 121.41 L3 117.26 L4 113.22 L5 109.27 L6 105.42 L7 101.66 L8 98 L9 94.43 L10 90.95 L11 87.57 L12 84.27 L13 81.06 L14 77.93 L15 74.9 L16 71.94 L17 69.07 L18 66.29 L19 63.58 L20 60.95 L21 58.41 L22 55.94 L23 53.54 L24 51.23 L25 48.99 L26 46.82 L27 44.72 L28 42.7 L29 40.75 L30 38.86 L31 37.05 L32 35.3 L33 33.62 L34 32.01 L35 30.46 L36 28.98 L37 27.56 L38 26.2 L39 24.9 L40 23.66 L41 22.49 L42 21.37 L43 20.31 L44 19.3 L45 18.36 L46 17.47 L47 16.63 L48 15.85 L49 15.12 L50 14.44 L51 13.82 L52 13.24 L53 12.72 L54 12.24 L55 11.82 L56 11.44 L57 11.11 L58 10.82 L59 10.58 L60 10.39 L61 10.24 L62 10.13 L63 10.07 L64 10.05 L65 10.07 L66 10.13 L67 10.23 L68 10.37 L69 10.55 L70 10.77 L71 11.03 L72 11.33 L73 11.66 L74 12.03 L75 12.43 L76 12.87 L77 13.34 L78 13.85 L79 14.39 L80 14.96 L81 15.56 L82 16.2 L83 16.87 L84 17.56 L85 18.29 L86 19.05 L87 19.84 L88 20.65 L89 21.49 L90 22.37 L91 23.26 L92 24.19 L93 25.14 L94 26.12 L95 27.12 L96 28.14 L97 29.2 L98 30.27 L99 31.37 L100 32.49 L101 33.63 L102 34.8 L103 35.99 L104 37.2 L105 38.43 L106 39.68 L107 40.95 L108 42.24 L109 43.55 L110 44.88 L111 46.23 L112 47.59 L113 48.98 L114 50.38 L115 51.8 L116 53.23 L117 54.69 L118 56.15 L119 57.64 L120 59.14 L121 60.65 L122 62.18 L123 63.73 L124 65.28 L125 66.86 L126 68.44 L127 70.04 L128 71.65 L129 73.28 L130 74.91 L131 76.56 L132 78.22 L133 79.89 L134 81.58 L135 83.27 L136 84.98 L137 86.69 L138 88.42 L139 90.15 L140 91.9 L141 93.65 L142 95.41 L143 97.19 L144 98.97 L145 100.76 L146 102.55 L147 104.36 L148 106.17 L149 107.99 L150 109.82 L151 111.65 L152 113.49 L153 115.34 L154 117.2 L155 119.06 L156 120.92 L157 122.79 L158 124.67 L159 126.55 L160 128.44 L161 130.33 L162 132.23 L163 134.13 L164 136.04 L165 137.95 L166 139.87 L167 141.78 L168 143.71 L169 145.63 L170 147.56 L171 149.49 L172 151.43 L173 153.36 L174 155.3 L175 157.25 L176 159.19 L177 161.14 L178 163.09 L179 165.04 L180 166.99 L181 168.95 L182 170.9 L183 172.86 L184 174.82 L185 176.78 L186 178.74 L187 180.7 L188 182.66 L189 184.62 L190 186.59 L191 188.55 L192 190.51 L193 192.47 L194 194.44 L195 196.4 L196 198.36 L197 200.32 L198 202.28 L199 204.24 L200 206.2 L201 208.16 L202 210.12 L203 212.08 L204 214.03 L205 215.99 L206 217.94 L207 219.89 L208 221.84 L209 223.79 L210 225.73 L211 227.68 L212 229.62 L213 231.56 L214 233.5 L215 235.43 L216 237.37 L217 239.3 L218 241.23 L219 243.15 L220 245.08 L221 247 L222 248.92 L223 250.83 L224 252.74 L225 254.65 L226 256.56 L227 258.46 L228 260.36 L229 262.26 L230 264.15 L231 266.04 L232 267.93 L233 269.81 L234 271.69 L235 273.57 L236 275.44 L237 277.31 L238 279.17 L239 281.03 L240 282.89 L241 284.74 L242 286.59 L243 288.44 L244 290.28 L245 292.11 L246 293.95 L247 295.78 L248 297.6 L249 299.42 L250 301.23 L251 303.04 L252 304.85 L253 306.65 L254 308.45 L255 310.24 L256 312.03 L257 313.81 L258 315.59 L259 317.37 L260 319.14 L261 320.9 L262 322.66 L263 324.42 L264 326.17 L265 327.91 L266 329.65 L267 331.39 L268 333.12 L269 334.84 L270 336.56 L271 338.28 L272 339.99 L273 341.69 L274 343.39 L275 345.08 L276 346.77 L277 348.46 L278 350.14 L279 351.81 L280 353.48 L281 355.14 L282 356.8 L283 358.45 L284 360.1 L285 361.74 L286 363.38 L287 365.01 L288 366.63 L289 368.25 L290 369.87 L291 371.47 L292 373.08 L293 374.68 L294 376.27 L295 377.86 L296 379.44 L297 381.01 L298 382.58 L299 384.15 L300 385.71 L301 387.26 L302 388.81 L303 390.35 L304 391.89 L305 393.42 L306 394.95 L307 396.47 L308 397.98 L309 399.49 L310 400.99 L311 402.49 L312 403.98 L313 405.47 L314 406.95 L315 408.43 L316 409.9 L317 411.36 L318 412.82 L319 414.27 L320 415.72 L321 417.16 L322 418.59 L323 420.02 L324 421.45 L325 422.87 L326 424.28 L327 425.69 L328 427.09 L329 428.49 L330 429.88 L331 431.26 L332 432.64 L333 434.01 L334 435.38 L335 436.75 L336 438.1 L337 439.45 L338 440.8 L339 442.14 L340 443.47 L341 444.8 L342 446.13 L343 447.44 L344 448.76 L345 450.06 L346 451.36 L347 452.66 L348 453.95 L349 455.24 L350 456.51 L351 457.79 L352 459.06 L353 460.32 L354 461.58 L355 462.83 L356 464.07 L357 465.31 L358 466.55 L359 467.78 L360 469 L361 470.22 L362 471.44 L363 472.64 L364 473.85 L365 475.04 L366 476.24 L367 477.42 L368 478.6 L369 479.78 L370 480.95 L371 482.12 L372 483.28 L373 484.43 L374 485.58 L375 486.73 L376 487.86 L377 489 L378 490.13 L379 491.25 L380 492.37 L381 493.48 L382 494.59 L383 495.69 L384 496.79 L385 497.88 L386 498.97 L387 500.05 L388 501.13 L389 502.2 L390 503.27 L391 504.33 L392 505.39 L393 506.44 L394 507.48 L395 508.53 L396 509.56 L397 510.59 L398 511.62 L399 512.64 L400 513.66 L401 514.67 L402 515.68 L403 516.68 L404 517.68 L405 518.67 L406 519.66 L407 520.64 L408 521.62 L409 522.59 L410 523.56 L411 524.53 L412 525.49 L413 526.44 L414 527.39 L415 528.34 L416 529.28 L417 530.21 L418 531.14 L419 532.07 L420 532.99 L421 533.91 L422 534.82 L423 535.73 L424 536.63 L425 537.53 L426 538.43 L427 539.32 L428 540.2 L429 541.08 L430 541.96 L431 542.83 L432 543.7 L433 544.56 L434 545.42 L435 546.27 L436 547.12 L437 547.97 L438 548.81 L439 549.65 L440 550.48 L441 551.31 L442 552.13 L443 552.95 L444 553.77 L445 554.58 L446 555.39 L447 556.19 L448 556.99 L449 557.79 L450 558.58 L451 559.36 L452 560.15 L453 560.92 L454 561.7 L455 562.47 L456 563.23 L457 564 L458 564.76 L459 565.51 L460 566.26 L461 567.01 L462 567.75 L463 568.49 L464 569.22 L465 569.95 L466 570.68 L467 571.4 L468 572.12 L469 572.84 L470 573.55 L471 574.26 L472 574.96 L473 575.66 L474 576.36 L475 577.05 L476 577.74 L477 578.42 L478 579.1 L479 579.78 L480 580.46 L481 581.13 L482 581.79 L483 582.46 L484 583.12 L485 583.77 L486 584.43 L487 585.07 L488 585.72 L489 586.36 L490 587 L491 587.64 L492 588.27 L493 588.9 L494 589.52 L495 590.14 L496 590.76 L497 591.37 L498 591.98 L499 592.59 L500 593.2 L501 593.8 L502 594.4 L503 594.99 L504 595.58 L505 596.17 L506 596.75 L507 597.34 L508 597.91 L509 598.49 L510 599.06 L511 599.63 L512 600.19 L513 600.76 L514 601.32 L515 601.87 L516 602.43 L517 602.98 L518 603.52 L519 604.07 L520 604.61 L521 605.14 L522 605.68 L523 606.21 L524 606.74 L525 607.27 L526 607.79 L527 608.31 L528 608.82 L529 609.34 L530 609.85 L531 610.36 L532 610.86 L533 611.37 L534 611.87 L535 612.36 L536 612.86 L537 613.35 L538 613.84 L539 614.32 L540 614.8 L541 615.28 L542 615.76 L543 616.24 L544 616.71 L545 617.18 L546 617.64 L547 618.11 L548 618.57 L549 619.03 L550 619.48 L551 619.94 L552 620.39 L553 620.84 L554 621.28 L555 621.72 L556 622.16 L557 622.6 L558 623.04 L559 623.47 L560 623.9 L561 624.33 L562 624.75 L563 625.18 L564 625.6 L565 626.02 L566 626.43 L567 626.84 L568 627.25 L569 627.66 L570 628.07 L571 628.47 L572 628.87 L573 629.27 L574 629.67 L575 630.06 L576 630.46 L577 630.85 L578 631.23 L579 631.62 L580 632 L581 632.38 L582 632.76 L583 633.14 L584 633.51 L585 633.88 L586 634.25 L587 634.62 L588 634.99 L589 635.35 L590 635.71 L591 636.07 L592 636.43 L593 636.78 L594 637.13 L595 637.48 L596 637.83 L597 638.18 L598 638.52 L599 638.86 L600 639.21' fill%3D'none' stroke%3D'url(%23s)' stroke-width%3D'2' stroke-linecap%3D'round'%2F%3E%3C%2Fsvg%3E")
-    left bottom / 100% 710px no-repeat;
-  animation: mt-curve-draw 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-[data-special-theme~='mitia'] .page-curve {
-  display: block;
-}
-/* Decorative gold x-axis: hairline + uneven ticks / glints (not a ruler),
-   extended left to the rail so it meets the vertical axis at the corner. */
-[data-special-theme~='mitia'] .page-header::after {
-  content: '';
-  position: absolute;
-  left: -30px;
-  right: 0;
-  bottom: 0;
-  height: 9px;
-  pointer-events: none;
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Cpath d='M0.6 0.6 8.4 4.5 0.6 8.4Z' fill='%23e8c87a' fill-opacity='0.9'/%3E%3C/svg%3E"),
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='9'%3E%3Cg stroke='%23e8c87a' stroke-linecap='round'%3E%3Cline x1='0' y1='4.5' x2='260' y2='4.5' stroke-opacity='0.32' stroke-width='1.6'/%3E%3Cline x1='34' y1='4.5' x2='34' y2='8' stroke-opacity='0.65' stroke-width='1.4'/%3E%3Cline x1='72' y1='4.5' x2='72' y2='6.5' stroke-opacity='0.45' stroke-width='1.4'/%3E%3Cline x1='108' y1='4.5' x2='108' y2='9' stroke-opacity='0.8' stroke-width='1.8'/%3E%3Cline x1='150' y1='4.5' x2='150' y2='6' stroke-opacity='0.5' stroke-width='1.4'/%3E%3Cline x1='196' y1='4.5' x2='196' y2='8' stroke-opacity='0.6' stroke-width='1.4'/%3E%3Cline x1='232' y1='4.5' x2='232' y2='6.5' stroke-opacity='0.4' stroke-width='1.4'/%3E%3C/g%3E%3Ccircle cx='90' cy='7' r='1.1' fill='%23e8c87a' fill-opacity='0.7'/%3E%3Ccircle cx='172' cy='7' r='1' fill='%238fe3ff' fill-opacity='0.6'/%3E%3C/svg%3E");
-  background-position: right 0 top 0, left top 0;
-  background-size: 9px 9px, 260px 9px;
-  background-repeat: no-repeat, repeat-x;
-}
-/* Page switch = the axis draws left→right and the sine is plotted with it. */
-[data-special-transition='mitia'] .app-anim-run .page-header::after {
-  animation: mt-axis-draw 0.95s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-@keyframes mt-axis-draw {
-  from {
-    clip-path: inset(0 100% 0 0);
-  }
-  to {
-    clip-path: inset(0 0 0 0);
-  }
-}
-@keyframes mt-curve-draw {
-  from {
-    clip-path: inset(0 100% 0 0);
-  }
-  to {
-    clip-path: inset(0 0 0 0);
-  }
-}
-
-/* ------------------------------------------------------------ transition */
-[data-special-transition='mitia'] .app-anim-run {
-  animation: none;
-}
-[data-special-transition='mitia'] .app-anim-run .stage {
-  animation: mt-page-in 0.36s var(--mt-ease, cubic-bezier(0.22, 1, 0.36, 1));
-}
-[data-special-transition='mitia'] .app-anim-run .bg-layer,
-[data-special-transition='mitia'] .app-anim-run .bg-scrim,
-[data-special-transition='mitia'] .app-anim-run .rail,
-[data-special-transition='mitia'] .app-anim-run .topbar {
-  animation: none;
-}
-@keyframes mt-page-in {
-  from {
-    transform: translateX(calc(var(--anim-x, 26px) * 0.7));
-  }
-  to {
-    transform: none;
-  }
 }
 
 /* ------------------------------------------------ critical update blocker */
@@ -7276,247 +5511,6 @@ textarea:focus-visible {
   margin-top: 16px;
 }
 
-/* ---------------------------------------------------------------- dialogs */
-[data-special-dialogs='starsnow'] .modal {
-  border-color: rgba(125, 211, 252, 0.35);
-  animation: sn-shield-open 0.32s var(--sn-ease) both;
-}
-[data-special-dialogs='starsnow'] .modal.closing {
-  animation: sn-shield-close 0.2s var(--ease) both;
-}
-[data-special-dialogs='starsnow'] .modal-mask {
-  background: radial-gradient(circle at 50% 45%, rgba(11, 16, 32, 0.2), rgba(6, 8, 12, 0.55));
-}
-@keyframes sn-shield-open {
-  from {
-    opacity: 0;
-    transform: scale(0.9);
-    filter: blur(6px);
-  }
-  60% {
-    opacity: 1;
-  }
-  to {
-    opacity: 1;
-    transform: none;
-    filter: none;
-  }
-}
-@keyframes sn-shield-close {
-  to {
-    opacity: 0;
-    transform: scale(0.94);
-    filter: blur(4px);
-  }
-}
-
-/* ------------------------------------------------------------------ forms */
-[data-special-forms='starsnow'] .field,
-[data-special-forms='starsnow'] .settings-row {
-  border-color: rgba(125, 211, 252, 0.12);
-}
-[data-special-forms='starsnow'] .method-card {
-  border-color: rgba(125, 211, 252, 0.2);
-}
-
-/* -------------------------------------------------------------- dropdowns */
-[data-special-dropdowns='starsnow'] .select-menu {
-  border-color: rgba(125, 211, 252, 0.35);
-  box-shadow:
-    0 0 0 1px rgba(139, 124, 246, 0.15),
-    0 16px 40px rgba(0, 0, 0, 0.45),
-    0 0 20px rgba(139, 124, 246, 0.2);
-  animation: sn-orbit-in 0.18s var(--sn-ease) both;
-}
-[data-special-dropdowns='starsnow'] .select-menu.closing {
-  animation: sn-frost-fold 0.15s var(--ease) both;
-}
-[data-special-dropdowns='starsnow'] .select-option.active {
-  background: var(--brand-dim);
-  color: var(--fg);
-  box-shadow: inset 0 0 0 1px var(--brand-line);
-}
-@keyframes sn-frost-fold {
-  to {
-    opacity: 0;
-    transform: translateY(-4px) scaleY(0.9);
-  }
-}
-
-/* ----------------------------------------------------------------- drawer */
-[data-special-drawer='starsnow'] .launch-drawer {
-  border-color: rgba(125, 211, 252, 0.35);
-  animation: sn-drawer-in 0.24s var(--sn-ease) both;
-}
-[data-special-drawer='starsnow'] .launch-drawer.closing {
-  animation: sn-frost-fold 0.16s var(--ease) both;
-}
-[data-special-drawer='starsnow'] .drawer-opt[data-active='true'] {
-  background-color: var(--brand);
-  background-image: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.18),
-    rgba(255, 255, 255, 0) 55%
-  );
-  color: var(--on-brand);
-}
-@keyframes sn-drawer-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px) rotate(-0.6deg);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-/* -------------------------------------------------------------- segmented */
-[data-special-segmented='starsnow'] .segmented {
-  border-color: color-mix(in srgb, var(--brand) 26%, transparent);
-}
-[data-special-segmented='starsnow'] .seg-thumb {
-  background-color: var(--brand);
-  background-image: linear-gradient(
-    110deg,
-    rgba(255, 255, 255, 0.22),
-    rgba(255, 255, 255, 0) 46%,
-    rgba(255, 255, 255, 0.08) 68%,
-    transparent
-  );
-  box-shadow: 0 0 14px color-mix(in srgb, var(--brand) 38%, transparent);
-}
-[data-special-segmented='starsnow'] .seg.active {
-  color: var(--on-brand);
-  text-shadow: 0 0 8px color-mix(in srgb, var(--on-brand) 45%, transparent);
-}
-
-/* ----------------------------------------------------------------- slider */
-/* Only the thumb changes: the numeric value and the track keep their stock look. */
-[data-special-slider='starsnow'] .slider::-webkit-slider-thumb {
-  border: none;
-  border-radius: 0;
-  background: var(--brand);
-  clip-path: polygon(
-    29.3% 0,
-    70.7% 0,
-    100% 29.3%,
-    100% 70.7%,
-    70.7% 100%,
-    29.3% 100%,
-    0 70.7%,
-    0 29.3%
-  );
-  box-shadow: 0 0 10px color-mix(in srgb, var(--brand) 55%, transparent);
-}
-
-/* ----------------------------------------------------------------- switch */
-[data-special-switch='starsnow'] .switch-track[data-on='true'] {
-  background-color: var(--brand);
-  background-image: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.18),
-    rgba(255, 255, 255, 0) 55%
-  );
-  box-shadow: 0 0 12px color-mix(in srgb, var(--brand) 38%, transparent);
-}
-[data-special-switch='starsnow'] .switch-knob {
-  clip-path: polygon(50% 0%, 93% 25%, 93% 75%, 50% 100%, 7% 75%, 7% 25%);
-  border-radius: 3px;
-  background: var(--on-brand);
-}
-
-/* ------------------------------------------------------------------- tabs */
-[data-special-tabs='starsnow'] .tab-thumb {
-  background-color: var(--brand);
-  background-image: linear-gradient(
-    110deg,
-    rgba(255, 255, 255, 0.22),
-    rgba(255, 255, 255, 0) 46%,
-    rgba(255, 255, 255, 0.08) 68%,
-    transparent
-  );
-  box-shadow: 0 0 14px color-mix(in srgb, var(--brand) 38%, transparent);
-}
-[data-special-tabs='starsnow'] .tab.active {
-  color: var(--on-brand);
-  text-shadow: 0 0 8px color-mix(in srgb, var(--on-brand) 45%, transparent);
-}
-
-/* ----------------------------------------------------------------- inputs */
-/* Inputs keep the stock border; the theme only adds the sweep effect. */
-:root[data-special-theme~='starsnow'] .input,
-:root[data-special-theme~='starsnow'] .select,
-:root[data-special-theme~='starsnow'] .select-trigger,
-:root[data-special-theme~='starsnow'] .inline-edit-input {
-  border-color: var(--line);
-}
-:root[data-special-theme~='starsnow'] .input:focus,
-:root[data-special-theme~='starsnow'] .select:focus,
-:root[data-special-theme~='starsnow'] .inline-edit-input:focus,
-:root[data-special-theme~='starsnow'] .select-trigger.open {
-  border-color: var(--line-strong);
-  box-shadow: none;
-  outline: none;
-}
-
-/* ---------------------------------------------------------------- gallery */
-[data-special-gallery='starsnow'] .gallery-thumb {
-  border-color: color-mix(in srgb, var(--brand) 22%, transparent);
-}
-[data-special-gallery='starsnow'] .gallery-thumb:hover {
-  border-color: var(--brand);
-  box-shadow:
-    0 0 0 1px var(--brand-dim),
-    0 14px 30px rgba(0, 0, 0, 0.4),
-    0 0 22px color-mix(in srgb, var(--brand) 24%, transparent);
-}
-[data-special-gallery='starsnow'] .gallery-page .panel {
-  border-color: color-mix(in srgb, var(--brand) 20%, transparent);
-}
-
-/* --------------------------------------------------------------- skeleton */
-[data-special-skeleton='starsnow'] .thumb-skeleton {
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--brand) 22%, transparent) 45%,
-    color-mix(in srgb, var(--brand) 10%, transparent) 60%,
-    transparent 100%
-  );
-  background-color: color-mix(in srgb, var(--brand) 6%, transparent);
-  background-size: 200% 100%;
-  animation: sn-skeleton 1.4s ease-in-out infinite;
-}
-@keyframes sn-skeleton {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
-}
-
-/* Page-switch motion stops while the user asked for less motion. */
 @media (prefers-reduced-motion: reduce) {
-  .app-anim-run .stage,
-  [data-special-transition='starsnow'] .app-anim-run .stage,
-  [data-special-transition='mitia'] .app-anim-run .stage {
-    animation: none;
-  }
-  /* Leaving a wipe's `both` fill in place would freeze it over the page, so
-     remove the decorative layers entirely while motion is reduced. */
-  [data-special-transition='starsnow'] .app-anim-run::before,
-  [data-special-transition='starsnow'] .app-anim-run::after {
-    animation: none;
-    display: none;
-  }
-  [data-special-theme~='mitia'] .page-curve,
-  [data-special-transition='mitia'] .app-anim-run .page-header::after {
-    animation: none;
-  }
-  .atom-orbit,
-  .atom-shield-frame {
-    animation: none;
-  }
+  .app-anim-run .stage { animation: none; }
 }

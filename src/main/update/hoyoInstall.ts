@@ -4,11 +4,23 @@ import { isFileSystemRoot } from '../services/directoryPath'
 import { optionalText } from './hoyoFiles'
 import type { HoYoGame } from './hoyoplay'
 
-export const GAME_BIZ: Record<HoYoGame, string> = { genshin: 'hk4e_cn', starrail: 'hkrpg_cn', zzz: 'nap_cn' }
+/**
+ * CN HoYoPlay identities. Petit Planet (星布谷地) is `hyg_cn` with
+ * `PetitPlanet.exe`, per getGameConfigs observed 2026-12-02 from
+ * launcher_id `jGHBHlcOq1`. The global biz is not accepted, so a CN install
+ * cannot update from the global build.
+ */
+export const GAME_BIZ: Record<HoYoGame, string> = {
+  genshin: 'hk4e_cn',
+  starrail: 'hkrpg_cn',
+  zzz: 'nap_cn',
+  petitplanet: 'hyg_cn'
+}
 const executables: Record<HoYoGame, string[]> = {
   genshin: ['YuanShen.exe', 'GenshinImpact.exe'],
   starrail: ['StarRail.exe'],
-  zzz: ['ZenlessZoneZero.exe']
+  zzz: ['ZenlessZoneZero.exe'],
+  petitplanet: ['PetitPlanet.exe']
 }
 
 export async function readIni(dir: string): Promise<Map<string, string>> {

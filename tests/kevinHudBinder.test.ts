@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { compileTheme } from '../src/main/services/themePackage'
+import { updateHudTheme } from '../src/main/services/themeHudSkin'
 import {
   DEFAULT_KEVIN_HUD,
   normalizeKevinHudConfig,
@@ -114,6 +116,7 @@ class FakeHudWindow implements KevinHudWindowSink {
   readonly events: string[] = []
   readonly frames: KevinHudFrame[] = []
   readonly displayHints: (KevinHudDisplayHint | null)[] = []
+  readonly topOrderAssertions: Array<boolean | undefined> = []
   closeCalls = 0
   sendCalls = 0
   measure?: (frame: KevinHudFrame) => { x: number; y: number; width: number; height: number }
@@ -130,6 +133,11 @@ class FakeHudWindow implements KevinHudWindowSink {
     this.sendCalls += 1
     this.frames.push(frame)
     return true
+  }
+
+  assertTopOrder(repaint?: boolean): void {
+    this.events.push('assertTopOrder')
+    this.topOrderAssertions.push(repaint)
   }
 
   close(): void {
@@ -346,6 +354,18 @@ function prepareApp(test: Harness, appId = 'app-1'): Promise<boolean> {
 }
 
 describe('Kevin HUD launch binder', () => {
+  it('releases an active overlay and restores its absorbed launcher when the owning extension stops', async () => {
+    const test = harness({ apps: [appEntry('app-1')] })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({senderId: 11, windowId: 7, runtimeKey:'app-1', reducedMotion:true})).toBe(true)
+    await settle()
+    expect(test.main.isVisible()).toBe(false)
+    await test.controller.dispose(true)
+    expect(test.window.isOpen()).toBe(false)
+    expect(test.showMainWindow).toHaveBeenCalledTimes(1)
+    expect(await prepareApp(test)).toBe(false)
+  })
   it('commits only from the same sender/window, exactly once', async () => {
     const test = harness({
       apps: [appEntry('app-1', {}, normalizeKevinHudConfig({
@@ -739,6 +759,9 @@ describe('Kevin HUD launch binder', () => {
     expect(targetWindowRect).toHaveBeenCalledTimes(2)
     expect(test.window.events.filter((event) => event === 'display')).toHaveLength(2)
     expect(test.window.displayHints[1]?.gameWindowRect).toEqual(secondRect)
+    // A game-screen placement already re-asserts through display(); it must not
+    // add a duplicate on-demand topmost recovery.
+    expect(test.window.topOrderAssertions).toHaveLength(0)
 
     currentRect = { x: 3840, y: 0, width: 1920, height: 1080 }
     await test.clock.advance(1_000)
@@ -749,6 +772,195 @@ describe('Kevin HUD launch binder', () => {
     await test.clock.advance(3_000)
     await settle()
     expect(targetWindowRect).toHaveBeenCalledTimes(2)
+    await test.controller.dispose()
+  })
+
+  it('recovers the primary-monitor HUD when the real fullscreen HWND arrives late or resizes', async () => {
+    let currentRect: { x: number; y: number; width: number; height: number } | null = null
+    const targetWindowRect = vi.fn(async () => currentRect)
+    const metrics: KevinHudMetricsBridge = {
+      sync: vi.fn(),
+      start: vi.fn(),
+      sample: vi.fn(async () => ({ sessionTime: '0:00:03' })),
+      values: () => ({}),
+      targetWindowRect,
+      stop: vi.fn(async () => undefined)
+    }
+    const resident = normalizeKevinHudConfig({
+      ...DEFAULT_KEVIN_HUD,
+      alwaysVisible: true,
+      monitor: 'primary',
+      sampleSeconds: 1,
+      metrics: ['sessionTime']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { kevinHud: resident })],
+      metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+
+    // A primary-monitor HUD has no game-screen placement measurement.
+    expect(targetWindowRect).not.toHaveBeenCalled()
+    await test.clock.advance(2_000)
+    await test.clock.advance(1_000)
+    await settle()
+    expect(targetWindowRect).toHaveBeenCalledTimes(1)
+    expect(test.window.topOrderAssertions).toHaveLength(0)
+
+    // The real game HWND appears only after the HUD is already monitoring.
+    currentRect = { x: 0, y: 0, width: 1280, height: 720 }
+    await test.clock.advance(3_000)
+    await settle()
+    expect(targetWindowRect).toHaveBeenCalledTimes(2)
+    expect(test.window.topOrderAssertions).toEqual([true])
+
+    // The same HWND on the next cadence must not repeat layer work.
+    await test.clock.advance(3_000)
+    await settle()
+    expect(targetWindowRect).toHaveBeenCalledTimes(3)
+    expect(test.window.topOrderAssertions).toHaveLength(1)
+
+    // Windowed -> true fullscreen is the transition that used to leave the HUD
+    // behind the game until the user switched applications.
+    currentRect = { x: 0, y: 0, width: 1920, height: 1080 }
+    await test.clock.advance(3_000)
+    await settle()
+    expect(test.window.topOrderAssertions).toHaveLength(2)
+
+    // Editing HUD settings while it is visible keeps the session; the next
+    // external fullscreen transition is still recovered.
+    expect(test.controller.updateLive('app-1', {
+      ...resident,
+      width: 500
+    })).toBe(true)
+    await settle()
+    expect(test.window.isOpen()).toBe(true)
+    currentRect = { x: 0, y: 0, width: 2560, height: 1440 }
+    await test.clock.advance(3_000)
+    await settle()
+    expect(test.window.topOrderAssertions).toHaveLength(3)
+    expect(test.window.events.filter((event) => event === 'display')).toHaveLength(1)
+    await test.controller.dispose()
+  })
+
+  it('keeps the HUD through rapid process-confirmation changes and recovers on the late game window', async () => {
+    let currentRect: { x: number; y: number; width: number; height: number } | null = null
+    const metrics: KevinHudMetricsBridge = {
+      sync: vi.fn(),
+      start: vi.fn(),
+      sample: vi.fn(async () => ({ sessionTime: '0:00:03' })),
+      values: () => ({}),
+      targetWindowRect: vi.fn(async () => currentRect),
+      stop: vi.fn(async () => undefined)
+    }
+    const resident = normalizeKevinHudConfig({
+      ...DEFAULT_KEVIN_HUD,
+      alwaysVisible: true,
+      monitor: 'primary',
+      sampleSeconds: 1,
+      metrics: ['sessionTime']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { kevinHud: resident })],
+      metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+    await test.clock.advance(2_000)
+    await test.clock.advance(1_000)
+    await settle()
+
+    // A launcher wrapper can become unconfirmed or briefly empty while the real
+    // game process is still being identified. Presence alone must keep the
+    // HUD session alive, not close and recreate the window.
+    test.runtime.updatePids('app-1', [])
+    await settle()
+    expect(test.window.isOpen()).toBe(true)
+    expect(test.window.closeCalls).toBe(0)
+    test.runtime.updatePids('app-1', [456], 456)
+    await settle()
+    // The real game process is now the verified identity: that hand-off earns
+    // one recovery even before the HWND measurement cadence runs.
+    expect(test.window.topOrderAssertions).toEqual([true])
+
+    currentRect = { x: 0, y: 0, width: 1920, height: 1080 }
+    await test.clock.advance(3_000)
+    await settle()
+
+    expect(test.window.isOpen()).toBe(true)
+    expect(test.window.closeCalls).toBe(0)
+    expect(test.window.topOrderAssertions).toEqual([true, true])
+    await test.controller.dispose()
+  })
+
+  it('drops pending topmost recovery after the game closes quickly', async () => {
+    let currentRect: { x: number; y: number; width: number; height: number } | null = {
+      x: 0,
+      y: 0,
+      width: 1920,
+      height: 1080
+    }
+    const targetWindowRect = vi.fn(async () => currentRect)
+    const metrics: KevinHudMetricsBridge = {
+      sync: vi.fn(),
+      start: vi.fn(),
+      sample: vi.fn(async () => ({ sessionTime: '0:00:03' })),
+      values: () => ({}),
+      targetWindowRect,
+      stop: vi.fn(async () => undefined)
+    }
+    const resident = normalizeKevinHudConfig({
+      ...DEFAULT_KEVIN_HUD,
+      alwaysVisible: true,
+      monitor: 'primary',
+      sampleSeconds: 1,
+      metrics: ['sessionTime']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { kevinHud: resident })],
+      metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+    await test.clock.advance(2_000)
+    await test.clock.advance(1_000)
+    await settle()
+    expect(test.window.topOrderAssertions).toEqual([true])
+
+    test.runtime.remove('app-1')
+    await settle()
+    await test.clock.advance(10)
+    await settle()
+    expect(test.window.isOpen()).toBe(false)
+    const measured = targetWindowRect.mock.calls.length
+    const recovered = test.window.topOrderAssertions.length
+    currentRect = { x: 0, y: 0, width: 1280, height: 720 }
+    await test.clock.advance(10_000)
+    await settle()
+    expect(targetWindowRect).toHaveBeenCalledTimes(measured)
+    expect(test.window.topOrderAssertions).toHaveLength(recovered)
     await test.controller.dispose()
   })
 
@@ -1137,6 +1349,35 @@ describe('Kevin HUD live settings', () => {
 })
 
 describe('Kevin HUD preview and ready boundary', () => {
+  it('refreshes a stationary preview when its skin module disappears or returns', async () => {
+    const id = 'sample.hud'
+    const pack = compileTheme(new Map([
+      ['manifest.json', Buffer.from(JSON.stringify({schemaVersion: 2, minLauncherVersion: '1.0.0',
+        id, name: '墨色', version: '1.0.0', author: 'tester', license: 'MIT', capabilities: ['hud']}))],
+      ['hud/skin.json', Buffer.from('{"color":"#446688"}')]
+    ]), '3.0.0')
+    const available = {packs: [pack], safe: false}
+    updateHudTheme(available)
+    const test = harness({apps: [appEntry('app-1')]})
+    try {
+      await test.controller.preview('app-1', {skin: id})
+      await settle()
+      expect(test.controller.getLatestHudFrame()?.themeSkin?.accent).toBe('#446688')
+      const sent = test.window.sendCalls
+      updateHudTheme(available)
+      expect(test.window.sendCalls).toBe(sent)
+      updateHudTheme(available, {version: 1, instances: {}, disabledPacks: [id]})
+      expect(test.window.sendCalls).toBe(sent + 1)
+      expect(test.controller.getLatestHudFrame()?.themeSkin).toBeUndefined()
+      updateHudTheme(available)
+      expect(test.window.sendCalls).toBe(sent + 2)
+      expect(test.controller.getLatestHudFrame()?.themeSkin?.accent).toBe('#446688')
+    } finally {
+      await test.controller.dispose()
+      updateHudTheme({packs: [], safe: false})
+    }
+  })
+
   it('normalizes preview input and uses the selected app, not renderer paths', async () => {
     const test = harness({ apps: [appEntry('app-1')] })
     await test.controller.preview('app-1', {

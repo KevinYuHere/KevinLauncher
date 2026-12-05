@@ -21,5 +21,5 @@ export function usePreparedWallpaper(source: string | null, w: number, h: number
     display?.image.retain()
     return () => display?.image.release()
   }, [display])
-  return display
+  return display?.source === source ? display : null
 }

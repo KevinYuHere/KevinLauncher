@@ -4,21 +4,21 @@
   <head>
     <meta charset="utf-8" />
     <meta content="width=device-width, initial-scale=1" name="viewport" />
-    <meta content="#102b49" name="theme-color" />
+    <meta content="#050a12" name="theme-color" />
     <title>视觉与主题展厅 · KevinLauncher</title>
-    <meta content="在线体验玻璃材质、双层视差、HUD 模拟与主题包。" name="description" />
+    <meta content="在线体验数据骇客主题、玻璃材质、双层视差、HUD 模拟与扩展包。" name="description" />
     <meta content="website" property="og:type" />
     <meta content="视觉与主题展厅 · KevinLauncher" property="og:title" />
-    <meta content="在线体验玻璃材质、双层视差、HUD 模拟与主题包。" property="og:description" />
+    <meta content="在线体验数据骇客主题、玻璃材质、双层视差、HUD 模拟与扩展包。" property="og:description" />
     <meta content="https://kevinyuhere.github.io/KevinLauncher/showcase/" property="og:url" />
     <meta content="https://kevinyuhere.github.io/KevinLauncher/assets/launcher-share.jpg" property="og:image" />
     <meta content="1200" property="og:image:width" />
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="../assets/icon.png" rel="icon" />
-    <script src="../assets/theme.js"></script>
-    <link href="../assets/site.css?v=2" rel="stylesheet" />
-    <link href="../assets/layout.css?v=2" rel="stylesheet" />
+    <script src="../assets/theme.js?v=3"></script>
+    <link href="../assets/site.css?v=3" rel="stylesheet" />
+    <link href="../assets/layout.css?v=3" rel="stylesheet" />
   </head>
   <body data-page="showcase">
     <a class="skip" href="#main">跳到正文</a>
@@ -44,9 +44,7 @@
               <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
             </button>
             <div class="popover" hidden="" id="theme-panel">
-              <span>网站主题</span><button data-theme-choice="blue"><i></i>启动器蓝</button
-              ><button data-theme-choice="winter"><i></i>凛冬霜冕</button
-              ><button data-theme-choice="orbit"><i></i>星轨手记</button
+              <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
             </div>
           </div>
@@ -75,7 +73,7 @@
     <main id="main" tabindex="-1">
       <header class="page-head wrap">
         <h1>视觉与主题展厅</h1>
-        <p>切换材质、拖动视差滑块，或试试游戏启动时的 HUD。</p>
+        <p>切换材质、拖动视差滑块，看看数据骇客主题与游戏启动时的 HUD。</p>
       </header>
       <section class="wrap lab-layout">
         <div class="demo-main card">
@@ -126,7 +124,7 @@
         </div>
         <div class="card" id="hud-lab">
           <h2>灵动 HUD</h2>
-          <p>启动后观察窗口收束和指标播报。再次点击可以重播。</p>
+          <p>启动后观察窗口收束和指标播报。HUD 皮肤按应用选择，演示使用默认外观。</p>
           <div class="hud-demo">
             <div class="miniwin"><i></i><i></i><i></i></div>
             <div aria-live="polite" class="hud"><i></i><b>KEVIN HUD</b><span>就绪</span></div>
@@ -140,21 +138,20 @@
         <div class="section-top">
           <div><h2>主题陈列室</h2></div>
         </div>
-        <div class="theme-gallery" data-skin="winter" id="theme-gallery">
+        <div class="theme-gallery" data-skin="signal" id="theme-gallery">
           <div aria-hidden="true" class="gallery-art">
             <div class="gallery-ellipse"></div>
             <div class="gallery-gem"></div>
-            <div class="snowfield"></div>
           </div>
           <div class="gallery-copy">
-            <h3 id="skin-title">凛冬霜冕</h3>
-            <p id="skin-desc">冰晶折射与细雪。</p>
+            <h3 id="skin-title">数据骇客</h3>
+            <p id="skin-desc">直角信号甲板、固定码雨与可切方向的扫页码雨；HUD 可换码雨或发光条。</p>
             <a
               class="text-link"
               download=""
-              href="../assets/downloads/official.frostcrown.kltheme"
+              href="../assets/downloads/creators.signal-deck.kltheme"
               id="skin-link"
-              >下载主题范例
+              ><span id="skin-link-label">下载数据骇客</span>
               <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#download"></use></svg
             ></a>
           </div>
@@ -194,7 +191,7 @@
         </div>
       </div>
     </footer>
-    <script src="../assets/site.js" type="module"></script>
-    <script src="../assets/lab.js" type="module"></script>
+    <script src="../assets/site.js?v=3" type="module"></script>
+    <script src="../assets/lab.js?v=3" type="module"></script>
   </body>
 </html>

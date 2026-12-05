@@ -5,7 +5,8 @@ import type { AppUpdateDelta, AppUpdateInfo, AppUpdateState, AppUpdateStatus } f
 import { compareVersions, isNewerVersion, pickNewestVersion } from '@shared/version'
 import { downloadPayload, extractPayload, verifyPayloadDownload } from './updateDownload'
 import { applyAppDelta } from './appUpdateDelta'
-import { backupUserData, estimateBackupBytes, requireBackup } from './dataBackup'
+import { backupUserData, requireBackup } from './dataBackup'
+import { estimateDataCopyBytes } from './dataDir'
 import {
   deltaAssetName,
   installerAssetName,
@@ -30,11 +31,13 @@ import {
 } from './appActivation'
 import { requireDiskSpace } from './diskSpace'
 import { recordVersionedInstallation } from './install'
-import { writeFileAtomic } from './atomicFile'
+import { renameWithRetry, writeFileAtomic } from './atomicFile'
 import { flushBeforeShutdown } from './shutdown'
 import { markQuitting } from './behavior'
 import { log } from './logger'
 import { launcherEntryPath, trialBuild } from './buildIdentity'
+import { wallpaperHostPresent, WALLPAPER_HOST_PROTOCOL } from './wallpaperHost'
+import { validateWallpaperHost } from './wallpaperModels'
 
 /** Owner/repository used for release checks (public GitHub API). */
 export const GITHUB_REPO = 'KevinYuHere/KevinLauncher'
@@ -423,7 +426,11 @@ async function needsFullInstaller(info: AppUpdateInfo): Promise<boolean> {
   if (info.electronVersion !== process.versions.electron) return true
   try {
     const contents = await fs.readFile(join(process.resourcesPath, 'release-compatibility.json'), 'utf8')
-    return !isHotUpdateCompatible(parseUpdateCompatibility(JSON.parse(contents)), info.compatibility)
+    if (!isHotUpdateCompatible(parseUpdateCompatibility(JSON.parse(contents)), info.compatibility)) return true
+    if (info.compatibility && info.compatibility.installProtocol >= WALLPAPER_HOST_PROTOCOL) {
+      await validateWallpaperHost(process.resourcesPath)
+    }
+    return false
   } catch {
     return true
   }
@@ -432,15 +439,29 @@ async function needsFullInstaller(info: AppUpdateInfo): Promise<boolean> {
 
 /** List response shared by both channels; the list order is publication time. */
 async function fetchReleaseList(): Promise<GitHubRelease[] | null> {
-  const response = await fetch(RELEASES_LIST_API, {
-    headers: { accept: 'application/vnd.github+json', 'user-agent': USER_AGENT },
-    signal: AbortSignal.timeout(20_000)
-  })
-  if (response.status === 404) return null
-  if (!response.ok) throw new Error(`GitHub 返回 HTTP ${response.status}`)
-  const list: unknown = await response.json()
-  if (!Array.isArray(list)) throw new Error('GitHub 发布列表格式无效')
-  return list as GitHubRelease[]
+  const releases: GitHubRelease[] = []
+  const signal = AbortSignal.timeout(20_000)
+  let url = RELEASES_LIST_API
+  const visited = new Set<string>()
+  for (;;) {
+    visited.add(url)
+    const response = await fetch(url, {
+      headers: { accept: 'application/vnd.github+json', 'user-agent': USER_AGENT }, signal
+    })
+    if (response.status === 404 && !releases.length) return null
+    if (!response.ok) throw new Error(`GitHub 返回 HTTP ${response.status}`)
+    const list: unknown = await response.json()
+    if (!Array.isArray(list)) throw new Error('GitHub 发布列表格式无效')
+    releases.push(...list)
+    const next = /<([^>]+)>;\s*rel="next"/i.exec(response.headers.get('link') ?? '')?.[1]
+    if (!next) return releases
+    // GitHub may use the numeric repository ID in pagination links. Keep the
+    // configured repository endpoint and copy only the page query.
+    const page = new URL(next).searchParams.get('page')
+    if (!page || !/^[1-9]\d*$/.test(page)) throw new Error('GitHub 发布列表分页无效')
+    url = RELEASES_LIST_API + '?page=' + page
+    if (visited.has(url)) throw new Error('GitHub 发布列表分页重复')
+  }
 }
 
 /**
@@ -600,6 +621,35 @@ function normalizeChannelState(state: Partial<ChannelState> | undefined, channel
 }
 
 export class AppUpdateChecker {
+  /** Old clients can apply an app ZIP without knowing about the shared host resources. */
+  async needsHostCompletion(): Promise<boolean> {
+    return app.isPackaged && !(await wallpaperHostPresent(process.resourcesPath))
+  }
+
+  async completeHost(): Promise<void> {
+    if (!(await this.needsHostCompletion()) || this.running) return
+    const transfer=this.pendingDataTransfer()
+    if(transfer) {
+      void transfer.catch(()=>{})
+      throw Error('数据正在迁移或启动器正在关闭，请稍后重试')
+    }
+    this.running=true
+    const version=this.current(), controller=new AbortController()
+    this.controller=controller
+    this.pendingVersion=version
+    this.patch({phase:'downloading',version,critical:false,percent:0,message:'正在查询本版本完整安装包…',error:undefined})
+    try {
+      const info=await refreshManifest(version)
+      controller.signal.throwIfAborted()
+      if(info.version!==version || !hasVerifiedInstaller(info)) throw Error('此版本缺少可验证的完整安装包，请运行本地完整安装包')
+      this.taskInfo={...info,critical:false}
+      await this.run(this.taskInfo,controller,true)
+    } catch(error) {
+      this.patch(controller.signal.aborted?{phase:'paused',message:'已暂停'}:
+        {phase:'error',message:'无法取得本版本安装包',error:(error as Error).message})
+      if(!controller.signal.aborted) throw error
+    } finally {this.running=false;this.pendingVersion=undefined}
+  }
   constructor(
     private readonly pendingDataTransfer: () => Promise<void> | undefined = () => undefined,
     private readonly withUpdateBackup: (
@@ -1102,6 +1152,10 @@ export class AppUpdateChecker {
 
   /** Begins the upgrade, or resumes a paused download. */
   begin(retry = false, info = this.state.phase === 'error' ? this.taskInfo ?? this.info : this.info): void {
+    if(this.state.phase==='error' && this.state.version===this.current() && (!info || info.version===this.current())) {
+      void this.completeHost().catch(error=>log('appUpdate: '+String(error)))
+      return
+    }
     if (!info || this.running || info.version === this.rejectedVersion || !SAFE_VERSION.test(info.version) ||
         !isNewerVersion(info.version, this.current())) return
     // Beta releases are always the installer-only path and never critical.
@@ -1157,6 +1211,7 @@ export class AppUpdateChecker {
     if (phase === 'downloading') {
       this.controller?.abort()
     } else if (phase === 'paused' || phase === 'error') {
+      if(this.state.version===this.current()) {void this.completeHost().catch(error=>log('appUpdate: '+String(error)));return}
       this.begin(false, this.taskInfo)
     }
   }
@@ -1228,7 +1283,7 @@ export class AppUpdateChecker {
     return delta
   }
 
-  private async run(info: AppUpdateInfo, controller: AbortController): Promise<void> {
+  private async run(info: AppUpdateInfo, controller: AbortController, completeHost=false): Promise<void> {
     const staging = join(app.getPath('userData'), 'update-staging', info.version)
     const archive = join(staging, 'app.zip')
     let awaitingSave = false
@@ -1237,11 +1292,11 @@ export class AppUpdateChecker {
       // A cached check from an older build may contain incomplete metadata.
       // Get the same version's metadata again before selecting an install mode.
       const beta = isBetaVersion(info.version)
-      let useInstaller = await needsFullInstaller(info)
+      let useInstaller = completeHost || await needsFullInstaller(info)
       if (!hasVerifiedMetadata(info, useInstaller)) {
         const fresh = await refreshManifest(info.version)
         info = { ...fresh, critical: beta ? false : info.critical || fresh.critical }
-        useInstaller = await needsFullInstaller(info)
+        useInstaller = completeHost || await needsFullInstaller(info)
         if (!hasVerifiedMetadata(info, useInstaller)) {
           throw new Error(beta
             ? '当前运行库无法使用该 Beta 更新，且发布缺少已校验的安装包'
@@ -1289,7 +1344,7 @@ export class AppUpdateChecker {
         await this.applyHotUpdate(deltaArchive ?? archive, info, delta, staging, controller)
       }, async () => {
         await requireDiskSpace([
-          { path: data, bytes: await estimateBackupBytes(data) },
+          { path: data, bytes: await estimateDataCopyBytes(data) },
           { path: process.resourcesPath, bytes: info.installSize }
         ])
       })
@@ -1454,7 +1509,7 @@ export class AppUpdateChecker {
         }
         await fs.rm(target, { recursive: true, force: true })
       }
-      await fs.rename(prepared, target)
+      await renameWithRetry(prepared, target)
       await recordVersionedInstallation(dirname(resources), info.version, target)
     } finally {
       await fs.rm(stage, { recursive: true, force: true }).catch((error) => {

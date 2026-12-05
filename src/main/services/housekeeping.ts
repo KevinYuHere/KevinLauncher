@@ -127,12 +127,13 @@ export async function usage(): Promise<DiskUsageReport> {
     groupBytes(['bg', 'icons', 'brand']),
     groupBytes(['update-backup', 'update-backup.new', 'update-backup.old', 'config.json.corrupt'])
   ])
-  return { ...staging, legacyThumbs, logs, gameCache, media, recovery }
+  return { ...staging, legacyThumbs, logs, gameCache, media, recovery, models: await pathBytes(join(root,'models')).catch(()=>null) }
 }
 
 export async function clean(kinds: DiskCacheKind[]): Promise<DiskCleanupReport> {
   const report: DiskCleanupReport = { diskBytes: 0, failures: [] }
   if (kinds.includes('staging')) await removeStaleStaging(report)
+  if (kinds.includes('models')) await remove(join(app.getPath('userData'), 'models'), report)
   if (kinds.includes('thumbs')) await remove(thumbsDir(), report)
   if (kinds.includes('logs')) {
     const result = await clearLauncherLogs()

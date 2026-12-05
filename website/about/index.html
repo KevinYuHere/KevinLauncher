@@ -4,7 +4,7 @@
   <head>
     <meta charset="utf-8" />
     <meta content="width=device-width, initial-scale=1" name="viewport" />
-    <meta content="#102b49" name="theme-color" />
+    <meta content="#050a12" name="theme-color" />
     <title>关于、安全与致谢 · KevinLauncher</title>
     <meta content="项目许可证、隐私和联网边界、HUD 安全说明、致谢与免责声明。" name="description" />
     <meta content="website" property="og:type" />
@@ -16,9 +16,9 @@
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="../assets/icon.png" rel="icon" />
-    <script src="../assets/theme.js"></script>
-    <link href="../assets/site.css?v=2" rel="stylesheet" />
-    <link href="../assets/layout.css?v=2" rel="stylesheet" />
+    <script src="../assets/theme.js?v=3"></script>
+    <link href="../assets/site.css?v=3" rel="stylesheet" />
+    <link href="../assets/layout.css?v=3" rel="stylesheet" />
   </head>
   <body data-page="about">
     <a class="skip" href="#main">跳到正文</a>
@@ -44,9 +44,7 @@
               <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
             </button>
             <div class="popover" hidden="" id="theme-panel">
-              <span>网站主题</span><button data-theme-choice="blue"><i></i>启动器蓝</button
-              ><button data-theme-choice="winter"><i></i>凛冬霜冕</button
-              ><button data-theme-choice="orbit"><i></i>星轨手记</button
+              <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
             </div>
           </div>
@@ -73,7 +71,10 @@
       </div>
     </header>
     <main id="main" tabindex="-1">
-      <header class="page-head wrap"><h1>关于 KevinLauncher</h1></header>
+      <header class="page-head wrap">
+        <h1>关于 KevinLauncher</h1>
+        <p>开源 Windows 启动器，内置八款游戏模块，也可以添加任意程序、脚本或快捷方式。</p>
+      </header>
       <section class="wrap about-grid">
         <article class="card text-panel">
           <h2>公开代码与许可证</h2>
@@ -97,14 +98,14 @@
         <article class="card text-panel">
           <h2>HUD 如何工作</h2>
           <p>
-            公开 Beta 的 HUD 使用独立窗口与只读系统指标，不注入游戏、不挂接图形
-            API、不读取游戏内存。全屏显示取决于游戏的窗口模式，无法取得的指标显示为 <code>--</code>。
+            3.1.0 的 KEVIN HUD 使用独立窗口与只读系统指标，不注入游戏、不挂接图形
+            API、不读取游戏内存。HUD 皮肤按应用选择；全屏显示取决于游戏的窗口模式，无法取得的指标显示为 <code>--</code>。
           </p>
         </article>
         <article class="card text-panel">
           <h2>独立第三方工具</h2>
           <p>
-            项目与游戏厂商无关联，游戏名称、商标及素材归相应权利人。使用游戏缓存或非公开接口前，请核对对应游戏协议，自行判断账号及数据风险。
+            项目与游戏厂商无关联，游戏名称、商标及素材归相应权利人。第五人格模块只绑定第三方 idv-login：启动登录器并更新该工具，不改动游戏本体，也不读取账号或凭证。使用游戏缓存或非公开接口前，请核对对应游戏协议，自行判断账号及数据风险。
           </p>
         </article>
       </section>
@@ -129,7 +130,7 @@
             ><b>zmd-charge-plus</b><span>HUD 视觉与交互的设计参考，本项目独立实现。</span
             ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#diagonal"></use></svg></a
           ><a href="https://github.com/KKeygen/idv-login"
-            ><b>idv-login</b><span>第五人格模块从公开发行获取此工具的安装包，由玩家操作登录。</span
+            ><b>idv-login</b><span>第五人格模块只启动并更新此第三方工具，不更新或改动游戏本体。</span
             ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#diagonal"></use></svg></a
           ><a href="https://github.com/electron/electron"
             ><b>Electron / React</b><span>桌面运行环境与界面组件。构建工具、解压和其他依赖详见完整清单。</span
@@ -160,6 +161,6 @@
         </div>
       </div>
     </footer>
-    <script src="../assets/site.js" type="module"></script>
+    <script src="../assets/site.js?v=3" type="module"></script>
   </body>
 </html>

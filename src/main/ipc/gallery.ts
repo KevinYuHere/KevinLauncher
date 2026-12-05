@@ -1,8 +1,12 @@
 import { BrowserWindow, ClipboardItem, clipboard, Menu, nativeImage, shell } from 'electron'
 import { handleIpc } from './access'
 import { extname, isAbsolute } from 'path'
-import { AppStore } from '../services/appStore'
+import { AppStore, requireApp } from '../services/appStore'
 import { collectGalleryImages, IMAGE_EXT } from '../services/gallery'
+import {
+  applySuggestedScreenshotDirectory,
+  suggestScreenshotDirectoryForApp
+} from '../services/gameScreenshots'
 import { log } from '../services/logger'
 import { openViewer, permitsViewerFile, viewerNav } from '../services/viewer'
 import {
@@ -14,6 +18,7 @@ import {
   resolveScreenshotDirectory
 } from '../services/mediaAccess'
 import { managedMediaRoots } from '../services/mediaRoots'
+import { notifyAppsChanged } from './context'
 
 const MAX_VIEWER_PATHS = 5000
 
@@ -65,6 +70,29 @@ export function registerGalleryIpc(): void {
       rememberGalleryListing(appId, [])
       throw error
     }
+  })
+
+  // A manual binding or an older entry can still have no gallery directory.
+  // Only the three new games have a known folder, and this query never writes
+  // config or reads images. The apply command below re-checks it again.
+  handleIpc('gallery:screenshotSuggestion', async (_e, appId: string) => {
+    if (typeof appId !== 'string' || appId.length === 0) return null
+    const entry = (await AppStore.load()).apps.find((app) => app.id === appId)
+    return entry ? suggestScreenshotDirectoryForApp(entry) : null
+  })
+
+  handleIpc('gallery:useScreenshotSuggestion', async (_e, appId: string) => {
+    if (typeof appId !== 'string' || appId.length === 0) throw new Error('应用无效')
+    const result = await AppStore.mutate(async (store) => {
+      const entry = requireApp(store, appId)
+      const directory = await applySuggestedScreenshotDirectory(entry)
+      entry.updatedAt = new Date().toISOString()
+      return { entry, directory }
+    })
+    rememberGalleryDirectory(appId, result.directory)
+    notifyAppsChanged()
+    log(`gallery: using verified screenshot directory for "${result.entry.name}"`)
+    return result.entry
   })
 
   handleIpc('gallery:openViewer', (_e, paths: string[] | string, index: number) => {

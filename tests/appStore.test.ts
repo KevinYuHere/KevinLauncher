@@ -41,6 +41,21 @@ afterEach(async () => {
 })
 
 describe('app configuration transactions', () => {
+  it('copies one application appearance group and retains distinct wallpaper ownership',async()=>{
+    const {copyAppAppearance}=await import('../src/main/services/copyAppAppearance')
+    await write(AppStore.file(),{version:14,apps:[
+      {...app,id:'source',wallpapers:[{id:'a',name:'测试',file:'wall.png',depth:{layers:{front:'front.png',back:'back.png'}}}],backgroundDim:46},
+      {...app,id:'target',name:'当前游戏',autoTheme:false}]})
+    const before=(await AppStore.load()).apps[0]
+    const copied=await copyAppAppearance('target','source','wallpaper')
+    expect(copied.name).toBe('当前游戏')
+    expect(copied.wallpapers[0].id).not.toBe('a')
+    expect(copied.wallpapers[0]).toMatchObject({file:'wall.png',depth:before.wallpapers[0].depth})
+    expect(copied.backgroundDim).toBe(before.backgroundDim)
+    const glass=await copyAppAppearance('target','source','glass')
+    expect(glass.glass).toEqual(before.glass)
+    expect((await AppStore.load()).apps[0]).toEqual(before)
+  })
   it('merges disjoint field patches ahead of publication and returns independent snapshots', async () => {
     await write(AppStore.file(), { version: 14, apps: [app] })
     const stale = await AppStore.load()
@@ -53,6 +68,22 @@ describe('app configuration transactions', () => {
     expect(entry).toMatchObject({ name: '新游戏', gameDirectory: 'D:/测试/游戏' })
     expect(JSON.parse(await fs.readFile(AppStore.file(), 'utf8')).apps[0]).toEqual(entry)
   })
+  it('persists independently selected app works and copies the exact source material in either direction', async () => {
+    const {copyAppAppearance} = await import('../src/main/services/copyAppAppearance')
+    await write(AppStore.file(), {version:14, apps:[
+      {...app,id:'source',glass:{material:'blur',work:'studio.sea/foam'}},
+      {...app,id:'target',glass:{material:'mica'}}, {...app,id:'native',glass:{material:'liquid'}}
+    ]})
+    await AppStore.patchApp('target', {ambienceWork:'studio.night'})
+    const copied = await copyAppAppearance('target','source','glass')
+    expect(copied).toMatchObject({glass:{material:'blur',work:'studio.sea/foam'},ambienceWork:'studio.night'})
+    const restored = await copyAppAppearance('target','native','glass')
+    expect(restored.glass.material).toBe('liquid')
+    expect(restored.glass.work).toBeUndefined()
+    const persisted = JSON.parse(await fs.readFile(AppStore.file(), 'utf8')).apps
+    expect(persisted[0].glass.work).toBe('studio.sea/foam')
+    expect(persisted[1]).toMatchObject({glass:restored.glass,ambienceWork:'studio.night'})
+  })
 
   it.each([
     [null, 'INVALID_CONFIG'],
@@ -60,7 +91,8 @@ describe('app configuration transactions', () => {
     [{ apps: [{ ...app, wallpapers: [null] }] }, 'INVALID_CONFIG'],
     [{ apps: [{ ...app, wallpaperIndex: -1 }] }, 'INVALID_CONFIG'],
     [{ apps: [{ ...app, linkedLaunchIds: ['unavailable'] }] }, 'INVALID_CONFIG'],
-    [{ apps: [app], launcher: { updateChannel: 'nightly' } }, 'INVALID_CONFIG']
+    [{ apps: [app], launcher: { updateChannel: 'nightly' } }, 'INVALID_CONFIG'],
+    [{ apps: [app], launcher: { sceneAtmosphere: 'snow/extra' } }, 'INVALID_CONFIG']
   ])('preserves invalid data (%j) and rejects the write', async (data, code) => {
     await write(AppStore.file(), data)
     await expect(AppStore.setGamesRowHidden(true)).rejects.toMatchObject({ code })
@@ -332,6 +364,35 @@ describe('app configuration transactions', () => {
     await recordUpgradeSource(test.data, '2.0.4', '2.0.6', 'hot')
     expect(await applyUpgradeFeaturesOnReady()).toEqual({ changed: false, intro: null })
     expect((await AppStore.load()).launcher?.themeAreas).toBeUndefined()
+  })
+
+  it('persists one launcher scene atmosphere and defaults upgrades to none', async () => {
+    await write(AppStore.file(), { version: 14, apps: [app] })
+    expect((await AppStore.launcherSettings()).sceneAtmosphere).toBe('none')
+
+    await AppStore.setLauncher({ sceneAtmosphere: 'snow' })
+    expect((await AppStore.launcherSettings()).sceneAtmosphere).toBe('snow')
+    let persisted = JSON.parse(await fs.readFile(AppStore.file(), 'utf8'))
+    expect(persisted.launcher.sceneAtmosphere).toBe('snow')
+    // The launcher-level selection is not copied onto an application.
+    expect(persisted.apps[0].ambienceWork).toBeUndefined()
+
+    await AppStore.setLauncher({ sceneAtmosphere: 'creators.signal-deck' })
+    await AppStore.reload()
+    expect((await AppStore.launcherSettings()).sceneAtmosphere).toBe('creators.signal-deck')
+    persisted = JSON.parse(await fs.readFile(AppStore.file(), 'utf8'))
+    expect(persisted.launcher.sceneAtmosphere).toBe('creators.signal-deck')
+
+    // Missing on an older config must stay none; it must never infer snow from
+    // an old per-application ambience selection.
+    await write(AppStore.file(), {
+      version: 14,
+      apps: [{ ...app, ambienceWork: 'legacy.snow' }],
+      launcher: { sidebarMaterial: false }
+    })
+    await AppStore.reload()
+    expect((await AppStore.launcherSettings()).sceneAtmosphere).toBe('none')
+    expect((await AppStore.load()).apps[0].ambienceWork).toBe('legacy.snow')
   })
 })
 

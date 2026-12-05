@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 const registered = vi.hoisted(() => new Map())
+const diagnostic=vi.hoisted(()=>vi.fn())
+vi.mock('../src/main/services/logger',()=>({recordDiagnostic:diagnostic}))
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, fn: unknown) => registered.set(channel, fn) } }))
 vi.mock('../src/main/ipc/dataAccess', () => ({ runWithDataAccess: (_: string, action: () => unknown) => action() }))
 import { allowsChannel, handleIpc } from '../src/main/ipc/access'
@@ -37,6 +39,16 @@ describe('IPC window ownership', () => {
     frame.url = url + '#install'
     invoke()
     expect(run).toHaveBeenCalledOnce()
+  })
+
+  it('retains the original asynchronous failure for the log and invoking renderer',async()=>{
+    const url='http://localhost:5173/'
+    const frame={url},sender={on:vi.fn(),mainFrame:frame}
+    bindWindowRole(sender as never,'app',url)
+    const failure=new Error('fixture disk failure')
+    handleIpc('fixture:read',async()=>{throw failure})
+    await expect(registered.get('fixture:read')({sender,senderFrame:frame})).rejects.toBe(failure)
+    expect(diagnostic).toHaveBeenCalledWith('IPC','fixture:read',failure)
   })
 
   it.skipIf(process.platform !== 'win32')('authorizes the known Windows renderer file across trusted pathname spellings only', () => {

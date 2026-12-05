@@ -3,6 +3,7 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { assertExecutionLevel, prepareWindowsExecutable } = require('./windows-executable.js')
 const windowsLayout = require('../src/shared/windowsLayout.json')
+const { embedMigrationRecipe } = require('./release-migration-recipes.cjs')
 
 /**
  * electron-builder afterPack hook.
@@ -53,6 +54,7 @@ module.exports = async function afterPack(context) {
   const requiredPayload = [
     ['Windows 解压工具', path.join(versionedOut, 'native', 'KevinArchive.exe')],
     ['Windows HUD 辅助程序', path.join(versionedOut, 'native', 'KevinHud.exe')],
+    ['HUD 镜片合成程序', path.join(versionedOut, 'native', 'KevinHudLens.exe')],
     ['HUD 页面', path.join(versionedOut, 'renderer', 'hud.html')],
     ['HUD 预加载脚本', path.join(versionedOut, 'preload', 'kevinHud.js')]
   ]
@@ -97,6 +99,10 @@ module.exports = async function afterPack(context) {
     fingerprint.update(String(content.length) + ':').update(content)
   }
   const protocols = JSON.parse(fs.readFileSync(path.join(projectDir, 'scripts/release-compatibility.json'), 'utf8'))
+  const { assertNoWallpaperHostInPayload, copyWallpaperHost, verifyWallpaperHost } = await import('./verify-wallpaper-host.mjs')
+  assertNoWallpaperHostInPayload(fs.readdirSync(versionedOut, { recursive: true }))
+  await copyWallpaperHost(projectDir, resources)
+  fingerprint.update('wallpaper-models\0').update(await verifyWallpaperHost(resources))
   const compatibility = JSON.stringify({ ...protocols, hostSha256: fingerprint.digest('hex') })
   fs.writeFileSync(path.join(resources, 'release-compatibility.json'), compatibility, 'utf8')
   fs.writeFileSync(path.join(resources, `app-${version}`, 'release-compatibility.json'), compatibility, 'utf8')
@@ -137,6 +143,13 @@ module.exports = async function afterPack(context) {
         `afterPack: theme-policy.json 属于 ${policy?.version ?? '未知版本'}，与本次 ${version} 不符 - 未内嵌`
       )
     }
+  }
+
+  // Exact batches and the shared 3.1 revision are selected by one build-side
+  // helper so the runtime receipt and the packaged bytes cannot drift.
+  const migration = embedMigrationRecipe(projectDir, resources, version)
+  if (migration) {
+    console.log(`afterPack: 内嵌 ${migration.label}（${migration.kind === 'exact' ? '独立批次' : '共用配方'}）`)
   }
 
   fs.writeFileSync(path.join(resources, 'app-version.txt'), version, 'utf8')

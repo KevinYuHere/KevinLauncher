@@ -87,6 +87,16 @@ export interface KevinHudDisplayHint {
   gameWindowRect?: KevinHudPhysicalRect | null
 }
 
+/** Stable identity used to detect a moved game window or display. */
+export function displayHintKey(hint: KevinHudDisplayHint | null | undefined): string {
+  if (!hint) return ''
+  const display = hint.displayId == null ? '' : String(hint.displayId)
+  const game = hint.gameWindowRect
+  return game
+    ? `${display}:${game.x},${game.y},${game.width},${game.height}`
+    : `${display}:`
+}
+
 /** How the HUD's saved x/y position is interpreted. */
 export type KevinHudPositionMode = 'preset' | 'custom'
 
@@ -502,6 +512,40 @@ export function measureKevinHudFrameWidth(
   }
 
   return measureKevinHudWidth(frame.config, { appName: frame.appName })
+}
+
+/**
+ * Native host width for one show.
+ *
+ * Under auto width the announcement measures its identity-only row and the
+ * monitor measures every selected metric, so the two phases can request
+ * different widths. Resizing the native window on the announce → monitor frame
+ * moves the already-visible pill underneath the content handover (a hard snap
+ * the CSS mask cannot hide). This always-visible path measures both phases from
+ * stable geometry and returns their widest result for both frames, so
+ * `placementInputs` compares the same width and skips `setBounds`. Fixed-width
+ * configurations, transient announcements (which exit from their own layout)
+ * and the retained exit width are unchanged.
+ */
+export function measureKevinHudStableFrameWidth(
+  frame: KevinHudFrame,
+  previousVisibleWidth: number | null = null
+): number {
+  if (
+    frame?.phase === 'exit' &&
+    finite(previousVisibleWidth) &&
+    previousVisibleWidth > 0
+  ) {
+    return Math.max(1, Math.round(previousVisibleWidth))
+  }
+  const own = measureKevinHudFrameWidth(frame)
+  // Only an always-visible HUD crosses announce → monitor in one native
+  // lifetime. A transient announcement exits from its own identity layout, so
+  // it keeps the narrower phase width instead of reserving a bank it never
+  // shows.
+  if (!frame?.config?.autoWidth || frame.config.alwaysVisible !== true) return own
+  const monitor = measureKevinHudWidth(frame.config, { appName: frame.appName })
+  return Math.max(own, monitor)
 }
 
 function percentage(value: number): number {

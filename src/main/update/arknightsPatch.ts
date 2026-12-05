@@ -77,14 +77,27 @@ export async function stageStaticFiles(extractDir: string, stageDir: string, sig
   }
 }
 
+function vfsDirectory(manifest: PatchManifest): string {
+  // A missing field uses the legacy AB directory. An explicitly empty field
+  // means that the publisher already supplied install-relative file names.
+  if (manifest.vfs_base_path === '') return ''
+  return arknightsInstallPath(manifest.vfs_base_path === undefined
+    ? 'Arknights_Data/StreamingAssets/AB/Windows' : manifest.vfs_base_path)
+}
+
+function vfsFile(directory: string, value: string): string {
+  const name = arknightsRelativePath(value)
+  return arknightsInstallPath(directory ? directory + '/' + name : name)
+}
+
 export function validateArknightsManifest(manifest: PatchManifest): void {
   if (!manifest || !Array.isArray(manifest.files)) throw new Error('补丁清单缺少文件列表')
-  if (manifest.vfs_base_path !== undefined) arknightsInstallPath(manifest.vfs_base_path)
+  const directory = vfsDirectory(manifest)
   const names = new Set<string>()
   for (const node of manifest.files) {
     if (!node || !Number.isSafeInteger(node.size) || node.size < 0 ||
         (node.md5 !== undefined && !/^[a-f0-9]{32}$/i.test(node.md5))) throw new Error('补丁文件校验信息无效')
-    const name = arknightsRelativePath(node.name).toLowerCase()
+    const name = vfsFile(directory, node.name).toLowerCase()
     if (names.has(name)) throw new Error('补丁清单中有重复文件：' + node.name)
     names.add(name)
     if (node.local_path !== undefined) arknightsRelativePath(node.local_path)
@@ -94,7 +107,7 @@ export function validateArknightsManifest(manifest: PatchManifest): void {
         if (!patch || (patch.base_md5 !== undefined && !/^[a-f0-9]{32}$/i.test(patch.base_md5))) {
           throw new Error('补丁基础文件校验信息无效')
         }
-        arknightsRelativePath(patch.base_file)
+        vfsFile(directory, patch.base_file)
         arknightsRelativePath(patch.patch)
       }
     }
@@ -112,7 +125,7 @@ export async function applyVfsManifest(context: ApplyContext): Promise<void> {
   const applyPatch =
     context.applyPatch ??
     ((baseFile, diffFile, outFile) => runTaskProcess(context.hpatchzPath ?? 'hpatchz', ['-f', baseFile, diffFile, outFile], { signal }))
-  const vfs = arknightsInstallPath(manifest.vfs_base_path ?? 'Arknights_Data/StreamingAssets/AB/Windows')
+  const vfs = vfsDirectory(manifest)
 
   // Index extracted files by base name so a manifest path that does not match
   // the archive layout can still be found (mirrors the reference behaviour).
@@ -137,7 +150,7 @@ export async function applyVfsManifest(context: ApplyContext): Promise<void> {
 
   for (const node of manifest.files) {
     signal?.throwIfAborted()
-    const target = await arknightsPath(stageDir, `${vfs}/${node.name}`)
+    const target = await arknightsPath(stageDir, vfsFile(vfs, node.name))
 
     if (node.local_path) {
       const source = await sourceFor(node.local_path)
@@ -158,7 +171,7 @@ export async function applyVfsManifest(context: ApplyContext): Promise<void> {
     const patchInfo = node.patch?.[0]
     if (!patchInfo) continue // unchanged — nothing to do
 
-    const baseFile = await arknightsPath(gameDir, `${vfs}/${patchInfo.base_file}`)
+    const baseFile = await arknightsPath(gameDir, vfsFile(vfs, patchInfo.base_file))
     const diffFile = await sourceFor(`vfs_files/vfs_patch/${patchInfo.patch}`)
     if (!(await exists(baseFile))) {
       skipped.push(`${node.name} | 缺少原始文件 ${patchInfo.base_file}`)

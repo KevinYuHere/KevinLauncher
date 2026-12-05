@@ -78,13 +78,26 @@ function schedule(): void {
   })
 }
 
-export function log(...parts: unknown[]): void {
-  const line = `[${new Date().toISOString()}] ${redact(parts.map(serialize).join(' ')).slice(0, MAX_LINE)}\n`
-  console.log(line.trimEnd())
+function formatted(parts:unknown[]):string {
+  return `[${new Date().toISOString()}] ${redact(parts.map(serialize).join(' ')).slice(0, MAX_LINE)}\n`
+}
+
+function enqueue(line:string):void {
   if (!isMainThread) return
   if (pending.length >= MAX_PENDING_LINES) dropped++
   else pending.push(line)
   schedule()
+}
+
+/** Preserve IPC failures with their original stack even when the invoking terminal is gone. */
+export function recordDiagnostic(...parts:unknown[]):void {
+  enqueue(formatted(parts.map(part=>part instanceof Error?part.stack??part.message:part)))
+}
+
+export function log(...parts:unknown[]):void {
+  const line=formatted(parts)
+  enqueue(line)
+  console.log(line.trimEnd())
 }
 
 export async function flushLauncherLogs(): Promise<void> {

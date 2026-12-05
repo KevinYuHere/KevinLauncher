@@ -1,3 +1,5 @@
+import { themeId, semanticTarget } from './themeChoice'
+import { DEFAULT_HUD_SKIN_ID, type StandardHudControl, type ThemeParamValue } from './themePack'
 import { MATERIAL_DEFAULTS, type GlassAppearance, type GlassMaterial } from './types'
 import {
   DEFAULT_KEVIN_HUD_GRADIENT,
@@ -143,7 +145,12 @@ export type KevinHudMonitor = 'primary' | 'game'
 export type KevinHudPositionMode = 'preset' | 'custom'
 
 /** Per-app settings for the Kevin HUD overlay. */
-export interface KevinHudConfig {
+export interface KevinHudSkinProfile {settings?:Partial<KevinHudBaseConfig>;params?:Record<string,ThemeParamValue>}
+export interface KevinHudConfig extends KevinHudBaseConfig {
+  skin?:string
+  skinSettings?:Record<string,KevinHudSkinProfile>
+}
+export interface KevinHudBaseConfig {
   enabled: boolean
   alwaysVisible: boolean
   /**
@@ -249,6 +256,38 @@ export interface KevinHudConfig {
 
 /** One immutable state update rendered by the HUD overlay. */
 export interface KevinHudFrame {
+  themeSkin?: {
+    opticalStyle?: import('./themePack').ThemeAreaRecipe['opticalStyle']
+    facets?: import('./themePack').RefractionFacet[]
+    nativeControls?: StandardHudControl[]
+    shape?: "crystal" | "native"
+    radius?:number
+    id?:string
+    css?:string
+    cssPath?:string
+    svg?:string
+    cut: number
+    accent: string
+    direction?: 'left' | 'right'
+    edge?: 'top' | 'right' | 'bottom' | 'left'
+    /** Host-painted code rain reuses the scene signal field. */
+    glyphFlow?: 'rain'
+    /** Scene rain recipe used only to keep the HUD's density/style identical. */
+    rainDensity?: number
+    rainStyle?: 'filament' | 'spectrum' | 'prism'
+    snow: boolean
+    accumulation: 'dynamic' | 'static' | 'off'
+    thickness: number
+    seconds: number
+    rim?: number
+    shimmer: boolean
+    ripple: boolean
+    backdrop?: string
+    /** Shared procedural crystal parameters (also used by the launch shader). */
+    optics?: { frost: number; refraction: number }
+    /** Deterministic CSS polygon for the HUD's accumulated snow lip. */
+    snowProfile?: string
+  }
   phase: 'announce' | 'monitor' | 'exit'
   config: KevinHudConfig
   appName: string
@@ -262,6 +301,13 @@ export interface KevinHudFrame {
   fontFamilyEn?: string | null
   fontFamilyZh?: string | null
   /** The app's existing launcher glass appearance, when one is available. */
+  nativeBrand?:string|null
+  /**
+   * Independent snapshot of the active app's declared app-level appearance
+   * parameters. The HUD never reads the app list itself, so a repaint cannot
+   * borrow another app's colour after switching.
+   */
+  appParams?: Record<string, import('./themePack').ThemeParamValue>
   appGlass: GlassAppearance | null
   /** Formatted metric strings; `null` means the metric is unavailable. */
   values: Partial<Record<KevinHudMetric, string | null>>
@@ -524,7 +570,7 @@ const isMetric = (value: unknown): value is KevinHudMetric =>
   typeof value === 'string' && METRIC_SET.has(value)
 
 /** Resolve a saved id to its canonical metric, accepting read-only aliases. */
-const canonicalMetric = (value: unknown): KevinHudMetric | null => {
+export const canonicalKevinHudMetric = (value: unknown): KevinHudMetric | null => {
   if (typeof value !== 'string') return null
   if (METRIC_SET.has(value)) return value as KevinHudMetric
   return METRIC_ALIASES.get(value) ?? null
@@ -535,12 +581,12 @@ const canonicalMetric = (value: unknown): KevinHudMetric | null => {
  * duplicates are removed while preserving the first appearance. A non-array
  * value falls back to the default profile; an explicit empty array stays empty.
  */
-function normalizeMetrics(value: unknown): KevinHudMetric[] {
+export function normalizeKevinHudMetrics(value: unknown): KevinHudMetric[] {
   if (!Array.isArray(value)) return [...DEFAULT_METRICS]
   const seen = new Set<KevinHudMetric>()
   const result: KevinHudMetric[] = []
   for (const entry of value) {
-    const metric = canonicalMetric(entry)
+    const metric = canonicalKevinHudMetric(entry)
     if (!metric || seen.has(metric)) continue
     seen.add(metric)
     result.push(metric)
@@ -762,7 +808,7 @@ export function normalizeKevinHudItemStyles(value: unknown): KevinHudItemStyles 
   if (!isRecord(value)) return {}
   const result: KevinHudItemStyles = {}
   for (const [metric, style] of Object.entries(value)) {
-    const canonical = canonicalMetric(metric)
+    const canonical = canonicalKevinHudMetric(metric)
     if (!canonical) continue
     const normalized = normalizeItemStyleOverride(style)
     if (Object.keys(normalized).length === 0) continue
@@ -850,7 +896,7 @@ function inferPositionMode(source: Record<string, unknown>): KevinHudPositionMod
  * values fall back to `DEFAULT_KEVIN_HUD`; finite numbers are clamped to their
  * supported ranges. The input is never mutated.
  */
-export function normalizeKevinHudConfig(value: unknown): KevinHudConfig {
+function normalizeHudBase(value: unknown): KevinHudBaseConfig {
   const source = isRecord(value) ? value : {}
 
   // Upgrading the previous build's untouched preset is safe because every
@@ -862,7 +908,7 @@ export function normalizeKevinHudConfig(value: unknown): KevinHudConfig {
   const textColor = source.textColor === 'auto'
     ? 'auto'
     : pickColor(source.textColor, DEFAULT_KEVIN_HUD.textColor)
-  const metrics = normalizeMetrics(source.metrics)
+  const metrics = normalizeKevinHudMetrics(source.metrics)
   const width = pickSized(source.width, DEFAULT_KEVIN_HUD.width, ...HUD_LIMITS.width)
   const autoWidth = pickBoolean(source.autoWidth, DEFAULT_KEVIN_HUD.autoWidth)
   // Backwards compatibility: historical fixed-width configs have no maxWidth.
@@ -950,6 +996,61 @@ export function normalizeKevinHudConfig(value: unknown): KevinHudConfig {
   }
 }
 
+function hudSkinId(id: unknown): id is string { return themeId(id) || id==='off' }
+function hudParam(value:unknown): value is ThemeParamValue {
+  return typeof value==='boolean'||(typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=10000)||
+    (typeof value==='string'&&/^(?:#[a-f\d]{6}|[\w.-]{1,80})$/i.test(value))
+}
+function hudProfile(value:unknown): KevinHudSkinProfile | undefined {
+  if (!isRecord(value)) return undefined
+  const profile:KevinHudSkinProfile={}
+  if(isRecord(value.settings)) {
+    const base=normalizeHudBase({...DEFAULT_KEVIN_HUD,...value.settings})
+    profile.settings=Object.fromEntries(Object.keys(value.settings).filter(k=>Object.hasOwn(base,k)).map(k=>[k,base[k as keyof KevinHudBaseConfig]]))
+  }
+  if(isRecord(value.params)) profile.params=Object.fromEntries(Object.entries(value.params).filter((entry): entry is [string,ThemeParamValue] =>
+    semanticTarget(entry[0])&&!entry[0].includes('.')&&hudParam(entry[1])))
+  return profile
+}
+export function normalizeKevinHudConfig(value:unknown):KevinHudConfig {
+  const base:KevinHudConfig=normalizeHudBase(value)
+  if(!isRecord(value)) return base
+  if(hudSkinId(value.skin)) base.skin=value.skin
+  if(isRecord(value.skinSettings)) {
+    const settings:Record<string,KevinHudSkinProfile>={}
+    for(const [id,input] of Object.entries(value.skinSettings)) {
+      const profile=hudSkinId(id)&&hudProfile(input)
+      if(profile) settings[id]=profile
+    }
+    base.skinSettings=settings
+  }
+  return base
+}
+export function resolveHudSkinConfig(config: KevinHudConfig,id: string):KevinHudConfig {
+  return {...config,...config.skinSettings?.[id]?.settings}
+}
+export function selectHudSkin(config: KevinHudConfig,id: string|null):KevinHudConfig {
+  if(id!==null&&!hudSkinId(id)) throw Error('HUD 皮肤标识无效')
+  const normalized=normalizeKevinHudConfig(config)
+  if(id===null) delete normalized.skin
+  else normalized.skin=id
+  return normalized
+}
+export function patchHudSkin(config:KevinHudConfig,id:string,settings:Partial<KevinHudBaseConfig>,params:Record<string,ThemeParamValue|null>={}):KevinHudConfig {
+  if(!hudSkinId(id)) throw Error('HUD 皮肤标识无效')
+  const current=config.skinSettings?.[id]
+  const next={...current?.params}
+  for(const [key,value] of Object.entries(params)) {
+    if(!semanticTarget(key)||key.includes('.')||(value!==null&&!hudParam(value))) throw Error('HUD 参数无效')
+    if(value===null) delete next[key]
+    else next[key]=value
+  }
+  const saved=hudProfile({settings:{...current?.settings,...settings},params:next})!
+  return {...config,skinSettings:{...config.skinSettings,[id]:saved}}
+}
+export function effectiveHudSkinId(config: KevinHudConfig) {
+  return config.skin ?? DEFAULT_HUD_SKIN_ID
+}
 /** Validate an already-normalized HUD config (the config store's write guard). */
 export function isKevinHudConfig(value: unknown): value is KevinHudConfig {
   if (!isRecord(value)) return false
@@ -967,6 +1068,10 @@ export function isKevinHudConfig(value: unknown): value is KevinHudConfig {
       ([metric, style]) => isMetric(metric) && isItemStyleOverride(style)
     )
   return (
+    (value.skin===undefined||hudSkinId(value.skin)) &&
+    (value.skinSettings===undefined||(isRecord(value.skinSettings)&&Object.entries(value.skinSettings).every(([id,p])=>
+      hudSkinId(id)&&isRecord(p)&&(p.params===undefined||(isRecord(p.params)&&Object.entries(p.params).every(([k,v])=>semanticTarget(k)&&!k.includes('.')&&hudParam(v))))&&
+      (p.settings===undefined||(isRecord(p.settings)&&Object.keys(p.settings).every(k=>Object.hasOwn(DEFAULT_KEVIN_HUD,k))&&isKevinHudConfig({...DEFAULT_KEVIN_HUD,...p.settings})))))) &&
     typeof value.enabled === 'boolean' &&
     typeof value.alwaysVisible === 'boolean' &&
     typeof value.absorbLauncher === 'boolean' &&

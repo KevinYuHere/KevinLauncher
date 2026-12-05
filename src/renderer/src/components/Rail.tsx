@@ -46,7 +46,7 @@ export default function Rail({
     { id: 'gacha', icon: 'gacha', label: '抽卡记录', visible: showGacha },
     { id: 'gallery', icon: 'gallery', label: '图库', visible: true },
     { id: 'update', icon: 'update', label: '更新', visible: showUpdate },
-    { id: 'modules', icon: 'modules', label: '模块管理', visible: true }
+    { id: 'modules', icon: 'modules', label: '高级功能', visible: true }
   ]
 
   const navRef = useRef<HTMLElement>(null)
@@ -193,29 +193,18 @@ export default function Rail({
 
       {updateSlot}
 
-      <button
-        ref={ref('linkedLaunch')}
-        className={`rail-item${view === 'linkedLaunch' ? ' active' : ''}`}
-        title="关联启动"
-        aria-label="关联启动"
-        aria-current={view === 'linkedLaunch' ? 'page' : undefined}
-        onClick={() => onNavigate('linkedLaunch')}
-      >
-        <Icon name="link" />
-        {mark(view === 'linkedLaunch')}
-      </button>
-
-      <button
-        ref={ref('settings')}
-        className={`rail-item${view === 'settings' ? ' active' : ''}`}
-        title="设置"
-        aria-label="设置"
-        aria-current={view === 'settings' ? 'page' : undefined}
-        onClick={() => onNavigate('settings')}
-      >
-        <Icon name="settings" />
-        {mark(view === 'settings')}
-      </button>
+      {([
+        { id: 'linkedLaunch', label: '关联启动', icon: 'link' },
+        { id: 'appearance', label: '外观', icon: 'pencil' },
+        { id: 'settings', label: '设置', icon: 'settings' }
+      ] as const).map(({ id, label, icon }) => (
+        <button key={id} ref={ref(id)} className={`rail-item${view === id ? ' active' : ''}`}
+          title={label} aria-label={label} aria-current={view === id ? 'page' : undefined}
+          onClick={() => onNavigate(id)}>
+          <Icon name={icon} />
+          {mark(view === id)}
+        </button>
+      ))}
     </nav>
   )
 }

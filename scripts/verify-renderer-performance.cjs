@@ -250,7 +250,7 @@ async function fixture() {
     assert.ok(cached > 0, 'fixture must leave real thumbnail data to clear')
     await run("[...document.querySelectorAll('button')].find(b => b.textContent === '清理缩略图').click()")
     await until("window.__perfStats.urlsCreated === window.__perfStats.urlsRevoked", 'thumbnail URLs reclaimed by Settings')
-    await nav('模块管理', '[data-module-id="launch"]')
+    await nav('高级功能', '[data-module-id="launch"]')
     await run(`document.querySelector('[data-module-id="launch"] .module-caret').click()`)
     const method = '.method-card-pinned [role=switch]'
     await until(`!document.querySelector(${JSON.stringify(method)}).closest('[inert]')`, 'launch methods expanded')

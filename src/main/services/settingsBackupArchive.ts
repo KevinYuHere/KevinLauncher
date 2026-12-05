@@ -2,7 +2,7 @@ import { promises as fs, createReadStream, createWriteStream } from 'fs'
 import { dirname, join, relative, sep } from 'path'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
-import { createInflateRaw, crc32 } from 'zlib'
+import { createInflateRaw, crc32, inflateRawSync } from 'zlib'
 import { isImportFile } from './settingsBackup'
 
 /**
@@ -80,10 +80,11 @@ function archiveName(raw: string): { name: string; directory: boolean } {
   return { name, directory }
 }
 
-async function archiveDirectory(path: string): Promise<ArchiveDirectory> {
+async function archiveDirectory(path: string, theme = false): Promise<ArchiveDirectory> {
   const handle = await fs.open(path, 'r')
   try {
     const { size: archiveSize, mtimeMs } = await handle.stat()
+    if (theme && archiveSize > 30*1024*1024) throw new Error('扩展包超过 30 MiB')
     if (archiveSize < 22) throw new Error('备份压缩包格式异常')
     const tailLength = Math.min(archiveSize, 65_557)
     const tail = await readAt(handle, tailLength, archiveSize - tailLength)
@@ -110,6 +111,7 @@ async function archiveDirectory(path: string): Promise<ArchiveDirectory> {
     if (entriesTotal === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) {
       throw new Error('备份压缩包过大或使用不支持的 ZIP64 格式')
     }
+    if (theme && entriesTotal > 256) throw new Error('扩展包展开后过大或包含太多文件')
     if (entriesTotal > MAX_ENTRIES) throw new Error('备份压缩包文件数量超出限制')
     if (centralSize > MAX_CENTRAL_BYTES) throw new Error('备份压缩包目录过大')
     const eocdAbsolute = archiveSize - tailLength + eocd
@@ -121,6 +123,7 @@ async function archiveDirectory(path: string): Promise<ArchiveDirectory> {
     let positioned = 0
     let expandedBytes = 0
     while (positioned < central.length) {
+      if (entries.length >= entriesTotal) throw new Error('备份压缩包目录项数量不一致')
       if (positioned + 46 > central.length || central.readUInt32LE(positioned) !== CENTRAL_SIG) {
         throw new Error('备份压缩包目录不完整')
       }
@@ -175,6 +178,7 @@ async function archiveDirectory(path: string): Promise<ArchiveDirectory> {
         localHeaderOffset
       })
       expandedBytes += uncompressedSize
+      if (theme && expandedBytes > 30 * 1024 * 1024) throw new Error('扩展包展开后过大或包含太多文件')
       if (!Number.isSafeInteger(expandedBytes) || expandedBytes > MAX_EXPANDED_BYTES) {
         throw new Error('备份展开后的总大小超出限制')
       }
@@ -185,7 +189,7 @@ async function archiveDirectory(path: string): Promise<ArchiveDirectory> {
     const filePaths = new Set(entries.filter((entry) => !entry.directory).map((entry) => entry.name.toLowerCase()))
     const files: string[] = []
     for (const entry of entries) {
-      if (entry.directory || !isImportFile(entry.name)) continue
+      if (entry.directory || (!theme && !isImportFile(entry.name))) continue
       const parts = entry.name.split('/')
       parts.pop()
       while (parts.length) {
@@ -194,7 +198,7 @@ async function archiveDirectory(path: string): Promise<ArchiveDirectory> {
       }
       files.push(entry.name)
     }
-    if (!files.some((name) => name.toLowerCase() === 'config.json')) {
+    if (!theme && !files.some((name) => name.toLowerCase() === 'config.json')) {
       throw new Error('备份缺少 config.json')
     }
     const fingerprint = JSON.stringify({
@@ -212,6 +216,28 @@ async function archiveDirectory(path: string): Promise<ArchiveDirectory> {
 }
 
 /** Validate an archive before copying or extracting anything. */
+export async function readThemeArchive(path: string): Promise<Map<string,Buffer>> {
+  const directory = await archiveDirectory(path,true)
+  const handle = await fs.open(path,'r')
+  try {
+    const files = new Map<string,Buffer>()
+    for (const entry of directory.entries) {
+      if (entry.directory) continue
+      const hdr = await readAt(handle,30,entry.localHeaderOffset)
+      const length = hdr.readUInt16LE(26)
+      const start = entry.localHeaderOffset + 30 + length + hdr.readUInt16LE(28)
+      if (hdr.readUInt32LE(0)!==LOCAL_SIG || (hdr.readUInt16LE(6) & 1) !== 0 || hdr.readUInt16LE(8)!==entry.method ||
+          start+entry.compressedSize>directory.centralOffset ||
+          utf8.decode(await readAt(handle,length,entry.localHeaderOffset+30))!==entry.name) throw new Error('主题压缩包文件头无效')
+      const bytes = await readAt(handle,entry.compressedSize,start)
+      const data = entry.method===8 ? inflateRawSync(bytes,{maxOutputLength:Math.max(1,entry.uncompressedSize)}) : bytes
+      if (data.length!==entry.uncompressedSize || crc32(data)!==entry.crc) throw new Error('扩展文件校验失败：'+entry.name)
+      files.set(entry.name,data)
+    }
+    return files
+  } finally { await handle.close() }
+}
+
 export async function inspectSettingsArchive(path: string): Promise<BackupArchivePlan> {
   const directory = await archiveDirectory(path)
   return {

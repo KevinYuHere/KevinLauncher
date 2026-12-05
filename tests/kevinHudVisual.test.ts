@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createElement, type FunctionComponent } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import postcss from 'postcss'
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_KEVIN_HUD,
@@ -1888,7 +1889,7 @@ describe('KEVIN HUD motion contract', () => {
     expect(revealExitEnd).toBeLessThan(KEVIN_HUD_CLOSE_DELAY_MS)
   })
 
-  it('uses one reversible CSS timeline with a bounded overflow-only loop', () => {
+  it('limits looping to overflowing text and an explicitly enabled skin shimmer', () => {
     const css = readProjectFile(
       'src',
       'renderer',
@@ -1904,8 +1905,30 @@ describe('KEVIN HUD motion contract', () => {
     expect(css).toContain('@keyframes kevin-hud-plate-exit')
     expect(css).toContain('@keyframes kevin-hud-reveal-exit')
     expect(css.match(/animation-direction: reverse/g)?.length).toBeGreaterThanOrEqual(4)
-    expect(css.match(/infinite/g)?.length).toBe(1)
-    expect(css).toContain("[data-overflow='true']")
+    const sheet = postcss.parse(css)
+    const loops: { selector: string; animation: string }[] = []
+    sheet.walkRules(rule => {
+      let name = '', repeats = false
+      rule.walkDecls(/^animation(?:-name|-iteration-count)?$/, declaration => {
+        if (declaration.prop !== 'animation-iteration-count') name = declaration.value.split(/\s+/)[0]
+        if (/\binfinite\b/.test(declaration.value)) repeats = true
+      })
+      if (repeats) loops.push({ selector: rule.selector, animation: name })
+    })
+    expect(loops).toHaveLength(2)
+    expect(loops).toContainEqual({ selector: ".kevin-hud-bank[data-overflow='true'] .kevin-hud-track", animation: 'kevin-hud-scroll' })
+    expect(loops).toContainEqual({ selector: '[data-pack-shimmer] .kevin-hud-foreground::after', animation: 'kh-frost-ray' })
+    let reducedShimmer = false
+    sheet.walkAtRules('media', media => {
+      if (!media.params.includes('prefers-reduced-motion: reduce')) return
+      media.walkRules(rule => {
+        if (!rule.selectors.includes('.kevin-hud-root *::after')) return
+        rule.walkDecls('animation', declaration => {
+          if (declaration.important && declaration.value === 'none') reducedShimmer = true
+        })
+      })
+    })
+    expect(reducedShimmer).toBe(true)
     expect(css).toContain('animation-play-state: paused')
     expect(css).not.toContain('--khud-expanded-height, 72px')
     expect(css).not.toContain('infinite alternate 2')

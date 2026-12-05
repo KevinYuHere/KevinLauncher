@@ -1,6 +1,8 @@
 import { promises as fs } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, relative } from 'node:path'
+import { compareVersions } from '@shared/version'
+import { readArknightsVersion } from './hypergryphConfig'
 import { writeFileAtomic } from '../services/atomicFile'
 import { hashFile } from '../services/hash'
 import { allowGameFileWrite } from '../services/writableGameFile'
@@ -141,16 +143,21 @@ export async function finishArknightsCommit(gameDir: string, signal?: AbortSigna
 ): Promise<boolean> {
   const journal = await readJournal(gameDir)
   if (!journal) return false
+  const installed = await readArknightsVersion(gameDir)
+  if (installed && compareVersions(journal.version, installed) < 0) {
+    throw new Error('明日方舟更新提交记录的目标版本低于已安装版本，已阻止提交')
+  }
   const stage = await akStageFiles(gameDir)
   const checkpoint = await arknightsPath(gameDir, CHECKPOINT)
-  let cursor = await readCursor(checkpoint, journal)
-  while (cursor < journal.actions.length) {
+  const committed = await readCursor(checkpoint, journal)
+  for (let index = 0; index < journal.actions.length; index++) {
     signal?.throwIfAborted()
-    const action = journal.actions[cursor]
+    const action = journal.actions[index]
     const destination = await arknightsPath(gameDir, action.path)
+    const applied = index < committed
     if (action.kind === 'install') {
-      const source = await arknightsPath(stage, action.path)
-      const staged = await fs.lstat(source).catch((error) => {
+      const source = applied ? destination : await arknightsPath(stage, action.path)
+      const staged = applied ? null : await fs.lstat(source).catch((error) => {
         if (missingPath(error)) return null
         throw error
       })
@@ -167,13 +174,18 @@ export async function finishArknightsCommit(gameDir: string, signal?: AbortSigna
         await allowGameFileWrite(destination)
         await fs.rename(source, destination)
       }
+    } else if (applied) {
+      const existing = await fs.lstat(destination).catch((error) => {
+        if (missingPath(error)) return null
+        throw error
+      })
+      if (existing) throw new Error('已经删除的游戏文件重新出现：' + action.path)
     } else {
       await allowGameFileWrite(destination)
       await fs.unlink(destination).catch((error) => { if (!missingPath(error)) throw error })
     }
-    cursor++
-    await writeFileAtomic(checkpoint, JSON.stringify({ id: journal.id, cursor }))
-    onProgress?.(cursor, journal.actions.length)
+    if (!applied) await writeFileAtomic(checkpoint, JSON.stringify({ id: journal.id, cursor: index + 1 }))
+    onProgress?.(index + 1, journal.actions.length)
   }
   if (journal.cleanup) {
     await fs.rm(await arknightsPath(gameDir, journal.cleanup.package), { recursive: true, force: true })

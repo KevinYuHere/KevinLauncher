@@ -7,6 +7,7 @@ import { throttle } from './rateLimit'
 import { sha256File } from './hash'
 import { isPositiveFileSize, isSha256, matchesUpdateTransfer } from './appUpdateManifest'
 import { requireDiskSpace } from './diskSpace'
+import { windowsSystemPath } from './windowsSystem'
 
 /**
  * Downloading / unpacking the update payload of a new launcher version.
@@ -344,7 +345,7 @@ export async function extractPayload(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn('tar', ['-xf', archive, '-C', destDir], {
+      const child = spawn(windowsSystemPath('tar.exe'), ['-xf', archive, '-C', destDir], {
         windowsHide: true,
         stdio: 'ignore'
       })

@@ -12,8 +12,10 @@ files:
   - from: shell
     to: .
 # Writes the app version, verifies the layout, and builds the small Windows entry offline.
+beforePack: scripts/prepare-host-assets.cjs
 afterPack: scripts/afterPack.js
 extraResources:
+  # afterPack copies the locked wallpaper assets from the build cache by name.
   - from: resources/hpatchz.exe
     to: hpatchz.exe
   - from: resources/icon.png

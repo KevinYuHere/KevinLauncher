@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -9,12 +10,14 @@ import {
   type ReactElement
 } from 'react'
 import {
+  DEFAULT_KEVIN_HUD,
   normalizeKevinHudConfig,
   usesKevinHudMemoryReadout,
   type KevinHudFrame,
   type KevinHudMetric
 } from '@shared/kevinHud'
 import type { LauncherFontSource } from '@shared/launcherFonts'
+import { kevinHudGradientCss } from '@shared/kevinHudBackground'
 import { parseKevinHudMemoryDisplay } from '@shared/kevinHudMemory'
 import {
   KEVIN_HUD_ANNOUNCE_STATUS_TEXT,
@@ -22,6 +25,24 @@ import {
 } from '@shared/kevinHudSizing'
 import { applyLauncherTypography } from '../launcherTypography'
 import KevinHudMemoryReadout from './KevinHudMemoryReadout'
+import { HudRainCanvas } from './HudRainCanvas'
+import { HudSweepCanvas } from './HudSweepCanvas'
+import {
+  HUD_HANDOVER_SETTLE_MS,
+  HUD_MONITOR_READY_TIMEOUT_MS,
+  advanceHudHandover,
+  createHudHandoverState,
+  expireHudHandover,
+  hudMonitorValuesReady,
+  type HudHandoverRun
+} from './hudHandover'
+import {
+  hudSweepEdgePx,
+  isSignalDeckHudSkin,
+  nextHudSweepRun,
+  type HudSweepMode,
+  type HudSweepRun
+} from './hudSweep'
 import {
   formatKevinHudValue,
   kevinHudAppName,
@@ -38,6 +59,8 @@ import {
   type KevinHudCssVars
 } from './kevinHudVisual'
 import '../assets/kevinHudOverlay.css'
+
+const defaultHudGradient = kevinHudGradientCss(DEFAULT_KEVIN_HUD.gradient)
 
 /**
  * Narrow contract exposed by `src/preload/kevinHud.ts`. Kept structural so the
@@ -73,7 +96,7 @@ export interface KevinHudOverlayProps {
 
 type HudStyle = CSSProperties & KevinHudCssVars & Record<string, string | number | undefined>
 type VisiblePhase = 'announce' | 'monitor'
-type MotionMode = 'enter' | 'exit'
+type MotionMode = 'enter' | 'exit' | 'idle'
 type ExitMode = 'clock' | 'restart' | 'reduced' | null
 type OverflowState = { overflow: boolean; distance: number }
 
@@ -363,6 +386,30 @@ export function KevinHudOverlay({
   const [exitClock, setExitClock] = useState(false)
   const [exitMode, setExitMode] = useState<ExitMode>(null)
   const [overflow, setOverflow] = useState<OverflowState>({ overflow: false, distance: 0 })
+  // The built-in Signal Deck HUD opts into the game-bar rain sweep as its real
+  // entrance/exit. This state is deliberately separate from the existing
+  // plate/icon/title entrance so every other skin keeps its current behavior.
+  const [sweepRun, setSweepRun] = useState<HudSweepRun | null>(null)
+  const sweepProgress = useRef(0)
+  const sweepPhase = useRef<KevinHudFrame['phase'] | null>(null)
+  const sweepRunRef = useRef<HudSweepRun | null>(null)
+  // Entry epoch in which this surface used the sweep. Leaving the skin while
+  // that same show is already visible must not replay an unrelated plate
+  // entrance; a genuinely new show gets its own normal path.
+  const sweepEpoch = useRef(-1)
+  sweepRunRef.current = sweepRun
+
+  // The announce → monitor content handover lives entirely inside the already
+  // shown surface. The reducer records the renderer's phase stream so ordinary
+  // monitor samples and a direct first monitor can never restart it.
+  const handoverMachine = useRef(createHudHandoverState())
+  const handoverSequence = useRef(0)
+  const [handover, setHandover] = useState<HudHandoverRun | null>(null)
+  // True once this show entered `monitor` from a real announcement. While the
+  // first live sample is still missing, the announcement remains the visible
+  // content instead of handing over to a bank of placeholders.
+  const monitorArmedRef = useRef(false)
+  const [monitorReadyFallback, setMonitorReadyFallback] = useState(false)
 
   useEffect(() => {
     if (isControlled) return undefined
@@ -412,8 +459,33 @@ export function KevinHudOverlay({
     [frame?.config]
   )
   const phase = frame && isPhase(frame.phase) ? frame.phase : null
-  if (phase === 'announce' || phase === 'monitor') lastVisiblePhase.current = phase
+  const metrics = useMemo(() => orderKevinHudMetrics(config?.metrics), [config])
+  const metricKey = metrics.join(',')
+  // The main process moves the frame to `monitor` on the fixed announcement
+  // deadline, before its first live sample. Keep the settled announcement as
+  // the visible content until a real sampled value exists (bounded by the
+  // fallback below) so the one handover never reveals a bank of placeholders.
+  const monitorValuesReady = hudMonitorValuesReady(frame?.values, metrics)
+  const monitorPreparing =
+    phase === 'monitor' &&
+    !monitorValuesReady &&
+    !monitorReadyFallback &&
+    (phaseRef.current === 'announce' || monitorArmedRef.current)
+  // While preparing, the last visible content is still the announcement. This
+  // also makes an exit during that short wait reverse the announcement it is
+  // actually showing rather than the not-yet-revealed bank.
+  if (phase === 'announce' || (phase === 'monitor' && !monitorPreparing)) {
+    lastVisiblePhase.current = phase
+  }
   const exitFrom = phase === 'exit' ? lastVisiblePhase.current : null
+  const sweepSkin = isSignalDeckHudSkin(frame?.themeSkin)
+  // A skin edit while the settled HUD is already on screen is not an entrance.
+  // If this session used the sweep before, drop the old entrance animations
+  // instead of replaying them when the selection moves to another skin.
+  const sweepReplaySuppressed =
+    !sweepSkin &&
+    sweepEpoch.current === entryEpoch &&
+    (phase === 'announce' || phase === 'monitor')
   const visual = useMemo(
     () =>
       config
@@ -425,9 +497,17 @@ export function KevinHudOverlay({
         : null,
     [config, frame?.appGlass, phase, hostMode, exitFrom]
   )
-  const metrics = useMemo(() => orderKevinHudMetrics(config?.metrics), [config])
-  const metricKey = metrics.join(',')
-  const announcement = phase === 'announce' || (phase === 'exit' && exitFrom === 'announce')
+  const nativeBackground = frame?.themeSkin?.nativeControls?.includes('background')
+  const nativeBorder = frame?.themeSkin?.nativeControls?.includes('border')
+  const nativeRadius = frame?.themeSkin?.nativeControls?.includes('radius')
+  const announcement =
+    phase === 'announce' ||
+    monitorPreparing ||
+    (phase === 'exit' && exitFrom === 'announce')
+  // A settled monitor may still be handing over from its own announcement. The
+  // outgoing identity is a transient, non-layout overlay; the real measured
+  // content is already the monitor bank underneath it.
+  const handoverActive = phase === 'monitor' && handover !== null
   // Announcements always force icon + name. A settled monitor keeps every
   // selected metric, including icon/name, in the one measured track.
   const identityOnly = announcement
@@ -477,6 +557,7 @@ export function KevinHudOverlay({
   useLayoutEffect(() => {
     if (!phase) {
       phaseRef.current = null
+      monitorArmedRef.current = false
       setMotionMode('enter')
       setExitClock(false)
       setExitMode(null)
@@ -487,6 +568,7 @@ export function KevinHudOverlay({
     phaseRef.current = phase
 
     if (phase === 'exit') {
+      monitorArmedRef.current = false
       if (previous === 'exit') return
       if (prefersReducedMotion()) {
         setExitClock(false)
@@ -536,6 +618,18 @@ export function KevinHudOverlay({
       return
     }
 
+    if (phase === 'monitor' && previous === 'announce') {
+      monitorArmedRef.current = true
+      // The content handover replaces the old generic item reveal for the rest
+      // of this show. Keeping the surface at `idle` means removing the transient
+      // handover attribute can never start a second entrance on the settled
+      // bank; the next real re-entry restores `enter` explicitly.
+      setMotionMode('idle')
+      return
+    }
+
+    if (phase === 'announce') monitorArmedRef.current = false
+
     if (previous === 'exit' || previous === null) {
       if (previous === 'exit') setEntryEpoch((value) => value + 1)
       setMotionMode('enter')
@@ -543,6 +637,141 @@ export function KevinHudOverlay({
       setExitMode(null)
     }
   }, [phase])
+
+  // A metric helper that never starts, or a genuinely unsupported metric, must
+  // not leave the launch announcement on screen forever. This is the only
+  // fallback: one deadline per shown monitor phase, reset by a new session or
+  // by the first real sample. It never starts a second timeline.
+  useLayoutEffect(() => {
+    setMonitorReadyFallback(false)
+    if (phase !== 'monitor' || monitorValuesReady || !monitorArmedRef.current) {
+      return undefined
+    }
+    const timer = setTimeout(() => setMonitorReadyFallback(true), HUD_MONITOR_READY_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [entryEpoch, phase, monitorValuesReady])
+
+  const handleSweepProgress = useCallback(
+    (progress: number, mode: HudSweepMode) => {
+      sweepProgress.current = progress
+      const surface = surfaceRef.current
+      if (!surface) return
+      const width = surface.clientWidth || surface.offsetWidth || 0
+      if (!(width > 0)) return
+      const edge = hudSweepEdgePx(mode, progress, width)
+      // The reveal edge and the rain band share this exact progress. Setting the
+      // properties directly avoids one React render per animation frame. The
+      // feather shrinks to zero once the edge reaches the far side, so sampled
+      // values are never left sitting under the soft wipe edge.
+      const feather = Math.max(0, 1 - edge / width) * 20
+      surface.style.setProperty('--khud-sweep-edge', `${edge}px`)
+      surface.style.setProperty('--khud-sweep-feather', `${feather.toFixed(1)}px`)
+    },
+    []
+  )
+
+  const handleSweepDone = useCallback((mode: HudSweepMode, token: number) => {
+    // A run that was replaced by a newer one must never clear the new mask.
+    const current = sweepRunRef.current
+    if (!current || current.token !== token || current.mode !== mode) return
+    if (mode === 'enter') {
+      // The appearance is complete: remove the mask so every sampled value is
+      // fully readable and unmount the transient canvas.
+      sweepProgress.current = 1
+      surfaceRef.current?.style.removeProperty('--khud-sweep-edge')
+      surfaceRef.current?.style.removeProperty('--khud-sweep-feather')
+      setSweepRun(null)
+      return
+    }
+    // A finished close keeps its closed edge until the native host is destroyed;
+    // clearing the mask here would flash the settled HUD back into view.
+    setSweepRun((previous) =>
+      previous?.mode === 'exit' ? { ...previous, done: true } : previous
+    )
+  }, [])
+
+  // The Signal Deck HUD's real appear/disappear gesture. A first visible frame
+  // or an actual re-entry starts one sweep; live settings changes while the HUD
+  // is already visible never replay it. Other skins and reduced motion take the
+  // untouched existing path.
+  useLayoutEffect(() => {
+    const previousPhase = sweepPhase.current
+    sweepPhase.current = phase
+    if (!phase) {
+      sweepProgress.current = 0
+      if (sweepRunRef.current) setSweepRun(null)
+      return
+    }
+    const current = sweepRunRef.current
+    const next = nextHudSweepRun({
+      skin: frame?.themeSkin,
+      phase,
+      previousPhase,
+      reducedMotion: prefersReducedMotion(),
+      current,
+      progress: sweepProgress.current
+    })
+    if (!next) {
+      if (current) setSweepRun(null)
+      return
+    }
+    if (current && current.mode === next.mode && current.token === next.token) {
+      if (current.done !== next.done) setSweepRun(next)
+      return
+    }
+    sweepProgress.current = next.from
+    sweepEpoch.current = entryEpoch
+    // Before the first animation frame, a close starts fully revealed and an
+    // appearance starts fully hidden; otherwise the transparent host could
+    // flash the previous state for one paint.
+    surfaceRef.current?.style.setProperty(
+      '--khud-sweep-edge',
+      next.mode === 'exit' ? '100%' : '0px'
+    )
+    surfaceRef.current?.style.setProperty(
+      '--khud-sweep-feather',
+      next.mode === 'exit' ? '0px' : '20px'
+    )
+    setSweepRun(next)
+  }, [entryEpoch, frame?.themeSkin, phase])
+
+  // The already visible HUD's separate content stage: announce → monitor. This
+  // runs on the same surface and inside the same host/measurement lifetime. It
+  // never starts a new entrance, never runs for a direct first monitor frame or
+  // a plain sample refresh, and an exit clears it before another paint so a
+  // fast close cannot resurrect the outgoing announcement.
+  useLayoutEffect(() => {
+    const token = ++handoverSequence.current
+    // Once the monitor content has been presented to the state machine (a real
+    // sample arrived, the bounded fallback fired, or reduced motion skipped the
+    // run), a later sample that temporarily loses every value must not put the
+    // launch announcement back over the bank.
+    if (!monitorPreparing) monitorArmedRef.current = false
+    // While the first real sample is still missing, present the state machine
+    // with the phase the user can actually see (`announce`). The run therefore
+    // starts on the sample that makes the monitor bank readable, never on the
+    // empty placeholder frame the main process emits at the phase deadline.
+    const next = advanceHudHandover(handoverMachine.current, {
+      phase: monitorPreparing ? 'announce' : phase,
+      session: entryEpoch,
+      token,
+      reducedMotion: prefersReducedMotion(),
+      skinDirection: frame?.themeSkin?.direction,
+      configDirection: config?.direction
+    })
+    handoverMachine.current = next
+    setHandover(next.run)
+    const run = next.run
+    if (!run) return undefined
+    const timer = setTimeout(() => {
+      handoverMachine.current = expireHudHandover(handoverMachine.current, run.token)
+      setHandover((current) => (current?.token === run.token ? null : current))
+    }, run.durationMs + HUD_HANDOVER_SETTLE_MS)
+    return () => clearTimeout(timer)
+    // Direction/skin edits while the settled HUD is visible must not start or
+    // restart this stage; only a real phase change, the first real sample, or a
+    // new shown session can.
+  }, [entryEpoch, phase, monitorPreparing])
 
   // Measure the settled geometry once per layout/open, never on a value sample.
   // Each visible item receives one bounded signed origin and stagger; the
@@ -750,6 +979,12 @@ export function KevinHudOverlay({
   const surfaceStyle: HudStyle = hostFillsWindow
     ? { ...visual.vars, '--khud-plate-height': '100%' }
     : visual.vars
+  // The handover clock is content-only. It never writes a height/position token
+  // and is removed with the transient layer once the run settles.
+  const handoverStyle: HudStyle =
+    handoverActive && handover
+      ? { '--khud-handover-duration': `${handover.durationMs}ms` }
+      : {}
   const overflowDuration = Math.min(
     20_000,
     Math.max(7_000, Math.round(overflow.distance * 36))
@@ -914,15 +1149,18 @@ export function KevinHudOverlay({
   }
 
   // Announcements (and their reverse) keep the staged icon + name identity.
-  // The settled monitor never renders this block: selected identity metrics
-  // join the measured track above in their configured order.
-  const identityBlock = announcement ? (
+  // The settled monitor never renders this block as real content: selected
+  // identity metrics join the measured track above in their configured order.
+  // During a handover the same markup is reused once as a non-layout outgoing
+  // layer, so it keeps every skin/app style while the bank truly owns layout.
+  const renderIdentity = (outgoing = false): ReactElement => (
     <div
-      className="kevin-hud-identity"
+      className={`kevin-hud-identity${outgoing ? ' kevin-hud-handover-out' : ''}`}
       data-icon="true"
       data-name="true"
       data-launching="true"
-      data-khud-reveal="identity"
+      data-khud-reveal={outgoing ? undefined : 'identity'}
+      aria-hidden={outgoing ? true : undefined}
     >
       {/*
         Visual order is triangle -> circular app icon -> app name. The marker
@@ -947,7 +1185,8 @@ export function KevinHudOverlay({
         </span>
       </span>
     </div>
-  ) : null
+  )
+  const identityBlock = announcement ? renderIdentity() : null
 
   const memoryBlock = (
     <div
@@ -994,7 +1233,39 @@ export function KevinHudOverlay({
           key={`hud-session-${entryEpoch}`}
           ref={surfaceRef}
           className="kevin-hud-surface"
-          style={surfaceStyle}
+          style={frame?.themeSkin ? {
+            ...surfaceStyle,
+            ...handoverStyle,
+            '--kh-skin-cut': frame.themeSkin.cut + 'px',
+            '--kh-skin-accent': frame.themeSkin.accent,
+            '--kh-signal-load': Number.isFinite(parseFloat(values.cpu ?? '')) ? Math.min(1,Math.max(0,parseFloat(values.cpu!)/100)) : 0,
+            '--kh-skin-outline': !nativeBorder && config.borderColor === DEFAULT_KEVIN_HUD.borderColor
+              ? frame.themeSkin.accent : config.borderColor,
+            '--khud-radius': !nativeRadius ? (frame.themeSkin.radius ?? config.radius)+'px' : visual.vars['--khud-radius'],
+            '--khud-open-radius': !nativeRadius ? (frame.themeSkin.radius ?? config.radius)+'px' : visual.vars['--khud-open-radius'],
+            '--kh-skin-snow': Math.min(5, frame.themeSkin.thickness) + 'px',
+            '--kh-skin-seconds': frame.themeSkin.seconds + 's',
+            '--kh-skin-rim': (!nativeBorder ? frame.themeSkin.rim ?? config.borderWidth : config.borderWidth) + 'px',
+            '--kh-skin-backdrop': frame.themeSkin.backdrop,
+            '--kh-skin-frost': frame.themeSkin.optics?.frost ?? 0.18,
+            '--kh-skin-refraction': frame.themeSkin.optics?.refraction ?? 0.6,
+            '--kh-skin-snow-shape': frame.themeSkin.snowProfile
+          } as CSSProperties : { ...surfaceStyle, ...handoverStyle }}
+          data-pack-skin={frame?.themeSkin ? frame.themeSkin.shape??'crystal' : undefined}
+          data-pack-direction={frame?.themeSkin?.direction}
+          data-pack-glyph-flow={frame?.themeSkin?.glyphFlow}
+          data-pack-edge={frame?.themeSkin?.edge}
+          data-pack-optics={!!frame?.themeSkin?.facets?.length || undefined}
+          data-pack-optical={frame?.themeSkin?.opticalStyle}
+          data-pack-native-background={nativeBackground || undefined}
+          data-pack-native-radius={nativeRadius || undefined}
+          data-pack-native-border={nativeBorder || undefined}
+          data-pack-rim={frame?.themeSkin?.rim !== undefined || undefined}
+          data-pack-ice-face={!nativeBackground && !!frame?.themeSkin && !frame.themeSkin.facets?.length && frame.themeSkin.shape!=='native' && config.backgroundMode === 'gradient' &&
+            visual.vars['--khud-gradient'] === defaultHudGradient || undefined}
+          data-pack-snow={frame?.themeSkin?.accumulation}
+          data-pack-shimmer={!nativeBorder && frame?.themeSkin?.shimmer || undefined}
+          data-pack-ripple={frame?.themeSkin?.ripple}
           data-background={config.backgroundMode}
           data-material={visual.material}
           data-gradient-kind={visual.gradient?.kind}
@@ -1005,9 +1276,19 @@ export function KevinHudOverlay({
           data-compact={compact ? 'true' : undefined}
           data-phase={phase}
           data-exit-from={exitFrom ?? undefined}
-          data-motion={motionMode}
+          data-motion={
+            sweepSkin ? 'sweep' : sweepReplaySuppressed ? 'idle' : motionMode
+          }
+          data-hud-sweep={sweepSkin && sweepRun ? sweepRun.mode : undefined}
+          data-hud-sweep-done={
+            sweepRun?.done ? (sweepRun.mode === 'exit' ? 'exit' : 'enter') : undefined
+          }
           data-exit-clock={exitClock ? 'true' : undefined}
           data-exit-mode={exitMode ?? undefined}
+          data-khud-handover={handoverActive ? 'announce-monitor' : undefined}
+          data-khud-handover-direction={
+            handoverActive && handover ? handover.direction : undefined
+          }
           role="group"
           aria-label={
             announcement || metrics.includes('appName')
@@ -1018,6 +1299,22 @@ export function KevinHudOverlay({
         >
           <div className="kevin-hud-background" aria-hidden="true">
             <span className="kevin-hud-fill" />
+            {frame.themeSkin && (frame.themeSkin.css || frame.themeSkin.svg || frame.themeSkin.glyphFlow === 'rain') && <span className="khud-pack-art" data-theme-pkg={frame.themeSkin.id} data-pack-css={frame.themeSkin.cssPath}>
+              {frame.themeSkin.css && <style>{frame.themeSkin.css}</style>}
+              {!nativeBackground && <span className="surface"/>}
+              {!nativeBorder && <span className="rim"/>}
+              {!nativeBackground && <span className="facet"/>}
+              {frame.themeSkin.glyphFlow === 'rain' && (
+                <HudRainCanvas
+                  color={frame.themeSkin.accent}
+                  direction={frame.themeSkin.direction ?? 'right'}
+                  density={frame.themeSkin.rainDensity}
+                  style={frame.themeSkin.rainStyle}
+                  active={phase !== 'exit'}
+                />
+              )}
+              {frame.themeSkin.svg && <img className="mark" alt="" src={frame.themeSkin.svg}/>}
+            </span>}
             <span className="kevin-hud-material" />
           </div>
 
@@ -1032,6 +1329,8 @@ export function KevinHudOverlay({
               }
             >
               {identityBlock}
+
+              {handoverActive ? renderIdentity(true) : null}
 
               {showBank ? (
                 <div
@@ -1060,6 +1359,17 @@ export function KevinHudOverlay({
 
             <span className="kevin-hud-ripple" aria-hidden="true" />
           </div>
+
+          {sweepSkin && sweepRun && !sweepRun.done && frame.themeSkin ? (
+            <HudSweepCanvas
+              mode={sweepRun.mode}
+              token={sweepRun.token}
+              from={sweepRun.from}
+              skin={frame.themeSkin}
+              onProgress={handleSweepProgress}
+              onDone={(doneMode) => handleSweepDone(doneMode, sweepRun.token)}
+            />
+          ) : null}
         </div>
       </div>
     </div>

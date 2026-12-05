@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppUpdateChecker } from '../src/main/services/appUpdate'
+import * as modelHost from '../src/main/services/wallpaperModels'
+import * as hostPresence from '../src/main/services/wallpaperHost'
 import {
   deltaAssetName, parseBetaVerification, parseUpdateManifest
 } from '../src/main/services/appUpdateManifest'
@@ -64,6 +66,7 @@ const originalResources = Object.getOwnPropertyDescriptor(process, 'resourcesPat
 let dir: string
 let extractedVersion: string
 const compatibility = { shellProtocol: 2, installProtocol: 1, dataSchema: 1, hostSha256: 'a'.repeat(64) }
+let extractedCompatibility=compatibility
 
 const manifest = (electron: string, installer = false) => ({
   version, electron, appSize: 16384, payloadSize: Buffer.byteLength(asset), payloadSha256: sha256, compatibility,
@@ -234,6 +237,7 @@ beforeEach(async () => {
   mocks.flush.mockImplementation(async (beforeDispose?: () => Promise<void>) => { await beforeDispose?.() })
   dir = await fs.mkdtemp(join(tmpdir(), 'app-update-test-'))
   extractedVersion = version
+  extractedCompatibility=compatibility
   mocks.data = join(dir, 'data')
   mocks.backup.mockResolvedValue({ status: 'complete', copied: 1, failed: 0 })
   Object.defineProperty(process.versions, 'electron', { configurable: true, value: '44.7.0' })
@@ -248,7 +252,7 @@ beforeEach(async () => {
       await fs.writeFile(path, '')
     }
     await fs.writeFile(join(target, 'package.json'), JSON.stringify({ version: extractedVersion }))
-    await fs.writeFile(join(target, 'release-compatibility.json'), JSON.stringify(compatibility))
+    await fs.writeFile(join(target, 'release-compatibility.json'), JSON.stringify(extractedCompatibility))
   }
   mocks.extract.mockImplementation(async (_archive: string, target: string) => writePrepared(target))
   mocks.applyDelta.mockImplementation(
@@ -487,6 +491,22 @@ describe('update manifest integrity', () => {
 })
 
 describe('update channels', () => {
+  it.each(['stable', 'beta'] as const)('selects the highest eligible version across release pages on %s', async channel => {
+    mocks.channel = channel
+    const releaseApi = 'https://api.github.com/repos/KevinYuHere/KevinLauncher/releases'
+    const fetch = vi.fn(async (url: string) => {
+      if (url === releaseApi) return Response.json([stableRelease('2.0.5')], {
+        headers: { link: '<https://api.github.com/repositories/123/releases?page=2>; rel="next"' }
+      })
+      if (url === releaseApi + '?page=2') return Response.json([stableRelease('2.1.0')])
+      if (url.endsWith('/v2.1.0/update-manifest.json')) return Response.json(stableManifest('2.1.0'))
+      throw Error('Unexpected URL in test: ' + url)
+    })
+    vi.stubGlobal('fetch', fetch)
+    expect((await new AppUpdateChecker().check('manual')).info?.version).toBe('2.1.0')
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
   it('offers the verified installer-only beta.8 on the Beta channel', async () => {
     mocks.currentVersion = '3.0.0-beta.7'
     mocks.channel = 'beta'
@@ -539,12 +559,66 @@ describe('update channels', () => {
     expect(urls.some(url => url.endsWith('/update-manifest.json'))).toBe(true)
     expect(urls.some(url => url.includes('beta-verification.json'))).toBe(false)
 
-    checker.begin()
-    await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    const target = join(process.resourcesPath, `app-${beta12}`)
+    const rename = fs.rename.bind(fs)
+    let interrupted = false
+    const publish = vi.spyOn(fs, 'rename').mockImplementation((from, to) => {
+      if (to === target && !interrupted) {
+        interrupted = true
+        return Promise.reject(Object.assign(new Error('directory busy'), { code: 'EBUSY' }))
+      }
+      return rename(from, to)
+    })
+    try {
+      checker.begin()
+      await vi.waitFor(() => expect(checker.isRunning()).toBe(false), { timeout: 10000 })
+      expect(checker.stateSnapshot()).toMatchObject({ phase: 'done' })
+      expect(interrupted).toBe(true)
+    } finally {
+      publish.mockRestore()
+    }
     expect(mocks.extract).toHaveBeenCalledOnce()
     expect(mocks.openPath).not.toHaveBeenCalled()
     expect(mocks.applyDelta).not.toHaveBeenCalled()
     expect(await fs.readFile(join(process.resourcesPath, 'app-version.txt'), 'utf8')).toBe(beta12)
+  })
+  it.each(['old','damaged','ready'])('selects the installer once across the offline host boundary (%s)', async state=>{
+    mocks.currentVersion=beta11;mocks.channel='beta';extractedVersion=beta12
+    const target={...compatibility,installProtocol:3}
+    extractedCompatibility=target
+    await fs.writeFile(join(process.resourcesPath,'release-compatibility.json'),JSON.stringify(state==='old'?compatibility:target))
+    const integrity=vi.spyOn(modelHost,'validateWallpaperHost')
+    if(state==='damaged') integrity.mockRejectedValue(new Error('损坏'));else integrity.mockResolvedValue()
+    try {
+      const body={...conventionalBetaManifest(beta12,'44.7.0',{installer:true}),compatibility:target}
+      const fetch=stubConventionalBeta(body,conventionalBetaRelease(body,{installer:true}))
+      const checker=new AppUpdateChecker()
+      await checker.check('manual');checker.begin()
+      await vi.waitFor(()=>expect(checker.isRunning()).toBe(false))
+      expect(mocks.openPath).toHaveBeenCalledTimes(state==='ready'?0:1)
+      expect(mocks.extract).toHaveBeenCalledTimes(state==='ready'?1:0)
+      expect(integrity).toHaveBeenCalledTimes(state==='old'?0:1)
+      expect(fetch.mock.calls.filter(([url])=>String(url).endsWith('-app.zip'))).toHaveLength(state==='ready'?1:0)
+    } finally {integrity.mockRestore()}
+  })
+  it('prompts without fetching and opens the same-version verified installer only on request',async()=>{
+    mocks.currentVersion=beta12
+    const body=conventionalBetaManifest(beta12,'44.7.0',{installer:true})
+    const fetch=stubConventionalBeta(body,conventionalBetaRelease(body,{installer:true}))
+    const checker=new AppUpdateChecker()
+    expect(await checker.needsHostCompletion()).toBe(true)
+    expect(fetch).not.toHaveBeenCalled()
+    await checker.completeHost()
+    expect(mocks.openPath).toHaveBeenCalledOnce()
+    expect(mocks.extract).not.toHaveBeenCalled()
+    expect(await fs.readFile(join(mocks.data,'update-staging',beta12,'KevinLauncher-Installer-'+beta12+'.exe'),'utf8')).toBe(betaInstaller)
+    const restored=vi.spyOn(hostPresence,'wallpaperHostPresent').mockResolvedValue(true)
+    try {
+      const restarted=new AppUpdateChecker()
+      expect(await restarted.needsHostCompletion()).toBe(false)
+      fetch.mockClear()
+      await restarted.completeHost();expect(fetch).not.toHaveBeenCalled()
+    } finally {restored.mockRestore()}
   })
 
   it('downloads the smaller delta for the exact installed Beta and applies it off the active tree', async () => {

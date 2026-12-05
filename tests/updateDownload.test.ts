@@ -1,11 +1,12 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { strToU8, zipSync } from 'fflate'
 import { createServer, type Server } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  directorySize, downloadPayload, PARALLEL, verifyPayloadDownload
+  directorySize, downloadPayload, extractPayload, PARALLEL, verifyPayloadDownload
 } from '../src/main/services/updateDownload'
 
 let server: Server
@@ -221,4 +222,15 @@ describe('directorySize', () => {
     expect(await directorySize(dir)).toBe(1500)
     expect(await directorySize(join(dir, 'missing'))).toBe(0)
   })
+})
+
+it.skipIf(process.platform !== 'win32')('extracts a verified ZIP using Windows tar when PATH omits system tools', async () => {
+  const root = await tmp()
+  const archive = join(root, '更新.zip'), destination = join(root, '程序 暂存')
+  await fs.writeFile(archive, zipSync({ 'content.txt': strToU8('payload') }))
+  vi.stubEnv('Path', root)
+  try {
+    await extractPayload(archive, destination, 7)
+    expect(await fs.readFile(join(destination, 'content.txt'), 'utf8')).toBe('payload')
+  } finally { vi.unstubAllEnvs() }
 })

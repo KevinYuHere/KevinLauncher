@@ -3,93 +3,62 @@
 }
 :root {
   color-scheme: dark;
-  --bg: #080e1a;
-  --surface: #102137;
-  --soft: #1a354d;
-  --fg: #fafcff;
-  --muted: #c0d0df;
-  --quiet: #a5b8cb;
-  --line: rgba(172, 205, 233, 0.19);
-  --grid: rgba(255, 255, 255, 0.045);
-  --blue: #76adff;
-  --accent: #8fe1f5;
-  --accent-dark: #547e93;
-  --btn-start: #5395f5;
-  --btn-end: #70dff3;
-  --btn-ink: #061a2e;
-  --gold: #e7cd8b;
-  --glass: #102238f5;
-  --halo: #205f8038;
-  --title-end: #91d0ee;
-  --sky-left: #216699;
-  --sky-middle: #103454;
-  --sky-right: #1c6b75a1;
-  --sky-bottom: #202b592e;
+  /* The launcher default: src/renderer/src/assets/main.css --brand #3778e5. */
+  --brand: #3778e5;
+  --bg: #050a12;
+  --surface: #07131f;
+  --soft: #0b1d2e;
+  --fg: #eef7ff;
+  --muted: #a9bed2;
+  --quiet: #7891a8;
+  --line: rgba(91, 155, 220, 0.24);
+  --line-strong: rgba(125, 195, 255, 0.46);
+  --grid: rgba(115, 183, 255, 0.055);
+  --blue: #3778e5;
+  --accent: #8ecbff;
+  --accent-dark: #2f6198;
+  --btn-start: #3778e5;
+  --btn-end: #2c62c4;
+  --btn-ink: #ffffff;
+  --gold: #d6b96f;
+  --glass: rgba(5, 14, 24, 0.94);
+  --halo: rgba(55, 120, 229, 0.2);
+  --title-end: #9bc9ff;
+  --sky-left: #0a1e36;
+  --sky-middle: #06101d;
+  --sky-right: #153a5e;
+  --sky-bottom: #071a2e;
+  --signal: #65d4ff;
   --mono: 'IBM Plex Mono', Consolas, 'Courier New', monospace;
   --sans: Inter, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
 }
-:root[data-theme='winter'] {
-  --bg: #0d1927;
-  --surface: #152738;
-  --soft: #1c394b;
-  --blue: #96c5ef;
-  --accent: #b8edfa;
-  --btn-start: #94c4ed;
-  --btn-end: #bbf4f1;
-  --line: #aacdd936;
-  --glass: #142939f7;
-  --title-end: #b3e8f0;
-  --halo: #7cc1df24;
-  --sky-left: #426a83;
-  --sky-middle: #254557;
-  --sky-right: #74bdc863;
-  --sky-bottom: #34526938;
-}
-:root[data-theme='orbit'] {
-  --bg: #151222;
-  --surface: #211b34;
-  --soft: #352b47;
-  --muted: #d7cfe3;
-  --quiet: #bcafcc;
-  --line: #cab5dd36;
-  --blue: #c1a7ef;
-  --accent: #ead393;
-  --btn-start: #b69cee;
-  --btn-end: #ecd396;
-  --btn-ink: #211a30;
-  --accent-dark: #827089;
-  --glass: #282035f7;
-  --title-end: #d5b9f0;
-  --halo: #9565af26;
-  --sky-left: #594578;
-  --sky-middle: #312742;
-  --sky-right: #96734c75;
-  --sky-bottom: #55427833;
-}
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg: #f3f7fa;
+  --brand: #3778e5;
+  --bg: #f4f8fc;
   --surface: #ffffff;
-  --soft: #e5eef4;
-  --fg: #102d42;
-  --muted: #355368;
-  --quiet: #4b667c;
-  --line: #aebfca;
-  --grid: #29527814;
-  --blue: #315cab;
-  --accent: #155e76;
-  --btn-start: #245da9;
-  --btn-end: #086b80;
-  --btn-ink: #fff;
-  --gold: #806400;
-  --accent-dark: #7297a7;
-  --glass: #f5f9fcf7;
-  --title-end: #246987;
-  --halo: #7491b92b;
-  --sky-left: #bddbed;
-  --sky-middle: #dceaf4;
-  --sky-right: #91d6d480;
-  --sky-bottom: #c6d5e840;
+  --soft: #e6eff8;
+  --fg: #0c2238;
+  --muted: #36546c;
+  --quiet: #587187;
+  --line: #a8bfd3;
+  --line-strong: #6d94b6;
+  --grid: rgba(55, 120, 229, 0.08);
+  --blue: #3778e5;
+  --accent: #1f5fa8;
+  --accent-dark: #7ba4c8;
+  --btn-start: #3778e5;
+  --btn-end: #2c62c4;
+  --btn-ink: #ffffff;
+  --gold: #7a5f12;
+  --glass: #f7fbfff5;
+  --title-end: #245e9e;
+  --halo: rgba(55, 120, 229, 0.12);
+  --sky-left: #dceaf8;
+  --sky-middle: #eef5fb;
+  --sky-right: #c8e2f6;
+  --sky-bottom: #dce9f6;
+  --signal: #0d6e9e;
 }
 html {
   scroll-behavior: smooth;
@@ -105,6 +74,25 @@ body {
   font: 16px/1.65 var(--sans);
   overflow-wrap: anywhere;
 }
+.ambient-rain {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0.72;
+  contain: strict;
+}
+main,
+.footer,
+.index-rail {
+  position: relative;
+  z-index: 1;
+}
+.mast {
+  z-index: 20;
+}
 body::before,
 body::after {
   content: '';
@@ -116,10 +104,10 @@ body::after {
 }
 body::before {
   background:
-    radial-gradient(ellipse 40% 44% at 100% 16%, var(--sky-right), transparent 83%),
-    radial-gradient(ellipse 48% 22% at 31% 88%, var(--sky-bottom), transparent 88%),
-    radial-gradient(ellipse 103% 117% at 0% 0%, var(--sky-left), var(--sky-middle) 51%, var(--bg) 100%);
-  mask-image: linear-gradient(#000 64%, transparent);
+    radial-gradient(ellipse 42% 40% at 96% 10%, color-mix(in srgb, var(--brand) 22%, transparent), transparent 72%),
+    radial-gradient(ellipse 56% 28% at 22% 92%, var(--sky-bottom), transparent 82%),
+    linear-gradient(154deg, var(--sky-left), var(--sky-middle) 56%, var(--bg) 100%);
+  mask-image: linear-gradient(#000 62%, transparent);
 }
 body::after {
   background-image:
@@ -316,17 +304,11 @@ svg.icon {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #608cf8;
+  background: var(--brand);
   border: 1px solid #cad9ec88;
 }
-.popover [data-theme-choice='winter'] i {
-  background: #abe4ec;
-}
-.popover [data-theme-choice='orbit'] i {
-  background: #b9a4e4;
-}
 .popover [data-theme-choice='light'] i {
-  background: #f3f4fa;
+  background: #eef5fb;
 }
 .btn,
 .text-link,
@@ -559,8 +541,8 @@ h3 {
   background: repeating-linear-gradient(
     90deg,
     transparent 0 22px,
-    #6cb0dd 22px 27px,
-    #58649b 27px 34px,
+    color-mix(in srgb, var(--accent) 52%, transparent) 22px 27px,
+    color-mix(in srgb, var(--brand) 36%, transparent) 27px 34px,
     transparent 34px 49px
   );
   opacity: 0.9;
@@ -573,9 +555,13 @@ h3 {
   min-height: 80px;
   padding: 8px 17px;
   color: white;
-  border: 1px solid #c4eaf593;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #d2eafa3b, #487ca225);
+  border: 1px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  border-radius: 0;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 20%, transparent),
+    color-mix(in srgb, var(--brand) 16%, transparent)
+  );
   backdrop-filter: blur(var(--blur, 12px));
   box-shadow:
     inset 0 1px 1px #f5fbff80,
@@ -603,31 +589,36 @@ h3 {
   color: #d1e7f6;
 }
 .glass-demo[data-glass='mica'] .glass-tile {
-  background: linear-gradient(120deg, #50677aee, #3d5164ee);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--brand) 26%, #0b1d2e), color-mix(in srgb, var(--accent) 12%, #0b1d2e));
   backdrop-filter: blur(calc(var(--blur, 12px) + 7px));
 }
 .glass-demo[data-glass='liquid'] .glass-tile {
-  background: linear-gradient(116deg, #ddf7ff62, transparent 22%, #0c2a4822 70%, #a5deff70);
-  border-radius: 18px;
+  background: linear-gradient(
+    116deg,
+    color-mix(in srgb, var(--accent) 30%, transparent),
+    transparent 22%,
+    color-mix(in srgb, var(--brand) 14%, transparent) 70%,
+    color-mix(in srgb, var(--accent) 24%, transparent)
+  );
+  border-radius: 0;
   box-shadow:
-    inset 4px 1px 8px #f3fdff99,
-    inset -3px -4px 4px #72c6ed99,
+    inset 4px 1px 8px color-mix(in srgb, var(--accent) 42%, transparent),
+    inset -3px -4px 4px color-mix(in srgb, var(--brand) 46%, transparent),
     4px 10px 25px #00101b80;
   backdrop-filter: blur(calc(var(--blur, 12px) * 0.3)) saturate(1.7);
 }
 .glass-demo[data-glass='shine'] .glass-tile {
-  background: linear-gradient(130deg, #fff8, #80acc242 24%, #24234a33 64%, #fbd9ec82);
+  background: linear-gradient(
+    130deg,
+    color-mix(in srgb, var(--accent) 42%, transparent),
+    color-mix(in srgb, var(--brand) 24%, transparent) 24%,
+    color-mix(in srgb, var(--brand) 12%, transparent) 64%,
+    color-mix(in srgb, var(--accent) 26%, transparent)
+  );
   box-shadow:
-    inset 0 2px 0 white,
-    inset 2px 0 #d1caff,
-    inset -2px -2px #95ffff;
-}
-.glass-demo[data-glass='winter'] .glass-tile {
-  background: repeating-linear-gradient(60deg, #8ce6f45e 0 12px, #c0e7f986 12px 14px);
-}
-.glass-demo[data-glass='orbit'] .glass-tile {
-  background: linear-gradient(115deg, #775eb3aa, #3224508a);
-  border-color: #e9d897;
+    inset 0 2px 0 color-mix(in srgb, var(--accent) 72%, white),
+    inset 2px 0 color-mix(in srgb, var(--brand) 55%, transparent),
+    inset -2px -2px color-mix(in srgb, var(--accent) 50%, transparent);
 }
 .controls,
 .tags {
@@ -790,4 +781,344 @@ h3 {
 }
 .method-copy {
   color: var(--accent) !important;
+}
+
+/* DATA HACKER surface language: right angles, hairlines, restrained glow. */
+.iconbtn,
+.gh-link,
+.btn,
+.nav-download,
+.popover,
+#nav-mobile,
+.controls button,
+.mini-btn,
+.chip,
+.tags span,
+.card,
+.game-detail,
+.game-choices,
+.code-window,
+.release-card,
+.steps article,
+.log-inner,
+.launcher-preview,
+.glass-demo,
+.glass-tile,
+.depth-scene,
+.hud-demo,
+.miniwin,
+.theme-gallery,
+.gallery-select button,
+.search-trigger,
+#search-dialog,
+.prose,
+.doc-nav,
+.copy-code,
+.wordmark img {
+  border-radius: 0;
+}
+
+.primary,
+.nav-download {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 86%, white), var(--brand));
+  border-color: color-mix(in srgb, var(--brand) 72%, white);
+  box-shadow:
+    inset 0 1px 0 #ffffff42,
+    0 0 24px color-mix(in srgb, var(--brand) 30%, transparent);
+  color: var(--btn-ink);
+}
+.primary:hover,
+.nav-download:hover {
+  color: var(--btn-ink);
+  filter: brightness(1.12);
+}
+.secondary,
+.mini-btn,
+.search-trigger {
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  border-color: var(--line-strong);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.secondary:hover,
+.mini-btn:hover,
+.search-trigger:hover {
+  border-color: var(--brand);
+  color: var(--fg);
+}
+
+.card,
+.game-choices,
+.code-window,
+.release-card,
+.steps article,
+.log-inner {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 94%, var(--brand)), var(--surface));
+}
+.card,
+.release-card,
+.steps article,
+.log-inner {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.card::after,
+.game-detail::after,
+.game-choices::after,
+.code-window::after,
+.release-card::after,
+.steps article::after,
+.log-inner::after,
+.prose::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--brand), var(--brand)) left top / 20px 1px no-repeat,
+    linear-gradient(var(--brand), var(--brand)) left top / 1px 20px no-repeat,
+    linear-gradient(var(--brand), var(--brand)) right bottom / 20px 1px no-repeat,
+    linear-gradient(var(--brand), var(--brand)) right bottom / 1px 20px no-repeat;
+  opacity: 0.68;
+}
+.card,
+.game-detail,
+.game-choices,
+.code-window,
+.release-card,
+.steps article,
+.log-inner,
+.prose {
+  position: relative;
+}
+.card:hover,
+.release-card:hover {
+  border-color: var(--line-strong);
+}
+
+.mast.scrolled {
+  border-color: var(--line);
+  background: var(--glass);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--brand) 26%, transparent);
+  backdrop-filter: blur(14px) saturate(122%);
+}
+.nav-desktop a {
+  letter-spacing: 0.01em;
+}
+.nav-desktop a[aria-current='page'] {
+  position: relative;
+  color: var(--fg);
+}
+.nav-desktop a[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -9px;
+  height: 1px;
+  background: var(--brand);
+  box-shadow: 0 0 8px var(--brand);
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 22px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--brand) 8%, transparent);
+  padding: 6px 10px;
+  color: var(--accent);
+  font: 11px/1.3 var(--mono);
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+.eyebrow::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--brand);
+  box-shadow: 0 0 10px var(--brand);
+}
+.hero h1,
+.section-top h2,
+.page-head h1,
+.docs-top h1 {
+  text-wrap: balance;
+}
+.section-top > div > h2::before {
+  content: '';
+  display: block;
+  width: 38px;
+  height: 2px;
+  margin-bottom: 15px;
+  background: var(--brand);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--brand) 75%, transparent);
+}
+.hero h1 {
+  letter-spacing: -0.055em;
+}
+.hero-lede {
+  max-width: 34em;
+}
+.hero::before {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  left: 0;
+  right: 0;
+  top: 42%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--brand) 48%, transparent), transparent);
+  pointer-events: none;
+}
+.hero {
+  position: relative;
+}
+.hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.glass-demo {
+  background:
+    linear-gradient(90deg, transparent 49.8%, color-mix(in srgb, var(--brand) 30%, transparent) 50%, transparent 50.2%),
+    radial-gradient(ellipse at 65% 80%, color-mix(in srgb, var(--brand) 26%, transparent), transparent 70%),
+    #071422;
+}
+.glass-tile {
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 20%, transparent), color-mix(in srgb, var(--brand) 16%, transparent));
+  box-shadow:
+    inset 0 1px 0 #ffffff3d,
+    0 0 24px color-mix(in srgb, var(--brand) 26%, transparent);
+}
+.glass-tile b {
+  font-family: var(--sans);
+  letter-spacing: 0.14em;
+}
+.glass-tile i {
+  border-radius: 0;
+  background: var(--signal);
+  border-color: var(--signal);
+  box-shadow: 0 0 8px var(--signal);
+}
+.plane {
+  border-radius: 0;
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.plane-back {
+  background: color-mix(in srgb, var(--brand) 34%, #07131f);
+}
+.plane-mid {
+  background: color-mix(in srgb, var(--accent) 22%, #07131f);
+}
+.plane-front {
+  background:
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--accent) 10%, transparent) 0 10px, color-mix(in srgb, var(--accent) 28%, transparent) 10px 11px),
+    color-mix(in srgb, var(--brand) 20%, #07131f);
+}
+.depth-scene {
+  background:
+    linear-gradient(90deg, transparent 49.8%, color-mix(in srgb, var(--brand) 24%, transparent) 50%, transparent 50.2%),
+    #071422;
+}
+.hud-demo {
+  background: linear-gradient(36deg, #0a1c2d, #06101b);
+}
+.miniwin {
+  border-color: color-mix(in srgb, var(--brand) 48%, transparent);
+  background: linear-gradient(120deg, #102a42, #071521);
+}
+.hud {
+  border-radius: 0;
+  border-color: color-mix(in srgb, var(--brand) 62%, transparent);
+  background: color-mix(in srgb, #030a12 84%, transparent);
+  color: var(--fg);
+  font: 10px/1.4 var(--mono);
+  letter-spacing: 0.08em;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent),
+    0 0 20px color-mix(in srgb, var(--brand) 22%, transparent);
+}
+.hud span {
+  color: var(--accent);
+}
+.hud > i {
+  border-radius: 0;
+  background: var(--signal);
+  box-shadow: 0 0 8px var(--signal);
+}
+.hud-demo.is-playing .hud {
+  animation: hud-bounce 0.6s both;
+}
+
+.cap-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 20px;
+}
+.sdk-note {
+  margin-top: 14px;
+  border-left: 1px solid var(--line-strong);
+  padding-left: 12px;
+  color: var(--quiet);
+  font-size: 13px;
+  line-height: 1.75;
+}
+.sdk-note + .cta-row {
+  margin-top: 21px;
+}
+.cap-list span {
+  border: 1px solid var(--line);
+  border-left-color: var(--brand);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  padding: 5px 9px;
+  color: var(--muted);
+  font: 11px/1.45 var(--mono);
+  letter-spacing: 0.04em;
+}
+.release-card.stable {
+  border-top-color: var(--brand);
+}
+.release-card.beta {
+  border-top-color: var(--signal);
+}
+.info-line {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+.footer {
+  background:
+    linear-gradient(180deg, transparent, color-mix(in srgb, var(--brand) 6%, transparent)),
+    var(--surface);
+}
+.foot-brand .wordmark {
+  font-size: 20px;
+}
+
+@media (max-width: 800px) {
+  .hero::before {
+    display: none;
+  }
+}
+:root[data-theme='light'] .ambient-rain {
+  opacity: 0.32;
+}
+:root[data-theme='light'] .card::after,
+:root[data-theme='light'] .game-detail::after,
+:root[data-theme='light'] .game-choices::after,
+:root[data-theme='light'] .code-window::after,
+:root[data-theme='light'] .release-card::after,
+:root[data-theme='light'] .steps article::after,
+:root[data-theme='light'] .log-inner::after,
+:root[data-theme='light'] .prose::after {
+  opacity: 0.82;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ambient-rain {
+    display: none;
+  }
 }

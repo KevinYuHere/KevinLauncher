@@ -61,6 +61,8 @@ const SUBMIT_LIMIT = 6
 
 let defs: SVGDefsElement | null = null
 let enabled = false
+const opticalOverrides=new Map<HTMLElement,{refraction:number;dispersion:number;blur:number}>()
+const hasSurfaces=()=>enabled || opticalOverrides.size>0
 let visible = true
 let material: GlassMaterial = 'blur'
 let blurPx = 0
@@ -174,18 +176,19 @@ function readElement(el: HTMLElement, tier: Tier): LiquidFilterOptions | null {
     height / 2
   )
   const geo = geometryFor(Math.min(width, height), tier)
+  const override=opticalOverrides.get(el)
   return {
     width,
     height,
     radius,
-    blur: materialBlur(blurPx),
+    blur: materialBlur(override?.blur ?? blurPx),
     glassThickness: geo.glassThickness,
     bezelWidth: clamp(edgeWidth, 4, 100),
     refractiveIndex: 1.5,
-    refraction: geo.refraction,
+    refraction: override?.refraction ?? geo.refraction,
     highlight,
     highlightAngle,
-    dispersion,
+    dispersion:override?.dispersion ?? dispersion,
     specularSaturation: 4,
     maxScale: geo.maxScale
   }
@@ -222,6 +225,8 @@ function commitFilter(el: HTMLElement, surface: Surface): void {
 }
 
 function tierOf(el: HTMLElement): Tier | undefined {
+  if(opticalOverrides.has(el)) return el.matches('button') ? 'control' : 'panel'
+  if(!enabled)return undefined
   if (el.matches(REGION_SELECTOR)) return el.closest('.modal.wallpaper-region') ? undefined : 'region'
   const panel = el.parentElement?.closest(PANEL_SELECTOR)
   if (panel && !panel.classList.contains('wallpaper-region')) return undefined
@@ -232,7 +237,7 @@ function tierOf(el: HTMLElement): Tier | undefined {
 }
 
 function scheduleMaps(): void {
-  if (job || !enabled || !visible) return
+  if (job || !hasSurfaces() || !visible) return
   while (waiting.size > 0) {
     const element = waiting.values().next().value!
     waiting.delete(element)
@@ -276,12 +281,17 @@ function scheduleMaps(): void {
   }
 }
 
+/** Cap geometry/style reads per frame: a theme switch dirties every surface. */
+const SCAN_LIMIT = 6
+
 function runScan(): void {
-  const measured = Array.from(dirty, (el) => {
+  const measured: { el: HTMLElement; tier: Tier | undefined; options: LiquidFilterOptions | null }[] = []
+  while (measured.length < SCAN_LIMIT && dirty.size > 0) {
+    const el = dirty.values().next().value!
+    dirty.delete(el)
     const tier = el.isConnected ? tierOf(el) : undefined
-    return { el, tier, options: tier ? readElement(el, tier) : null }
-  })
-  dirty.clear()
+    measured.push({ el, tier, options: tier ? readElement(el, tier) : null })
+  }
   if (detached) {
     for (const [el, surface] of surfaces) if (!el.isConnected) removeSurface(el, surface)
     detached = false
@@ -322,11 +332,11 @@ function runScan(): void {
     if (++submitted === SUBMIT_LIMIT) break
   }
   scheduleMaps()
-  if (ready.size > 0) queueScan()
+  if (ready.size > 0 || dirty.size > 0) queueScan()
 }
 
 function queueScan(): void {
-  if (frame || !enabled || !visible) return
+  if (frame || !hasSurfaces() || !visible || document.hidden) return
   frame = requestAnimationFrame(() => {
     frame = 0
     runScan()
@@ -378,10 +388,22 @@ function teardown(): void {
   detached = false
 }
 
+/** The same edge-displacement worker can serve individual themed surfaces in a mixed page. */
+export function opticalSurface(el:HTMLElement, style:'filament'|'spectrum'|'prism'|{refraction:number;dispersion:number;blur:number}) {
+  const prism=style==='prism'
+  opticalOverrides.set(el,typeof style==='object'?style:{refraction:prism?1.1:el.matches('button')?.9:.7,dispersion:(prism?22:10)*.004,blur:prism?8:14})
+  if(visible)startObservers()
+  dirty.add(el);queueScan()
+  return ()=>{
+    opticalOverrides.delete(el);dirty.add(el)
+    if(!hasSurfaces())teardown()
+    else queueScan()
+  }
+}
 export function setLiquidVisible(next: boolean): void {
   if (visible === next) return
   visible = next
-  if (!enabled) return
+  if (!hasSurfaces()) return
   if (visible) {
     startObservers()
     addTargets(document.body)
@@ -427,7 +449,7 @@ export function setLiquidMaterial(appearance: GlassAppearance | null | undefined
   dispersion = (next.dispersion / 100) * 0.4
   enabled = nextEnabled
 
-  if (!enabled) {
+  if (!hasSurfaces()) {
     if (wasEnabled) teardown()
     return
   }

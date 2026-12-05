@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
-import { LAUNCH_EFFECTS, type LaunchEffect, type LaunchMethod } from '@shared/types'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { type LaunchMethod } from '@shared/types'
 import { dataErrorDetails } from '@shared/dataErrors'
 import Sortable from './Sortable'
 import SortableGrip from './SortableGrip'
@@ -14,9 +14,6 @@ interface LaunchMethodsEditorProps {
   methods: LaunchMethod[]
   defaultId: string
   onChange: (methods: LaunchMethod[], defaultId: string) => Promise<void> | void
-  /** Optional launch-effect row, rendered right after the default choice. */
-  effect?: LaunchEffect
-  onEffectChange?: (effect: LaunchEffect) => void
   /** Optional section title rendered as the first row of the card. */
   title?: string
   /**
@@ -35,18 +32,21 @@ export default function LaunchMethodsEditor({
   methods: initialMethods,
   defaultId: initialDefaultId,
   onChange,
-  effect,
-  onEffectChange,
   title,
   variant = 'drawer'
 }: LaunchMethodsEditorProps): ReactElement {
-  const [methods, setMethods] = useState<LaunchMethod[]>(initialMethods)
-  const [defaultId, setDefaultId] = useState(initialDefaultId)
+  const [localMethods, setMethods] = useState<LaunchMethod[]>(initialMethods)
+  const [localDefaultId, setDefaultId] = useState(initialDefaultId)
+  const methods = variant === 'card' ? initialMethods : localMethods
+  const defaultId = variant === 'card' ? initialDefaultId : localDefaultId
   const draft = useRef({ methods: initialMethods, defaultId: initialDefaultId })
   const saved = useRef(draft.current)
   const revision = useRef(0)
   const writes = useRef(Promise.resolve())
   const mounted = useRef(false)
+  useLayoutEffect(() => {
+    if (variant === 'card') draft.current = { methods: initialMethods, defaultId: initialDefaultId }
+  }, [variant, initialMethods, initialDefaultId])
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -61,6 +61,10 @@ export default function LaunchMethodsEditor({
     const defaultMethod = next.find((m) => m.id === chosen)!
     const ordered = [defaultMethod, ...next.filter((m) => m.id !== chosen)]
     draft.current = { methods: ordered, defaultId: chosen }
+    if (variant === 'card') {
+      void onChange(ordered, chosen)
+      return
+    }
     setMethods(ordered)
     setDefaultId(chosen)
     const generation = ++revision.current
@@ -202,18 +206,6 @@ export default function LaunchMethodsEditor({
           onChange={(value) => commit(methods, value)}
         />
       )}
-      {effect != null &&
-        onEffectChange &&
-        row(
-          '启动特效',
-          LAUNCH_EFFECTS.find((e) => e.id === effect)?.desc ?? '不播放启动特效',
-          <Select
-            value={effect}
-            options={LAUNCH_EFFECTS.map((e) => ({ value: e.id, label: e.label }))}
-            onChange={(value) => onEffectChange(value as LaunchEffect)}
-          />
-        )}
-
       {variant === 'drawer'
         ? def && (
             <div className="method-card method-card-pinned">
