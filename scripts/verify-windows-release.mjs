@@ -1011,14 +1011,26 @@ async function seedMigrationWallpaper(ui, appId, data) {
   }
 }
 
-/** A user colour/material must survive the one-time appearance task. */
-async function preserveFixtureAppearance(ui, appId) {
+/**
+ * A user colour/material must survive the one-time appearance task. The public
+ * v2.0.5 client only exposes manual colours once auto-theme is off, and leaving
+ * it on lets a video wallpaper decode over the user's selection.
+ */
+async function preserveFixtureAppearance(ui, appId, data) {
+  const autoTheme = await ui.run('window.api.setAutoTheme(' +
+    JSON.stringify(appId) + ',false)')
+  assert.equal(autoTheme.autoTheme, false)
   const themed = await ui.run('window.api.setThemeColor(' +
     JSON.stringify(appId) + ',"#17468C")')
   assert.equal(themed.themeColor, '#17468C')
   const glass = await ui.run('window.api.setGlass(' +
     JSON.stringify(appId) + ',{material:"mica"})')
   assert.equal(glass.glass.material, 'mica')
+  const config = JSON.parse(await readFile(join(data, 'config.json'), 'utf8'))
+  const stored = config.apps.find(app => app.id === appId)
+  assert.equal(stored?.autoTheme, false, '旧配置必须已经关闭自动主题色')
+  assert.equal(stored?.themeColor, '#17468C', '旧配置必须已经保存用户主题色')
+  assert.equal(stored?.glass?.material, 'mica', '旧配置必须已经保存用户材质')
   return { [appId]: { themeColor: '#17468C', glassMaterial: 'mica' } }
 }
 
@@ -1351,8 +1363,10 @@ async function verifyPublishedOverlay() {
   if (beta) assert.ok((await previousUi.run('navigator.userAgent')).includes('Electron/' + previous.manifest.electron))
   assert.ok((await previousUi.run('window.api.listApps()')).some(app => app.id === fixture.id))
   assert.equal((await previousUi.run('window.api.playTimeTotals()'))[fixture.id], 60)
+  // Turn auto-theme off before seeding the video so no decode can race the
+  // user's colour, then let the wallpaper exercise the real migration writer.
+  const preservedAppearance = stable310Migration ? await preserveFixtureAppearance(previousUi, fixture.id, data) : {}
   const migrationWallpaper = stable310Migration ? await seedMigrationWallpaper(previousUi, fixture.id, data) : null
-  const preservedAppearance = stable310Migration ? await preserveFixtureAppearance(previousUi, fixture.id) : {}
   const checkUnrelated = beta ? await placeLegacyInTray(previousUi, existing, data) : null
   console.log('Verified and started the published application v' + previous.manifest.version +
     ' on the installed v' + previousInstaller.manifest.version + ' host')
