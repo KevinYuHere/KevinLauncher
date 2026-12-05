@@ -224,13 +224,21 @@ describe('directorySize', () => {
   })
 })
 
-it.skipIf(process.platform !== 'win32')('extracts a verified ZIP using Windows tar when PATH omits system tools', async () => {
+it.skipIf(process.platform !== 'win32')('extracts a verified ZIP using Windows tar when PATH omits system tools and the ANSI code page cannot encode the paths', async () => {
   const root = await tmp()
-  const archive = join(root, '更新.zip'), destination = join(root, '程序 暂存')
-  await fs.writeFile(archive, zipSync({ 'content.txt': strToU8('payload') }))
+  // Windows' tar converts its command line through the ANSI code page. A
+  // character no common code page can represent makes the regression fail
+  // deterministically even on a Chinese-locale development machine, while the
+  // Chinese destination still reflects real profile/install paths.
+  const archive = join(root, '更新 😀.zip'), destination = join(root, '程序 暂存 😀')
+  await fs.writeFile(archive, zipSync({
+    'content.txt': strToU8('payload'),
+    '子目录/内容.txt': strToU8('nested')
+  }))
   vi.stubEnv('Path', root)
   try {
     await extractPayload(archive, destination, 7)
     expect(await fs.readFile(join(destination, 'content.txt'), 'utf8')).toBe('payload')
+    expect(await fs.readFile(join(destination, '子目录', '内容.txt'), 'utf8')).toBe('nested')
   } finally { vi.unstubAllEnvs() }
 })

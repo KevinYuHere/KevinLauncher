@@ -192,6 +192,19 @@ async function tmpDir(): Promise<string> {
   return dir
 }
 
+/**
+ * These assertions describe Windows' case-insensitive view of one file. A
+ * case-sensitive host cannot write `zenlesszonezero_data/...` when the tree was
+ * created as `ZenlessZoneZero_Data`, so create the parent chain for the exact
+ * recorded name. The normalization checks then still exercise the same logical
+ * paths on both hosts instead of requiring the host to alias case variants.
+ */
+async function writeGameFixture(dir: string, name: string, content: Buffer | string): Promise<void> {
+  const path = join(dir, name)
+  await fs.mkdir(dirname(path), { recursive: true })
+  await fs.writeFile(path, content)
+}
+
 function setup(specs: PatchSpec[], deletes: string[] = []) {
   manifest = encodeManifest(specs, deletes)
   for (const spec of specs) {
@@ -340,18 +353,25 @@ describe('LDIFF reconvergence plan', () => {
     }
     const dir = await tmpDir()
     await fs.mkdir(join(dir, 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets'), { recursive: true })
-    await fs.writeFile(join(dir, hot.target), hot.content)
-    await fs.writeFile(join(dir, kept.target), kept.content)
-    await fs.writeFile(join(dir, hot.source!.name), hot.source!.content)
-    await fs.writeFile(join(dir, kept.source!.name), kept.source!.content)
+    await writeGameFixture(dir, hot.target, hot.content)
+    await writeGameFixture(dir, kept.target, kept.content)
+    await writeGameFixture(dir, hot.source!.name, hot.source!.content)
+    await writeGameFixture(dir, kept.source!.name, kept.source!.content)
     const oldCategory = 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets/old_category.wem'
     const officialOnly = 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets/old_category_keep.wem'
-    await fs.writeFile(join(dir, oldCategory), 'stale')
-    await fs.writeFile(join(dir, officialOnly), 'still referenced')
+    await writeGameFixture(dir, oldCategory, 'stale')
+    await writeGameFixture(dir, officialOnly, 'still referenced')
+    // A case-insensitive host maps these mixed-case markers onto the files
+    // above. Keep a same-spelling alias on case-sensitive hosts as well, so a
+    // broken normalization is observed there instead of deleting nothing.
+    const hotDelete = 'zenlesszonezero_data/streamingassets/audioassets/new_hot.wem'
+    const officialDelete = officialOnly.toLowerCase()
+    await writeGameFixture(dir, hotDelete, hot.content)
+    await writeGameFixture(dir, officialDelete, 'still referenced')
     const deletes = [
-      'zenlesszonezero_data/streamingassets/audioassets/new_hot.wem',
+      hotDelete,
       oldCategory,
-      officialOnly.toLowerCase()
+      officialDelete
     ]
     const { build, prepared } = setup([hot, kept], deletes)
     const targetPaths = [
@@ -368,6 +388,8 @@ describe('LDIFF reconvergence plan', () => {
     expect(await fs.readFile(join(dir, kept.target))).toEqual(kept.content)
     expect(await fs.readFile(join(dir, kept.source!.name))).toEqual(kept.source!.content)
     expect(await fs.readFile(join(dir, officialOnly))).toEqual(Buffer.from('still referenced'))
+    expect(await fs.readFile(join(dir, hotDelete))).toEqual(hot.content)
+    expect(await fs.readFile(join(dir, officialDelete))).toEqual(Buffer.from('still referenced'))
     await expect(fs.stat(join(dir, hot.source!.name))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(fs.stat(join(dir, oldCategory))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(requests).toEqual([])

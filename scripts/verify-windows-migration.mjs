@@ -19,6 +19,17 @@ export const STABLE_MIGRATION_OPERATIONS = Object.freeze([
   'appearance',
   'wallpapers'
 ])
+/**
+ * The stable 3.1.0 release introduction must name these capabilities in this
+ * order. The exact copy stays owned by the bundled release policy; acceptance
+ * only proves the policy covers these titles and that the real dialog renders
+ * the policy's own lines.
+ */
+export const STABLE_FEATURE_INTRO_TITLES = Object.freeze([
+  '开放扩展包能力',
+  '景深壁纸',
+  '数据骇客主题'
+])
 const STABLE_APPEARANCE_PACK = 'creators.signal-deck'
 const SWEEP_DIRECTIONS = new Set(['left', 'right', 'up', 'down'])
 
@@ -55,6 +66,39 @@ export function assertStableMigrationPolicy(policy, version = STABLE_MIGRATION_V
   assert.ok(SWEEP_DIRECTIONS.has(appearance.pageTransitionDirection), '切页码雨方向无效')
   assert.ok(SWEEP_DIRECTIONS.has(appearance.launchTransitionDirection), '启动码雨方向无效')
   return appearance
+}
+
+/**
+ * The stable 3.1.0 introduction is an exact-version payload. Its prose belongs
+ * to the installed policy, so acceptance only requires the three ordered
+ * capability titles (and that the policy actually has displayable copy).
+ */
+export function assertStableFeatureIntroPolicy(intro, version = STABLE_MIGRATION_VERSION) {
+  assert.ok(record(intro), '3.1.0 内置功能介绍必须是对象')
+  assert.equal(typeof intro.title, 'string', '3.1.0 内置功能介绍缺少标题')
+  const title = intro.title.trim()
+  assert.ok(title, '3.1.0 内置功能介绍标题为空')
+  const body = typeof intro.body === 'string' ? intro.body.trim() : ''
+  const features = Array.isArray(intro.features)
+    ? intro.features
+      .filter(line => typeof line === 'string' && line.trim())
+      .map(line => line.trim())
+    : []
+  assert.ok(body || features.length > 0, '3.1.0 内置功能介绍没有可显示文案')
+  const text = [body, ...features].filter(Boolean).join('\n')
+  let cursor = 0
+  for (const expected of STABLE_FEATURE_INTRO_TITLES) {
+    const at = text.indexOf(expected, cursor)
+    assert.ok(at >= cursor, `3.1.0 内置功能介绍缺少或未按顺序包含「${expected}」`)
+    cursor = at + expected.length
+  }
+  return {
+    version,
+    title,
+    body: body || null,
+    features,
+    titles: [...STABLE_FEATURE_INTRO_TITLES]
+  }
 }
 
 /**
@@ -293,6 +337,11 @@ async function waitNormalUi(ui) {
  * The caller supplies `restart`, which must launch the same installed entry and
  * resolve to a fresh debug bridge. The helper restarts once while the discovery
  * review is visible (resume) and once after completion (one-time proof).
+ *
+ * A stable release introduction cannot wait for that final restart: the normal
+ * renderer auto-acknowledges it as soon as it is shown. When `featureIntro` is
+ * supplied, its `capture` callback runs after the batch settles and before the
+ * helper closes the window; `restarted` then checks the fresh process.
  */
 export async function runStableMigrationAcceptance(ui, {
   version,
@@ -302,7 +351,8 @@ export async function runStableMigrationAcceptance(ui, {
   restart,
   preserved = {},
   wallpaper,
-  receiptConsumed = true
+  receiptConsumed = true,
+  featureIntro
 }) {
   const appearance = assertStableMigrationPolicy(policy, version)
   let current = ui
@@ -353,6 +403,10 @@ export async function runStableMigrationAcceptance(ui, {
   assertStableMigrationJournal(journal, { version, from: fromVersion, wallpaper, policy })
   const config = await readJson(join(dataDir, 'config.json'))
   const wallpaperProof = wallpaper ? assertSingleDepthWallpaper(config, wallpaper) : null
+
+  // The real dialog appears once the migration workspace releases the renderer.
+  // Capture it before the final close/restart consumes its one-time marker.
+  const introProof = featureIntro ? await featureIntro.capture(current) : null
   if (receiptConsumed) await assertUpgradeReceiptConsumed(dataDir)
 
   const journalBytes = await readFile(journalFile)
@@ -366,6 +420,7 @@ export async function runStableMigrationAcceptance(ui, {
     '重启不得改变已迁移的外观、HUD 或壁纸设置')
   assert.deepEqual(await readFile(journalFile), journalBytes,
     '重启不得重写或回退已完成的升级日志')
+  if (featureIntro) await featureIntro.restarted(current, introProof)
   if (receiptConsumed) await assertUpgradeReceiptConsumed(dataDir)
 
   return {
@@ -389,7 +444,8 @@ export async function runStableMigrationAcceptance(ui, {
         mode: wallpaperProof.depth.settings.mode
       } : null,
       journal: { phase: journal.phase, tasks: journal.tasks.length, stableAfterRestart: true },
-      receiptConsumed: receiptConsumed
+      receiptConsumed: receiptConsumed,
+      ...(introProof ? { featureIntro: introProof } : {})
     }
   }
 }

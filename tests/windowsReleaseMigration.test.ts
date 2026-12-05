@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   assertMigratedAppearance,
+  assertStableFeatureIntroPolicy,
   assertStableMigrationJournal,
   assertStableMigrationPolicy,
   migrationParameterKey,
+  STABLE_FEATURE_INTRO_TITLES,
   STABLE_MIGRATION_OPERATIONS
 } from '../scripts/verify-windows-migration.mjs'
 
@@ -124,5 +126,52 @@ describe('stable 3.1.0 Windows migration acceptance', () => {
     }, {
       version: '3.1.0', from: '2.0.5', policy
     })).toThrow('未完成')
+  })
+})
+
+describe('stable 3.1.0 one-time feature introduction policy', () => {
+  const intro = {
+    title: '3.1.0 新功能',
+    body: '本次更新带来以下能力：',
+    features: [
+      '开放扩展包能力：扩展体系与 SDK v2 主题包协议',
+      '景深壁纸：视频、单层与智能抠图双层',
+      '数据骇客主题：码雨、发光条与场景氛围'
+    ]
+  }
+
+  it('requires the three capability titles in order', () => {
+    expect(assertStableFeatureIntroPolicy(intro)).toMatchObject({
+      title: '3.1.0 新功能',
+      titles: [...STABLE_FEATURE_INTRO_TITLES]
+    })
+    expect(() => assertStableFeatureIntroPolicy({
+      ...intro,
+      features: [intro.features[1], intro.features[0], intro.features[2]]
+    })).toThrow('未按顺序')
+    expect(() => assertStableFeatureIntroPolicy({
+      ...intro,
+      features: [intro.features[0], intro.features[1]]
+    })).toThrow('数据骇客主题')
+  })
+
+  it('accepts the same ordered titles in body copy but rejects empty copy', () => {
+    expect(assertStableFeatureIntroPolicy({
+      title: '3.1.0 新功能',
+      body: STABLE_FEATURE_INTRO_TITLES.join('\n'),
+      features: []
+    })).toMatchObject({ features: [], titles: [...STABLE_FEATURE_INTRO_TITLES] })
+    expect(() => assertStableFeatureIntroPolicy({ title: '3.1.0 新功能', body: '', features: [] }))
+      .toThrow('没有可显示文案')
+    expect(() => assertStableFeatureIntroPolicy({ body: intro.body, features: intro.features }))
+      .toThrow('标题')
+  })
+
+  it('does not require prose beyond the bundled policy', () => {
+    expect(() => assertStableFeatureIntroPolicy({
+      ...intro,
+      body: '任意随包正文',
+      features: STABLE_FEATURE_INTRO_TITLES.map(title => title + '：随包说明')
+    })).not.toThrow()
   })
 })

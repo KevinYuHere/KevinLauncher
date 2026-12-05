@@ -1,4 +1,4 @@
-import { createWriteStream, createReadStream, promises as fs } from 'fs'
+import { closeSync, createWriteStream, createReadStream, openSync, promises as fs } from 'fs'
 import { spawn } from 'child_process'
 import { dirname, join } from 'path'
 import { pipeline } from 'stream/promises'
@@ -345,14 +345,37 @@ export async function extractPayload(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(windowsSystemPath('tar.exe'), ['-xf', archive, '-C', destDir], {
-        windowsHide: true,
-        stdio: 'ignore'
+      // Windows' bundled tar is a narrow-argv program: the CRT converts its
+      // command line through the active ANSI code page. An archive or staging
+      // path containing characters that code page cannot represent (a Chinese
+      // profile name on an English system, for example) reaches tar as '?' and
+      // it exits 1 before reading the ZIP. Feed the archive through an
+      // inherited file descriptor and make the staging directory the child's
+      // working directory, so no path travels through the narrow command line.
+      const input = openSync(archive, 'r')
+      let child
+      try {
+        child = spawn(windowsSystemPath('tar.exe'), ['-xf', '-'], {
+          cwd: destDir,
+          windowsHide: true,
+          stdio: [input, 'ignore', 'pipe']
+        })
+      } finally {
+        closeSync(input)
+      }
+      let stderr = ''
+      child.stderr.on('data', (chunk: Buffer) => {
+        if (stderr.length < 8 * 1024) stderr += chunk.toString('utf8')
       })
       child.on('error', reject)
-      child.on('exit', (code) =>
-        code === 0 ? resolve() : reject(new Error(`解压失败（tar 退出码 ${code}）`))
-      )
+      child.on('exit', (code) => {
+        if (code === 0) {
+          resolve()
+          return
+        }
+        const detail = stderr.trim()
+        reject(new Error(`解压失败（tar 退出码 ${code}）${detail ? `：${detail}` : ''}`))
+      })
     })
     onProgress?.(expectedBytes, expectedBytes)
   } finally {

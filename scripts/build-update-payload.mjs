@@ -97,6 +97,95 @@ export async function readRuntimeElectronVersion(unpacked) {
   return electron
 }
 
+const RELEASE_POLICY_DIRECTORY = join('resources', 'release-policies')
+const LEGACY_RELEASE_POLICY = 'theme-policy.json'
+
+function policyLabel(file) {
+  return file.split(sep).join('/')
+}
+
+async function readReleasePolicy(file, label) {
+  let raw
+  try {
+    raw = await fs.readFile(file, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  }
+  try {
+    return JSON.parse(raw)
+  } catch (error) {
+    throw new Error(`${label} 无法解析（${error.message}）`)
+  }
+}
+
+function declaredPolicyVersion(policy) {
+  return policy && typeof policy === 'object' && !Array.isArray(policy)
+    ? policy.version
+    : undefined
+}
+
+/**
+ * Resolve the source policy for one exact build version.
+ *
+ * `resources/release-policies/<version>.json` is authoritative, mirroring the
+ * packaged policy chosen by `scripts/afterPack.js`. The legacy root
+ * `theme-policy.json` is still accepted only when it targets this exact
+ * version; a stale legacy file fails the build instead of silently publishing
+ * a release without its settings or critical marker.
+ *
+ * @returns {Promise<null | {
+ *   kind: 'exact' | 'legacy',
+ *   source: string,
+ *   label: string,
+ *   policy: Record<string, unknown>,
+ *   critical: boolean
+ * }>}
+ */
+export async function selectReleasePolicy(projectDir, version) {
+  const project = resolve(projectDir)
+  const versioned = join(project, RELEASE_POLICY_DIRECTORY, `${version}.json`)
+  const versionedLabel = policyLabel(relative(project, versioned))
+
+  const exact = await readReleasePolicy(versioned, versionedLabel)
+  if (exact !== undefined) {
+    if (declaredPolicyVersion(exact) !== version) {
+      throw new Error(
+        `${versionedLabel} 属于 ${declaredPolicyVersion(exact) ?? '未知版本'}，本次发布是 ${version}：` +
+          `请修正 version 或删除该文件`
+      )
+    }
+    return {
+      kind: 'exact',
+      source: versioned,
+      label: versionedLabel,
+      policy: exact,
+      critical: exact.critical === true
+    }
+  }
+
+  const legacy = join(project, LEGACY_RELEASE_POLICY)
+  const policy = await readReleasePolicy(legacy, LEGACY_RELEASE_POLICY)
+  if (policy === undefined) return null
+  if (declaredPolicyVersion(policy) !== version) {
+    // The client applies a policy only on the version it was written for, and
+    // `afterPack` refuses to embed a stale exact policy - so this build would
+    // ship without its settings. Force the author to clean up instead of
+    // publishing silently.
+    throw new Error(
+      `${LEGACY_RELEASE_POLICY} 属于 ${declaredPolicyVersion(policy) ?? '未知版本'}，本次发布是 ${version}：` +
+        `请删除它；如果 ${version} 也需要调整用户设置，请把 version 改成 ${version}`
+    )
+  }
+  return {
+    kind: 'legacy',
+    source: legacy,
+    label: LEGACY_RELEASE_POLICY,
+    policy,
+    critical: policy.critical === true
+  }
+}
+
 /** Replaces `update-manifest.json` in one step, never leaving a half file. */
 export async function writeUpdateManifest(outDir, manifest) {
   const manifestPath = join(resolve(outDir), 'update-manifest.json')
@@ -268,22 +357,9 @@ async function buildStable() {
   const notes = (await fs.readFile(join(outDir, 'RELEASE_NOTES.md'), 'utf8')).trim()
   if (!notes) throw new Error('RELEASE_NOTES.md 为空')
 
-  // Only the versioned policy may mark a release as critical.
-  let policy = null
-  try {
-    policy = JSON.parse(await fs.readFile(join(root, 'theme-policy.json'), 'utf8'))
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-  }
-  if (policy && policy.version !== version) {
-    // The client applies a policy only on the version it was written for, and
-    // `afterPack` refuses to embed a stale one - so this build would ship without
-    // its settings. Force the author to clean up instead of publishing silently.
-    throw new Error(
-      `theme-policy.json 属于 ${policy.version}，本次发布是 ${version}：` +
-        `请删除它；如果 ${version} 也需要调整用户设置，请把 version 改成 ${version}`
-    )
-  }
+  // Only the exact-version policy may mark a release as critical. The
+  // versioned file wins; the legacy root policy remains a supported fallback.
+  const policy = await selectReleasePolicy(root, version)
 
   const built = await buildApplicationUpdate({
     unpacked,

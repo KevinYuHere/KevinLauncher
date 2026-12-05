@@ -2,11 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { createCipheriv, createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
-import { join, relative } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { crc32 } from 'node:zlib'
 import type { UpdateStatus } from '@shared/types'
-import { getEndfieldUpdateInfo, runEndfieldUpdate } from '../src/main/update/endfieldUpdate'
+import {
+  getEndfieldUpdateInfo,
+  runEndfieldUpdate,
+  type EndfieldUpdateOverrides
+} from '../src/main/update/endfieldUpdate'
 import {
   readEndfieldDeleteList,
   validateEndfieldPatchManifest
@@ -26,6 +30,8 @@ import { ENDFIELD_API_URL } from '../src/main/update/endfieldApi'
 
 // Node tests must locate the repository's built native archive helper exactly
 // like the other archive suites: `<appPath>/out/native/KevinArchive.exe`.
+// Windows runs the real helper; non-Windows hosts use the narrow fixture seam
+// below because that PE cannot execute there.
 vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => process.cwd() } }))
 
 const KEY = Buffer.from([
@@ -407,6 +413,76 @@ function splitBuffer(name: string, archive: Buffer, count = 2): { name: string; 
     parts.push({ name: `${name}.${String(index + 1).padStart(3, '0')}`, data: archive.subarray(start, end) })
   }
   return parts
+}
+
+interface FixtureArchiveEntry {
+  name: string
+  content: Buffer
+}
+
+/**
+ * Read only the stored-entry ZIP layout produced by `buildPlainZip`. Keeping the
+ * parser this narrow means the Linux seam cannot silently stand in for formats
+ * (deflate, encryption, ZIP64, data descriptors) that the real Windows helper
+ * owns; those remain covered by the Windows run and dedicated archive suites.
+ */
+async function readFixtureArchive(volumes: readonly string[]): Promise<FixtureArchiveEntry[]> {
+  const archive = Buffer.concat(await Promise.all(volumes.map((path) => fs.readFile(path))))
+  const entries: FixtureArchiveEntry[] = []
+  let offset = 0
+  while (offset + 4 <= archive.length && archive.readUInt32LE(offset) === 0x04034b50) {
+    if (offset + 30 > archive.length) throw new Error('fixture archive local header is truncated')
+    const flags = archive.readUInt16LE(offset + 6)
+    const method = archive.readUInt16LE(offset + 8)
+    if (flags !== 0 || method !== 0) throw new Error('fixture archive only supports stored local entries')
+    const expectedCrc = archive.readUInt32LE(offset + 14)
+    const compressedSize = archive.readUInt32LE(offset + 18)
+    const uncompressedSize = archive.readUInt32LE(offset + 22)
+    const nameLength = archive.readUInt16LE(offset + 26)
+    const extraLength = archive.readUInt16LE(offset + 28)
+    if (compressedSize !== uncompressedSize) throw new Error('fixture archive entry uses compression')
+    const nameStart = offset + 30
+    const dataStart = nameStart + nameLength + extraLength
+    const dataEnd = dataStart + compressedSize
+    if (dataEnd > archive.length) throw new Error('fixture archive entry is truncated')
+    const name = archive.subarray(nameStart, nameStart + nameLength).toString('utf8')
+    const content = archive.subarray(dataStart, dataEnd)
+    if (crc32(content) !== expectedCrc) throw new Error('fixture archive entry checksum mismatch')
+    entries.push({ name, content: Buffer.from(content) })
+    offset = dataEnd
+  }
+  if (!entries.length) throw new Error('fixture archive is empty')
+  return entries
+}
+
+/**
+ * Full-package tests must keep running the real `KevinArchive.exe` on Windows.
+ * Linux CI cannot spawn that PE, so the non-Windows run injects an extractor for
+ * the stored-entry fixture archive only. Split volumes are concatenated exactly
+ * like the archives the tests download.
+ */
+function fullPackageOverrides(): EndfieldUpdateOverrides {
+  if (process.platform === 'win32') return {}
+  return {
+    archive: {
+      measure: async (volumes) => {
+        const entries = await readFixtureArchive(volumes)
+        return entries.reduce((sum, entry) => sum + entry.content.length, 0)
+      },
+      extract: async (volumes, destination, signal) => {
+        const root = resolve(destination)
+        for (const entry of await readFixtureArchive(volumes)) {
+          signal.throwIfAborted()
+          const target = resolve(root, entry.name)
+          if (target !== root && !target.startsWith(root + sep)) {
+            throw new Error('fixture archive path escapes its destination')
+          }
+          await fs.mkdir(dirname(target), { recursive: true })
+          await fs.writeFile(target, entry.content)
+        }
+      }
+    }
+  }
 }
 
 describe('Endfield update info', () => {
@@ -929,7 +1005,10 @@ describe('Endfield pre-download and full update', () => {
     const api = releaseResponse({ version: '2.0.0', full: parts }) as Record<string, unknown>
     stubFetch({ api })
     const progress: Partial<UpdateStatus>[] = []
-    await runEndfieldUpdate(updateContext(dir, 'update', new AbortController().signal, progress))
+    await runEndfieldUpdate(
+      updateContext(dir, 'update', new AbortController().signal, progress),
+      fullPackageOverrides()
+    )
     expect(await readEndfieldVersionAt(dir, 'config.ini')).toBe('2.0.0')
     expect(await fs.readFile(join(dir, 'Endfield_Data/StreamingAssets/full.txt'), 'utf8')).toBe('full')
     expect(await fs.readFile(join(dir, 'Endfield.exe'), 'utf8')).toBe('MZ full')
@@ -951,8 +1030,10 @@ describe('Endfield pre-download and full update', () => {
       md5: md5(part.data)
     }))
     stubFetch({ api: releaseResponse({ version: '2.0.0', full: parts }) })
-    await expect(runEndfieldUpdate(updateContext(dir, 'update', new AbortController().signal, [])))
-      .rejects.toThrow(/Endfield\.exe/)
+    await expect(runEndfieldUpdate(
+      updateContext(dir, 'update', new AbortController().signal, []),
+      fullPackageOverrides()
+    )).rejects.toThrow(/Endfield\.exe/)
     expect(await readEndfieldVersionAt(dir, 'config.ini')).toBe('1.6.4')
   })
 })

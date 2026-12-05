@@ -47,6 +47,33 @@ function facetArea(values: number[]): number {
 
 const helper = join(process.cwd(), 'out', 'native', 'KevinHud.exe')
 const source = join(process.cwd(), 'scripts', 'kevin-hud', 'KevinHud.cs')
+
+/**
+ * Run one fixture process with a host-side ceiling above the fixture's own
+ * 30s watchdog, and surface its progress on failure instead of an opaque
+ * `spawnSync ... ETIMEDOUT`.
+ */
+function runFixture(fixture: string, label: string, args: string[] = []): string {
+  try {
+    return execFileSync(fixture, args, {
+      encoding: 'utf8', windowsHide: true, timeout: 45_000, maxBuffer: 4 * 1024 * 1024
+    })
+  } catch (error) {
+    const failure = error as {
+      status?: number | null
+      signal?: string | null
+      stdout?: string | Buffer
+      stderr?: string | Buffer
+    }
+    const stdout = String(failure.stdout ?? '').trim()
+    const stderr = String(failure.stderr ?? '').trim()
+    const outcome = failure.signal ?? `exit ${failure.status}`
+    throw new Error(`HUD fixture ${label} failed (${outcome})${stderr ? `\n${stderr}` : ''}${stdout ? `\n${stdout}` : ''}`, {
+      cause: error
+    })
+  }
+}
+
 it.skipIf(process.platform !== 'win32')('rejects an invalid target in the separately packaged optical helper', () => {
   const lens = join(process.cwd(), 'out', 'native', 'KevinHudLens.exe')
   const result = spawnSync(lens, ['--lens', '0', String(process.pid), '255', ''], {windowsHide: true, timeout: 5000})
@@ -75,8 +102,8 @@ describe.skipIf(!available)('Kevin HUD native Present selection', () => {
       const compiler = join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
       execFileSync(compiler, ['/nologo', '/platform:x64', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
         '/out:' + fixture, join(process.cwd(), 'tests/fixtures/hud-lens-private.cs'),
-        join(process.cwd(), 'scripts/kevin-hud/HudLens.cs')], {windowsHide:true, timeout:15000})
-      const result = execFileSync(fixture, {encoding:'utf8', windowsHide:true, timeout:15000})
+        join(process.cwd(), 'scripts/kevin-hud/HudLens.cs')], {windowsHide:true, timeout:30000})
+      const result = runFixture(fixture, 'moving source')
       expect(result).toContain('moving source verified')
       console.info(result.trim())
       const geometry = hudLensGeometry(syntheticFacets)
@@ -89,12 +116,12 @@ describe.skipIf(!available)('Kevin HUD native Present selection', () => {
         expect(facetArea(values)).toBeGreaterThan(0)
       }
       expect(faces.reduce((sum, values) => sum + facetArea(values), 0)).toBeCloseTo(1, 3)
-      const output = execFileSync(fixture, [geometry], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+      const output = runFixture(fixture, '12-plane profile', [geometry])
       expect(output).toContain('12 actual optical planes')
       expect(output).toMatch(/\d+ shifted \/ \d+ unshifted discriminating pixels/)
       console.info(output.trim())
     } finally { rmSync(dir, {recursive:true, force:true}) }
-  }, 35000)
+  }, 90000)
   it('follows the Present-producing verified PID without double counting', () => {
     const output = execFileSync(helper, ['--selftest'], {
       windowsHide: true,

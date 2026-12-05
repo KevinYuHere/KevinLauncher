@@ -17,7 +17,9 @@ import { downloadInstaller, downloadPayload, releasedAssets } from './verify-rel
 import { identifyFile, verifyLocalAssets } from './release-assets.mjs'
 import { readReleaseVersion } from './release-source.mjs'
 import {
+  STABLE_FEATURE_INTRO_TITLES,
   STABLE_MIGRATION_VERSION,
+  assertStableFeatureIntroPolicy,
   assertStableMigrationPolicy,
   readJson,
   runStableMigrationAcceptance
@@ -42,6 +44,7 @@ const FRESH_HUD_DEFAULTS = Object.freeze({
   borderColor: '#A7AD48'
 })
 const FEATURE_INTRO_TEXT = '全新功能「KEVIN HUD」现已上线！请前往模块管理体验！'
+const LEGACY_FEATURE_INTRO_VERSION = '3.0.0-beta.13'
 const setupField = label => `[...document.querySelectorAll('.setup-field')].find(field =>
   field.querySelector('.setup-field-label')?.textContent.trim() === ${JSON.stringify(label)})`
 
@@ -437,24 +440,80 @@ async function installedFeatureIntro(target, version) {
 }
 
 /**
+ * Normalise and validate the bundled release introduction. The copy is owned by
+ * the installed policy; beta.13 keeps its exact historical acceptance text.
+ */
+function expectedFeatureIntro(expected, version, label) {
+  assert.ok(expected && typeof expected === 'object' && !Array.isArray(expected),
+    label + '内置功能介绍策略无效')
+  assert.equal(typeof expected.title, 'string', label + '内置功能介绍缺少标题')
+  const title = expected.title.trim()
+  assert.ok(title, label + '内置功能介绍标题为空')
+  const body = typeof expected.body === 'string' ? expected.body.trim() : ''
+  const features = Array.isArray(expected.features)
+    ? expected.features
+      .filter(line => typeof line === 'string' && line.trim())
+      .map(line => line.trim())
+    : []
+  assert.ok(body || features.length > 0, label + '内置功能介绍没有可显示文案')
+  if (version === STABLE_MIGRATION_VERSION) assertStableFeatureIntroPolicy(expected, version)
+  if (version === LEGACY_FEATURE_INTRO_VERSION) {
+    assert.equal(body, FEATURE_INTRO_TEXT, label + '内置功能介绍文案必须为验收文案')
+  }
+  return { title, body, features }
+}
+
+/** The real dialog must render every line of the bundled policy, in order. */
+function assertVisibleFeatureIntro(visible, expected, version, label) {
+  assert.equal(visible.title, expected.title, label + '功能介绍标题应与内置策略一致')
+  const notes = String(visible.notes ?? '')
+  let cursor = 0
+  for (const line of [expected.body, ...expected.features].filter(Boolean)) {
+    const at = notes.indexOf(line, cursor)
+    assert.ok(at >= cursor, label + '功能介绍未按内置策略显示「' + line + '」：' + notes)
+    cursor = at + line.length
+  }
+  if (version === LEGACY_FEATURE_INTRO_VERSION) {
+    assert.ok(notes.includes(FEATURE_INTRO_TEXT), label + '功能介绍文案应原样可见：' + notes)
+  }
+  if (version === STABLE_MIGRATION_VERSION) {
+    let titleCursor = 0
+    for (const title of STABLE_FEATURE_INTRO_TITLES) {
+      const at = notes.indexOf(title, titleCursor)
+      assert.ok(at >= titleCursor, label + '功能介绍未按顺序显示「' + title + '」：' + notes)
+      titleCursor = at + title.length
+    }
+  }
+}
+
+/** Capture the visible dialog and wait for its durable one-time marker. */
+async function captureFeatureIntro(ui, data, version, expected, label) {
+  const policy = expectedFeatureIntro(expected, version, label)
+  const intro = await until(() => visibleFeatureIntro(ui), label + '功能介绍可见', 120_000)
+  assertVisibleFeatureIntro(intro, policy, version, label)
+  console.log(label + ' showed the real one-time introduction: ' + JSON.stringify(intro))
+  await until(() => featureIntroApplied(data, version), label + '功能介绍应用记录持久化', 30_000)
+  return intro
+}
+
+/** The restart after delivery must not show it again and must keep the marker. */
+async function assertFeatureIntroConsumed(ui, data, version, label) {
+  await assertNoFeatureIntro(ui, label + '后的重新启动')
+  assert.equal(await featureIntroApplied(data, version), true,
+    label + '后的重新启动应保留功能介绍应用记录')
+}
+
+/**
  * The introduction must be visibly rendered once, recorded, and gone after a
  * real restart. `restart` launches the installed entry for the current host.
  */
 async function verifyFeatureIntroOnce(ui, restart, data, version, expected, label) {
-  assert.equal(String(expected.body ?? '').trim(), FEATURE_INTRO_TEXT,
-    label + '内置功能介绍文案必须为验收文案')
-  const intro = await until(() => visibleFeatureIntro(ui), label + '功能介绍可见', 120_000)
-  assert.equal(intro.title, String(expected.title ?? '').trim(), label + '功能介绍标题应与内置策略一致')
-  assert.ok(intro.notes.includes(FEATURE_INTRO_TEXT), label + '功能介绍文案应原样可见：' + intro.notes)
-  console.log(label + ' showed the real one-time introduction: ' + JSON.stringify(intro))
-  await until(() => featureIntroApplied(data, version), label + '功能介绍应用记录持久化', 30_000)
+  const intro = await captureFeatureIntro(ui, data, version, expected, label)
   await ui.close()
   const restarted = await restart()
   try {
     assert.equal(await restarted.run('window.api.appVersion()'), version)
-    await assertNoFeatureIntro(restarted, label + '后的重新启动')
-    assert.equal(await featureIntroApplied(data, version), true,
-      label + '后的重新启动应保留功能介绍应用记录')
+    await assertFeatureIntroConsumed(restarted, data, version, label)
   } finally {
     await restarted.close()
   }
@@ -984,7 +1043,9 @@ function freshHudSettings(app) {
   return { app: app.name, ...hud }
 }
 
-async function startInstalled(target, version, fixture, { savedSession, data, intro, migration } = {}) {
+async function startInstalled(target, version, fixture, {
+  savedSession, data, intro, migration, expectNoIntro = false
+} = {}) {
   windowsExecutable.assertExecutionLevel(join(target, windowsLayout.entry), 'requireAdministrator')
   windowsExecutable.assertExecutionLevel(join(target, windowsLayout.runtime), 'asInvoker')
   const entry = join(target, windowsLayout.entry)
@@ -1012,18 +1073,27 @@ async function startInstalled(target, version, fixture, { savedSession, data, in
     assert.equal(cleanup.closeAction, 'close')
   }
   let migrationProof = null
+  let featureIntro = null
   if (migration) {
     assert.ok(data, '升级验收缺少隔离数据目录')
     const result = await runStableMigrationAcceptance(ui, {
       version,
       dataDir: data,
       restart: () => launchWithEnv(migration.env ?? {}, entry),
-      ...migration
+      ...migration,
+      receiptConsumed: true,
+      ...(intro ? {
+        featureIntro: {
+          capture: current => captureFeatureIntro(current, data, version, intro, '覆盖安装后的启动'),
+          restarted: current => assertFeatureIntroConsumed(current, data, version, '覆盖安装后的启动')
+        }
+      } : {})
     })
     ui = result.ui
     migrationProof = result.proof
+    featureIntro = migrationProof.featureIntro ?? null
   }
-  if (intro) {
+  if (intro && !migration) {
     return {
       featureIntro: await verifyFeatureIntroOnce(
         ui, () => launch(join(target, windowsLayout.entry)), data, version, intro, '覆盖安装后的启动'
@@ -1031,8 +1101,12 @@ async function startInstalled(target, version, fixture, { savedSession, data, in
       migration: migrationProof
     }
   }
+  if (expectNoIntro) {
+    await assertNoFeatureIntro(ui, '全新安装启动')
+    assert.equal(await featureIntroApplied(data, version), false, '全新安装启动不应记录功能介绍')
+  }
   await ui.close()
-  return { migration: migrationProof }
+  return { featureIntro, migration: migrationProof }
 }
 
 async function verifyBetaIntegration(target, data, selections) {
@@ -1233,6 +1307,12 @@ async function verifyPublishedOverlay() {
   // The formal workflow does not pass a fourth argument, so pin v2.0.5 for this
   // release instead of relying on whichever release is "latest" at tag time.
   const stable310Migration = !beta && source.version === STABLE_MIGRATION_VERSION
+  if (stable310Migration) {
+    const manifest = JSON.parse(await readFile(join(dir, 'update-manifest.json'), 'utf8'))
+    assert.equal(manifest.version, source.version, '3.1.0 更新清单版本不符')
+    assert.equal(manifest.critical, true, '3.1.0 正式更新清单必须标记 critical=true')
+    console.log('Verified the 3.1.0 update manifest is a critical release')
+  }
   const previousTag = process.argv[4] ?? (stable310Migration ? 'v2.0.5' : 'latest')
   const previousInstaller = await releasedAssets(previousTag)
   const previous = beta ? await releasedAssets('v2.0.5') : previousInstaller
@@ -1281,6 +1361,10 @@ async function verifyPublishedOverlay() {
     activity = undefined
   }
   const intro = await installedFeatureIntro(covering, source.version)
+  if (stable310Migration) {
+    assert.ok(intro, '3.1.0 安装包必须内嵌一次性功能介绍')
+    assertStableFeatureIntroPolicy(intro, source.version)
+  }
   const upgradePolicy = stable310Migration ? await migrationPolicy(covering, source.version) : null
   if (upgradePolicy) assertStableMigrationPolicy(upgradePolicy, source.version)
   const discoveryFixture = stable310Migration ? await migrationDiscoveryFixture() : null
@@ -1293,20 +1377,20 @@ async function verifyPublishedOverlay() {
       policy: upgradePolicy,
       env: discoveryFixture.env,
       wallpaper: migrationWallpaper,
-      preserved: preservedAppearance,
-      receiptConsumed: !intro
+      preserved: preservedAppearance
     } : undefined
   })
+  const featureIntroOnce = Boolean(installed.featureIntro)
   if (installed.migration) {
     console.log('Verified the stable 3.1.0 one-time upgrade: ' + JSON.stringify(installed.migration))
   }
   console.log('Verified overwrite upgrade, startup, saved history and previous profile backup' +
-    (intro ? ', plus the real one-time feature introduction' : ''))
+    (featureIntroOnce ? ', plus the real one-time feature introduction' : ''))
   return {
     previousVersion: previous.manifest.version, previousInstallerSha256: previousInstaller.manifest.installerSha256,
     ...(beta ? { previousInstallerVersion: previousInstaller.manifest.version,
       previousPayloadSha256: previous.manifest.payloadSha256 } : {}),
-    ...(intro ? { featureIntroOnce: true } : {}),
+    ...(featureIntroOnce ? { featureIntroOnce: true } : {}),
     ...(installed.migration ? { migration: installed.migration } : {}),
     fixture, history
   }
@@ -1446,8 +1530,7 @@ async function verifyLiveModernChannel(fromVersion) {
   const intro = relaunched.intro
   let featureIntro = null
   if (intro) {
-    assert.equal(String(intro.body ?? '').trim(), FEATURE_INTRO_TEXT,
-      '差量更新后的启动内置功能介绍文案必须为验收文案')
+    expectedFeatureIntro(intro, liveBeta.manifest.version, '差量更新后的启动')
     assert.equal(await featureIntroApplied(data, liveBeta.manifest.version), true,
       '功能介绍实际显示后才应记录目标版本')
     featureIntro = intro
@@ -1784,9 +1867,14 @@ try {
     if (!beta) {
       const { target: fresh } = await install(installer, 'fresh', source.version)
       const freshData = sandboxData('fresh')
+      const freshIntro = await installedFeatureIntro(fresh, source.version)
       const { fixture: freshFixture, history: freshHistory } =
-        await seedProfile(fresh, freshData, source.version)
-      await startInstalled(fresh, source.version, freshFixture)
+        await seedProfile(fresh, freshData, source.version, { expectNoIntro: Boolean(freshIntro) })
+      await startInstalled(fresh, source.version, freshFixture, {
+        expectNoIntro: Boolean(freshIntro)
+      })
+      if (freshIntro) assert.equal(await featureIntroApplied(freshData, source.version), false,
+        '全新安装启动不应记录功能介绍')
       await comparePayload(fresh)
       console.log('Verified fresh install, startup and byte-for-byte app payload')
       await uninstallFresh(fresh, freshData, freshFixture, freshHistory)

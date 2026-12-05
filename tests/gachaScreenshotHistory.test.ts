@@ -30,6 +30,16 @@ import {
 } from '../src/main/gacha/screenshotHistoryTypes'
 import { psDataLiteral, runPowerShell } from '../src/main/services/powershell'
 
+// Production accepts Windows drive-letter paths only (the picker and OCR are
+// Windows-only). These tests create real fixtures in the host temporary
+// directory, so on POSIX CI hosts the boundary adapter accepts those ordinary
+// host paths while every hostile input still goes through production validation.
+vi.mock('../src/main/gacha/screenshotHistoryImage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/main/gacha/screenshotHistoryImage')>()
+  const { createScreenshotSelectionBoundary } = await import('./helpers/screenshotSelectionBoundary')
+  return createScreenshotSelectionBoundary(actual)
+})
+
 const roots: string[] = []
 
 afterEach(async () => {

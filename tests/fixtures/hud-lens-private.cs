@@ -12,6 +12,17 @@ using System.Windows.Forms;
 
 static class PrivateLensFixture
 {
+    // Hosted Windows can be slow enough that a healthy run needs more than the
+    // old fixed waits, while a wedged PrintWindow/magnifier must still fail
+    // with a useful stage instead of the runner's opaque ETIMEDOUT.
+    const int DeadlineMs = 30000;
+    static readonly Stopwatch Clock = Stopwatch.StartNew();
+    static readonly ManualResetEvent Done = new ManualResetEvent(false);
+    static volatile string Stage = "starting";
+    static void Note(string stage) {
+        Stage = stage;
+        Console.WriteLine("[fixture +" + Clock.ElapsedMilliseconds + "ms] " + stage);
+    }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CreateDesktop(string name,IntPtr device,IntPtr mode,int flags,uint access,IntPtr security);
     [DllImport("user32.dll", SetLastError=true)] static extern bool SetThreadDesktop(IntPtr desktop);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
@@ -79,13 +90,31 @@ static class PrivateLensFixture
     }
     static void Check(bool yes,string what) {if(!yes) throw new Exception(what);}
     static int Main(string[] args) {
+        // Bound the whole fixture independently of the host: PrintWindow and
+        // the system magnifier are synchronous user32 calls that can stall on a
+        // private desktop with no DWM present target.
+        var watchdog=new Thread(delegate(){
+            if(!Done.WaitOne(DeadlineMs)) {
+                Console.Error.WriteLine("fixture deadline ("+DeadlineMs+"ms) at "+Stage);
+                Console.Error.Flush();Console.Out.Flush();
+                Environment.Exit(3);
+            }
+        });
+        watchdog.IsBackground=true;
+        watchdog.Start();
+        try {return RunMain(args);}
+        finally {Done.Set();}
+    }
+    static int RunMain(string[] args) {
         SetProcessDpiAwarenessContext(new IntPtr(-4));
+        Note("creating private desktop");
         IntPtr desktop=CreateDesktop("KevinLensTest-"+Guid.NewGuid().ToString("N"),IntPtr.Zero,IntPtr.Zero,0,0x1ff,IntPtr.Zero);
         if(desktop==IntPtr.Zero) return 70;
         Exception failure=null;
         var thread=new Thread(delegate(){
             try {
                 Check(SetThreadDesktop(desktop),"fixture desktop "+Marshal.GetLastWin32Error());
+                Note("private desktop ready");
                 Run(desktop,args.Length==1?args[0]:null);
             } catch(Exception e) {failure=e;}
         });
@@ -104,6 +133,7 @@ static class PrivateLensFixture
         // before every child has its final bounds and displaced source. Wait for
         // the complete 12-facet mapping instead of trusting one fixed sleep.
         var plateWindows=new List<IntPtr>();
+        Note("matching 12 optical plates");
         var settle=Stopwatch.StartNew();
         while(true) {
             plateWindows.Clear();
@@ -126,13 +156,22 @@ static class PrivateLensFixture
                 faces[index].Used=true;
                 plateWindows.Add(mag);
             }
+            Stage="matching optical plates "+plateWindows.Count+"/"+faces.Count;
             if(matched && plateWindows.Count==faces.Count) break;
-            if(settle.ElapsedMilliseconds>=4000)
+            if(settle.ElapsedMilliseconds>=8000)
                 throw new Exception("plate displacement and polygon bounds after "+plateWindows.Count+"/"+faces.Count+" plates");
             Pump(25);
         }
-        int shifted=0, unexpected=0;
+        Note("optical plates matched");
+        // Matching bounds proves layout, not that every magnifier has finished
+        // its first paint. Let the private desktop settle before PrintWindow,
+        // which is synchronous and can otherwise wait on an uninitialized
+        // compositor child.
+        Pump(250);
+        int shifted=0, unexpected=0, plateIndex=0;
         foreach(IntPtr mag in plateWindows) {
+            plateIndex++;
+            Note("printing plate "+plateIndex+"/"+plateWindows.Count);
             HudLens.Rect bounds,crop;
             Check(GetWindowRect(mag,out bounds),"plate bounds");
             Check(MagGetWindowSource(mag,out crop),"plate source");
@@ -153,6 +192,7 @@ static class PrivateLensFixture
                 using(var bitmap=new Bitmap(width,height))
                 using(var graphics=Graphics.FromImage(bitmap)) {
                     var dc=graphics.GetHdc();try {PrintWindow(mag,dc,3);} finally{graphics.ReleaseHdc(dc);}
+                    Stage="sampling plate "+plateIndex+"/"+plateWindows.Count;
                     for(int y=1;y<height-1;y++) for(int x=1;x<width-1;x++) {
                         if(!PtInRegion(region,x,y)) continue;
                         bool original=(((bounds.L-source.Left+x)/source.Cell+(bounds.T-source.Top+y)/source.Cell)%2)==0;
@@ -177,6 +217,7 @@ static class PrivateLensFixture
         Check(plateWindows.Count==faces.Count&&faces.TrueForAll(delegate(ExpectedFace face) {return face.Used;}),"all declared planes");
         Console.WriteLine("private HUD profile: "+plateWindows.Count+" actual optical planes; "+shifted+" shifted / "+unexpected+" unshifted discriminating pixels");
         Check(shifted>unexpected*3,"profile pixels follow displaced checkerboard");
+        Note("profile verified");
     }
     static void Run(IntPtr desktop,string geometry) {
         using(var source=new Plate{Checker=true,ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.None,
@@ -189,6 +230,7 @@ static class PrivateLensFixture
             // common DPIs; the moving-source branch below sets its own cell.
             if(geometry!=null) source.Cell=5;
             source.Show();hud.Show();source.Refresh();Pump(100);
+            Note("fixture windows shown");
             IntPtr target=hud.Handle;var input=new BlockingInput();Console.SetIn(input);
             int exit=-1;
             var worker=new Thread(delegate() {
@@ -204,11 +246,13 @@ static class PrivateLensFixture
                     if(host!=IntPtr.Zero) mag=FindWindowEx(host,IntPtr.Zero,"Magnifier",null);
                 }
                 Check(mag!=IntPtr.Zero,"system magnifier creation (exit "+exit+")");
+                Note("system magnifier created");
                 long ex=GetWindowLongPtrW(host,-20);
                 Check((ex&0x080800a0)==0x080800a0,"click-through and nonactivating styles");
                 var excluded=new IntPtr[4];int mode;
                 Check(MagGetWindowFilterList(mag,out mode,excluded.Length,excluded)>=2&&mode==0&&
                     Array.IndexOf(excluded,hud.Handle)>=0&&Array.IndexOf(excluded,host)>=0,"recursive capture exclusions");
+                Note("recursive capture exclusions verified");
                 HudLens.Rect crop;int offset=(int)Math.Round(GetDpiForWindow(target)*4/96.0);
                 Pump(180);
                 if(geometry!=null) {
@@ -229,7 +273,9 @@ static class PrivateLensFixture
                     int expected=0,opposite=0;
                     using(var bitmap=new Bitmap(128,40))
                     using(var graphics=Graphics.FromImage(bitmap)) {
+                        Stage="printing checker frame "+pass;
                         var dc=graphics.GetHdc();try {PrintWindow(mag,dc,3);} finally{graphics.ReleaseHdc(dc);}
+                        Stage="sampling checker frame "+pass;
                         for(int y=2;y<36;y+=4) for(int x=2;x<124;x+=4) {
                             var col=bitmap.GetPixel(x,y);
                             if(Math.Abs(col.R-col.B)<90) continue;

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { Runtime, BACKGROUND_POLL_INTERVAL_MS, FOREGROUND_POLL_INTERVAL_MS } from '../src/main/services/runtime'
 import type { ProcessIdentity } from '../src/main/services/processTree'
 
@@ -51,7 +51,9 @@ vi.mock('../src/main/services/logger', () => ({ log: vi.fn() }))
 import { registerLaunchIpc } from '../src/main/ipc/launch'
 
 const item = (pid: number, ppid: number, executable: string, createdAt: number): ProcessIdentity =>
-  ({ pid, ppid, executable, createdAt, name: executable.split('\\').at(-1)! })
+  // Native basename keeps the fixture portable: on POSIX the temp path uses
+  // forward slashes, while production basename checks use the Windows ABI.
+  ({ pid, ppid, executable, createdAt, name: basename(executable) })
 
 beforeEach(() => {
   mocks.processes = []
