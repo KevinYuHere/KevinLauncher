@@ -175,9 +175,17 @@ describe('stable 3.1.0 upgrade receipt and one-time introduction', () => {
     // A monotonic foreground edge retries completion; a boolean would stay true.
     expect(completion).toContain('windowShowRevision')
     const shown = source.indexOf('const markShown')
+    const edgesEnd = source.indexOf('// Release introductions are fetched', shown)
     expect(shown).toBeGreaterThan(-1)
-    expect(source).toContain('window.api.onWindowShown(markShown)')
-    expect(source).toContain("window.addEventListener('focus', markShown)")
+    expect(edgesEnd).toBeGreaterThan(shown)
+    const edges = source.slice(shown, edgesEnd)
+    expect(edges).toContain('window.api.onWindowShown(markShown)')
+    expect(edges).toContain("window.addEventListener('focus', markShown)")
+    // The observed native foreground edge retries too, without polling; only a
+    // true (shown/focused) value is an edge, false must not re-acknowledge.
+    expect(edges).toContain('window.api.onWindowActivity')
+    expect(edges).toMatch(/onWindowActivity\(\(foreground\)\s*=>\s*\{\s*if \(foreground\) markShown\(\)/)
+    expect(edges).toContain('offActivity()')
 
     const media = readFileSync('src/main/ipc/media.ts', 'utf8')
     const fetchStart = media.indexOf("handleIpc('app:upgradeFeatures'")
@@ -188,7 +196,23 @@ describe('stable 3.1.0 upgrade receipt and one-time introduction', () => {
     expect(media.slice(fetchStart, completeStart)).not.toContain('mainWindowVisible')
     const guarding = media.slice(completeStart)
     expect(guarding).toContain('mainWindowVisible(e.sender)')
-    expect(media).toContain('win.isVisible()')
-    expect(media).toContain('!win.isMinimized()')
+    // A failed/transient marker write keeps the exact-version token so a later
+    // real foreground edge can retry; only a completed marker retires it.
+    expect(guarding).toContain('deliveredIntroVersion !== currentAppVersion()')
+    expect(guarding).toContain('if (marked) deliveredIntroVersion = null')
+
+    const guardStart = media.indexOf('const mainWindowVisible')
+    const guardEnd = media.indexOf("handleIpc('app:upgradeFeatures'", guardStart)
+    expect(guardStart).toBeGreaterThan(-1)
+    expect(guardEnd).toBeGreaterThan(guardStart)
+    const guard = media.slice(guardStart, guardEnd)
+    expect(guard).toContain('win.isVisible()')
+    expect(guard).toContain('!win.isMinimized()')
+    // Raw Electron visibility is primary; the observed drawable+focused
+    // activity is the authoritative fallback when the hosted session's raw
+    // window state lags the real presentation. It is false for tray/minimized.
+    expect(guard).toContain('windowVisualActivity(win)')
+    expect(guard.indexOf('windowVisualActivity(win)'))
+      .toBeGreaterThan(guard.indexOf('win.isVisible()'))
   })
 })

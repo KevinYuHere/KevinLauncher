@@ -435,11 +435,18 @@ export default function App(): ReactElement {
   useEffect(() => {
     const markShown = (): void => setWindowShowRevision((revision) => revision + 1)
     const off = window.api.onWindowShown(markShown)
+    // The native foreground notification is the authoritative show/restore edge
+    // on sessions where neither `window:shown` nor a DOM focus event arrives.
+    // Only `true` is a real edge; `false` is a hide/blur and must not retry.
+    const offActivity = window.api.onWindowActivity((foreground) => {
+      if (foreground) markShown()
+    })
     // A tray restore can deliver focus without a fresh "shown" notification on
     // some Windows sessions; both are real foreground edges, never a poll.
     window.addEventListener('focus', markShown)
     return () => {
       off()
+      offActivity()
       window.removeEventListener('focus', markShown)
     }
   }, [])

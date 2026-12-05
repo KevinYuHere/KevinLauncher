@@ -18,6 +18,7 @@ import {
   resolveShellOpenTarget
 } from '../services/mediaAccess'
 import { managedMediaRoots } from '../services/mediaRoots'
+import { windowVisualActivity } from '../services/windowActivity'
 
 const MAX_IMAGE_READ = 64 * 1024 * 1024
 
@@ -59,10 +60,17 @@ export function registerMediaIpc(): void {
    * must prove the native window can actually be seen. Electron can report
    * `document.hidden === false` for a window that was created hidden in the
    * tray, and an initially hidden window must not consume the introduction.
+   *
+   * Raw `isVisible()`/`isMinimized()` are the primary check. In isolated hosted
+   * Windows sessions they can stay stale while the compositor presents and
+   * focuses the window, so the event-driven observed activity is the fallback:
+   * it requires a drawable and focused window (not locked/suspended), and stays
+   * false for a tray-hidden or minimized one.
    */
   const mainWindowVisible = (sender: WebContents): boolean => {
     const win = BrowserWindow.fromWebContents(sender)
-    return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+    if (!win || win.isDestroyed()) return false
+    return (win.isVisible() && !win.isMinimized()) || windowVisualActivity(win)
   }
 
   /**

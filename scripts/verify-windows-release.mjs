@@ -606,12 +606,10 @@ function assertVisibleFeatureIntro(visible, expected, version, label) {
   }
 }
 
-/** Capture the visible dialog and wait for its durable one-time marker. */
-async function captureFeatureIntro(ui, data, version, expected, label) {
-  const policy = expectedFeatureIntro(expected, version, label)
-  let intro
+/** Run one introduction wait, reporting the same read-only state on any timeout. */
+async function withFeatureIntroDiagnostics(wait, ui, data, version, label) {
   try {
-    intro = await until(() => visibleFeatureIntro(ui), label + '功能介绍可见', 120_000)
+    return await wait()
   } catch (error) {
     try {
       await featureIntroWaitDiagnostics(ui, data, version, label)
@@ -620,9 +618,19 @@ async function captureFeatureIntro(ui, data, version, expected, label) {
     }
     throw error
   }
+}
+
+/** Capture the visible dialog and wait for its durable one-time marker. */
+async function captureFeatureIntro(ui, data, version, expected, label) {
+  const policy = expectedFeatureIntro(expected, version, label)
+  const intro = await withFeatureIntroDiagnostics(
+    () => until(() => visibleFeatureIntro(ui), label + '功能介绍可见', 120_000),
+    ui, data, version, label)
   assertVisibleFeatureIntro(intro, policy, version, label)
   console.log(label + ' showed the real one-time introduction: ' + JSON.stringify(intro))
-  await until(() => featureIntroApplied(data, version), label + '功能介绍应用记录持久化', 30_000)
+  await withFeatureIntroDiagnostics(
+    () => until(() => featureIntroApplied(data, version), label + '功能介绍应用记录持久化', 30_000),
+    ui, data, version, label)
   return intro
 }
 
