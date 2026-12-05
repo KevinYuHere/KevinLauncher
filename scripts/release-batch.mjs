@@ -2,70 +2,135 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { artifactName, assertTag, github, pages } from './release-source.mjs'
 import { assetNames, mayBuildBatch, missingDraftAssets, verifyLocalAssets } from './release-assets.mjs'
 
-const command = process.argv[2]
-const sourceFile = process.argv[3]
-const source = JSON.parse(await readFile(sourceFile, 'utf8'))
 const workflowPath = '.github/workflows/release.yml'
+const freezeStep = 'Freeze the verified official batch'
 
-async function originalRun(runId) {
+function hasSuccessfulFreeze(jobs) {
+  return jobs.some(job => job.steps?.some(step =>
+    step.name === freezeStep && step.conclusion === 'success'))
+}
+
+async function originalRun(runId, source, repository, request = github) {
   if (!/^[1-9]\d*$/.test(runId ?? '')) throw new Error('缺少正式标签的原始运行 ID')
-  const data = await github('/actions/runs/' + runId)
+  const data = await request('/actions/runs/' + runId)
   if (data.event !== 'push' || data.path !== workflowPath || data.head_sha !== source.sha ||
-      data.head_branch !== source.tag || data.repository?.full_name !== process.env.GITHUB_REPOSITORY) {
+      data.head_branch !== source.tag || data.repository?.full_name !== repository) {
     throw new Error('指定运行并非同一标签和提交的正式 push')
   }
   return data
 }
 
-async function artifactFor(runId) {
-  const artifacts = await pages('/actions/runs/' + runId + '/artifacts', 'artifacts')
-  const matching = artifacts.filter(artifact => artifact.name === artifactName(source.sha))
+async function artifactFor(runId, sha, list = pages) {
+  const artifacts = await list('/actions/runs/' + runId + '/artifacts', 'artifacts')
+  const matching = artifacts.filter(artifact => artifact.name === artifactName(sha))
   if (matching.length > 1) throw new Error('正式 push 存在多个候选批次')
   return matching[0]
 }
 
-if (command === 'new') {
-  const runId = process.env.GITHUB_RUN_ID
-  await originalRun(runId)
-  const other = await pages('/actions/workflows/release.yml/runs?event=push&branch=' +
-    encodeURIComponent(source.tag), 'workflow_runs')
-  if (other.some(run => String(run.id) !== runId)) {
-    throw new Error('此正式标签已启动过发布，不能创建第二批候选产物')
+// A corrected tag may build only after every earlier tag push for that tag was
+// a completed failure at a different commit and never produced a frozen batch.
+// Incomplete, cancelled and successful runs remain a permanent stop, and a
+// matching artifact name is enough to stop even after the artifact expired.
+export function assertPriorTagRunAllowed(run, source, repository) {
+  if (!/^[1-9]\d*$/.test(String(run.id ?? '')) || run.event !== 'push' ||
+      run.path !== workflowPath || run.head_branch !== source.tag ||
+      run.repository?.full_name !== repository) {
+    throw new Error('此前运行不属于同一正式标签发布流程')
   }
-  const artifact = await artifactFor(runId)
-  const attempt = Number(process.env.GITHUB_RUN_ATTEMPT)
+  if (typeof run.head_sha !== 'string' || !/^[0-9a-f]{40}$/.test(run.head_sha)) {
+    throw new Error('此前正式标签运行的提交无效')
+  }
+  if (run.head_sha === source.sha) {
+    throw new Error('同一提交的正式标签已有独立发布运行，不能创建第二批候选产物')
+  }
+  if (run.status !== 'completed' || run.conclusion !== 'failure') {
+    throw new Error('此前正式标签运行未以失败完成，不能创建新的候选产物')
+  }
+  const attempts = Number(run.run_attempt)
+  if (!Number.isSafeInteger(attempts) || attempts < 1) {
+    throw new Error('此前正式标签运行的尝试次数无效')
+  }
+  return attempts
+}
+
+async function assertPriorTagRunsAllowFirstBatch({ runId, source, repository, list }) {
+  const others = await list('/actions/workflows/release.yml/runs?event=push&branch=' +
+    encodeURIComponent(source.tag), 'workflow_runs')
+  for (const run of others) {
+    if (String(run.id) === String(runId)) continue
+    const attempts = assertPriorTagRunAllowed(run, source, repository)
+    const artifacts = await list('/actions/runs/' + run.id + '/artifacts', 'artifacts')
+    if (artifacts.some(artifact => artifact.name === artifactName(run.head_sha))) {
+      throw new Error('此前提交的候选批次已冻结，即使产物已过期也不能重新构建')
+    }
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const jobs = await list('/actions/runs/' + run.id + '/attempts/' + attempt + '/jobs', 'jobs')
+      if (hasSuccessfulFreeze(jobs)) {
+        throw new Error('此前正式标签运行曾成功冻结候选批次，不能重新构建')
+      }
+    }
+  }
+}
+
+export async function createBatch(source, {
+  runId = process.env.GITHUB_RUN_ID,
+  attempt = Number(process.env.GITHUB_RUN_ATTEMPT),
+  repository = process.env.GITHUB_REPOSITORY,
+  request = github,
+  list = pages,
+  output = line => appendFile(process.env.GITHUB_OUTPUT, line)
+} = {}) {
+  await originalRun(runId, source, repository, request)
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Actions 运行次数无效')
+  await assertPriorTagRunsAllowFirstBatch({ runId, source, repository, list })
+  const artifact = await artifactFor(runId, source.sha, list)
   let frozen = false
   if (!artifact) {
     for (let prior = 1; prior < attempt; prior++) {
-      const jobs = await pages('/actions/runs/' + runId + '/attempts/' + prior + '/jobs', 'jobs')
-      frozen ||= jobs.some(job => job.steps?.some(step =>
-        step.name === 'Freeze the verified official batch' && step.conclusion === 'success'))
+      const jobs = await list('/actions/runs/' + runId + '/attempts/' + prior + '/jobs', 'jobs')
+      frozen ||= hasSuccessfulFreeze(jobs)
     }
   }
-  await appendFile(process.env.GITHUB_OUTPUT, 'reused=' + !mayBuildBatch(artifact, frozen) + '\n')
-} else if (command === 'select') {
-  const runId = process.env.GITHUB_EVENT_NAME === 'push'
-    ? process.env.GITHUB_RUN_ID : process.env.RETRY_SOURCE_RUN
-  await originalRun(runId)
-  const artifact = await artifactFor(runId)
+  const reused = !mayBuildBatch(artifact, frozen)
+  await output('reused=' + reused + '\n')
+  return { reused, artifact }
+}
+
+export async function selectBatch(source, {
+  runId = process.env.GITHUB_EVENT_NAME === 'push'
+    ? process.env.GITHUB_RUN_ID : process.env.RETRY_SOURCE_RUN,
+  repository = process.env.GITHUB_REPOSITORY,
+  request = github,
+  list = pages,
+  output = line => appendFile(process.env.GITHUB_OUTPUT, line)
+} = {}) {
+  await originalRun(runId, source, repository, request)
+  const artifact = await artifactFor(runId, source.sha, list)
   if (!artifact || artifact.expired || !/^sha256:[0-9a-f]{64}$/i.test(artifact.digest ?? '')) {
     throw new Error('原始标签 push 的冻结批次不可用，禁止重新打包覆盖')
   }
-  for (const [key, value] of Object.entries({ runId, artifactId: artifact.id, artifactDigest: artifact.digest })) {
-    await appendFile(process.env.GITHUB_OUTPUT, key + '=' + value + '\n')
-  }
-} else if (command === 'publish') {
-  const dir = resolve(process.argv[4])
-  const runId = process.env.RELEASE_RUN_ID
-  const artifactDigest = process.env.RELEASE_ARTIFACT_DIGEST
-  const artifact = await artifactFor(runId)
-  if (!artifact || artifact.expired || String(artifact.id) !== process.env.RELEASE_ARTIFACT_ID ||
+  const selected = { runId, artifactId: artifact.id, artifactDigest: artifact.digest }
+  for (const [key, value] of Object.entries(selected)) await output(key + '=' + value + '\n')
+  return selected
+}
+
+export async function publishBatch(source, {
+  dir = resolve(process.argv[4]),
+  runId = process.env.RELEASE_RUN_ID,
+  artifactId = process.env.RELEASE_ARTIFACT_ID,
+  artifactDigest = process.env.RELEASE_ARTIFACT_DIGEST,
+  repository = process.env.GITHUB_REPOSITORY,
+  request = github,
+  list = pages
+} = {}) {
+  const artifact = await artifactFor(runId, source.sha, list)
+  if (!artifact || artifact.expired || String(artifact.id) !== artifactId ||
       artifact.digest !== artifactDigest) throw new Error('冻结产物身份改变')
-  await originalRun(runId)
+  await originalRun(runId, source, repository, request)
   const recordedSource = JSON.parse(await readFile(join(dir, 'release-source.json'), 'utf8'))
   if (['version', 'electron', 'tag', 'sha', 'tree', 'exactCi'].some(
     key => recordedSource[key] !== source[key])) throw new Error('候选批次的源码证据不符')
@@ -87,9 +152,9 @@ if (command === 'new') {
   const notes = (await readFile(join(dir, 'RELEASE_NOTES.md'), 'utf8')).trim()
   if (!notes || notes !== manifest.notes) throw new Error('发布说明与更新清单不一致')
   const notesFile = join(dir, 'publish-notes.md')
-  const verificationLink = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + runId
+  const verificationLink = 'https://github.com/' + repository + '/actions/runs/' + runId
   await writeFile(notesFile, notes + '\n\n' + marker + '\n<!-- Verification: ' + verificationLink + ' -->\n')
-  const gh = (...args) => execFileSync('gh', [...args, '--repo', process.env.GITHUB_REPOSITORY], {
+  const gh = (...args) => execFileSync('gh', [...args, '--repo', repository], {
     stdio: 'inherit', windowsHide: true
   })
   const loadRelease = async () => {
@@ -114,6 +179,16 @@ if (command === 'new') {
     await assertTag(source.tag, source.sha)
     gh('release', 'edit', source.tag, '--draft=false')
   }
-} else {
-  throw new Error('预期子命令 new、select 或 publish')
 }
+
+async function main() {
+  const command = process.argv[2]
+  const sourceFile = process.argv[3]
+  const source = JSON.parse(await readFile(sourceFile, 'utf8'))
+  if (command === 'new') await createBatch(source)
+  else if (command === 'select') await selectBatch(source)
+  else if (command === 'publish') await publishBatch(source)
+  else throw new Error('预期子命令 new、select 或 publish')
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main()

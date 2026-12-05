@@ -10,6 +10,9 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
   throw 'An official layout requires a stable version'
 }
+# npm ci may omit Electron's runtime download; restore the lock-pinned installation first.
+& node node_modules/electron/install.js
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & node scripts/build-windows-installer.mjs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & node scripts/extract-changelog.mjs $version release/RELEASE_NOTES.md

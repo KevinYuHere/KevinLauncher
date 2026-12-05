@@ -179,6 +179,15 @@ test('historical Windows payloads retry temporary HTTP errors at most twice', as
   }
 })
 
+test('the official Windows build restores the locked Electron runtime before packaging', async () => {
+  const script = await fs.readFile(new URL('../scripts/build-official-windows.ps1', import.meta.url), 'utf8')
+  const install = script.indexOf('node node_modules/electron/install.js')
+  const build = script.indexOf('node scripts/build-windows-installer.mjs')
+  expect(install).toBeGreaterThan(-1)
+  expect(build).toBeGreaterThan(install)
+  expect(script).toContain("$env:RUNNER_ENVIRONMENT -ne 'github-hosted'")
+})
+
 test('official release uses only the exact successful main push CI', () => {
   const head = '1234567890abcdef1234567890abcdef12345678'
   const previous = 'abcdef1234567890abcdef1234567890abcdef12'
