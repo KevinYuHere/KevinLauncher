@@ -85,6 +85,17 @@ export function assertCiRun(run, sha, branch) {
     run.event === 'push' && run.conclusion === 'success' && run.path === '.github/workflows/ci.yml'
 }
 
+// A real tag push either creates the tag, corrects it with force-with-lease, or
+// updates an existing tag (the webhook may omit forced). Tag deletion, branch
+// pushes, and pushes for another ref never qualify; dispatch must target the tag.
+export function isReleaseSourceEvent(kind, ref, tag, event) {
+  if (ref !== 'refs/tags/' + tag) return false
+  if (kind === 'workflow_dispatch') return true
+  const nonzeroBefore = typeof event?.before === 'string' && /^(?!0{40})[0-9a-f]{40}$/i.test(event.before)
+  return kind === 'push' && event?.ref === ref && event.deleted !== true &&
+    (event.created === true || event.forced === true || nonzeroBefore)
+}
+
 // A release binds only to the tag, its main ancestry, and the exact main push CI.
 // Review and the ignored AGENTS.md blocker check stay local.
 async function sourceEvidence(version) {
@@ -92,9 +103,9 @@ async function sourceEvidence(version) {
   const sha = git('rev-parse', 'HEAD')
   const tree = git('rev-parse', 'HEAD^{tree}')
   const { GITHUB_EVENT_NAME: kind, GITHUB_REF: ref, GITHUB_SHA: workflowSha } = process.env
-  if (ref !== 'refs/tags/' + version.tag || git('rev-parse', workflowSha + '^{commit}') !== sha ||
-      !(kind === 'push' && event.created === true && !event.deleted || kind === 'workflow_dispatch')) {
-    throw new Error('正式发布必须由已存在的正式标签 push 创建')
+  if (!isReleaseSourceEvent(kind, ref, version.tag, event) ||
+      git('rev-parse', workflowSha + '^{commit}') !== sha) {
+    throw new Error('正式发布必须由正式标签 push（新建或修正未发布标签）或手动重试创建')
   }
   await assertTag(version.tag, sha)
   const main = await github('/branches/main')

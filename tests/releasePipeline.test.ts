@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { assertCiRun, assertLocalReleaseBlockers } from '../scripts/release-source.mjs'
+import { assertCiRun, assertLocalReleaseBlockers, isReleaseSourceEvent } from '../scripts/release-source.mjs'
 import { betaPackageMetadata, copyBetaBuildInputs } from '../scripts/package-test.mjs'
 import { assertNoWallpaperHostInPayload, copyWallpaperHost } from '../scripts/verify-wallpaper-host.mjs'
 import { ensureWallpaperModelAssets } from '../scripts/prepare-wallpaper-models.mjs'
@@ -198,6 +198,25 @@ test('official release uses only the exact successful main push CI', () => {
   expect(assertCiRun(ci, previous, 'main')).toBe(false)
   expect(assertCiRun({ ...ci, event: 'pull_request' }, head, 'main')).toBe(false)
   expect(assertCiRun({ ...ci, conclusion: 'failure' }, head, 'main')).toBe(false)
+})
+
+test('official release accepts tag creation, forced correction, or existing tag updates only', () => {
+  const ref = 'refs/tags/v3.0.0'
+  const tag = 'v3.0.0'
+  const push = (event: Record<string, unknown> = {}) => ({
+    ref, before: '0'.repeat(40), created: false, forced: false, deleted: false, ...event
+  })
+  expect(isReleaseSourceEvent('push', ref, tag, push({ created: true }))).toBe(true)
+  expect(isReleaseSourceEvent('push', ref, tag, push({ forced: true }))).toBe(true)
+  expect(isReleaseSourceEvent('push', ref, tag, push({ before: 'a'.repeat(40) }))).toBe(true)
+  expect(isReleaseSourceEvent('push', ref, tag, push())).toBe(false)
+  expect(isReleaseSourceEvent('push', ref, tag, push({ before: '0'.repeat(40) }))).toBe(false)
+  expect(isReleaseSourceEvent('push', ref, tag, push({ deleted: true, before: 'a'.repeat(40) }))).toBe(false)
+  expect(isReleaseSourceEvent('push', 'refs/heads/main', tag, push({ created: true }))).toBe(false)
+  expect(isReleaseSourceEvent('push', ref, tag, push({ ref: 'refs/heads/main', created: true }))).toBe(false)
+  expect(isReleaseSourceEvent('push', ref, tag, push({ ref: 'refs/tags/v3.0.1', created: true }))).toBe(false)
+  expect(isReleaseSourceEvent('workflow_dispatch', ref, tag, push())).toBe(true)
+  expect(isReleaseSourceEvent('workflow_dispatch', 'refs/heads/main', tag, push())).toBe(false)
 })
 
 test('release:prepare skips an absent local AGENTS.md but blocks on present checklist items', async () => {
