@@ -54,19 +54,34 @@ export function registerMediaIpc(): void {
   }
   handleIpc('app:ready', confirmReady)
 
-  /** A visible main window accepts the queued one-time actions. */
+  /**
+   * Completion is the only step that writes the durable one-time marker, so it
+   * must prove the native window can actually be seen. Electron can report
+   * `document.hidden === false` for a window that was created hidden in the
+   * tray, and an initially hidden window must not consume the introduction.
+   */
   const mainWindowVisible = (sender: WebContents): boolean => {
     const win = BrowserWindow.fromWebContents(sender)
     return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
   }
+
+  /**
+   * The fetch is independent of the native window's visible flag. `handleIpc`
+   * already restricts this channel to the app window, and the renderer queues
+   * the introduction until it can be displayed. Requiring
+   * `BrowserWindow.isVisible()` here made a live renderer on an isolated
+   * Windows session receive `null` for the only delivery attempt, and the
+   * renderer then latched that `null`.
+   */
   let featureTask: Promise<FeatureIntro | null> | undefined
   let deliveredIntroVersion: string | null = null
-  handleIpc('app:upgradeFeatures', async (e) => {
-    if (!mainWindowVisible(e.sender)) return null
+  handleIpc('app:upgradeFeatures', async () => {
     try {
       await confirmReady()
-    } catch {
-      return null
+    } catch (error) {
+      // A transient readiness/activation failure is retryable. Reject instead
+      // of returning `null`, so the renderer never treats it as "no intro".
+      throw new Error('启动健康状态尚未确认，功能介绍将在下次启动重试', { cause: error })
     }
     featureTask ??= (async () => {
       const result = await applyUpgradeFeaturesOnReady()
@@ -85,14 +100,18 @@ export function registerMediaIpc(): void {
     if (!mainWindowVisible(e.sender)) return false
     try {
       await confirmReady()
-    } catch {
-      return false
+    } catch (error) {
+      throw new Error('启动健康状态尚未确认，功能介绍将在下次启动重试', { cause: error })
     }
     // Only a renderer of this same process that was actually handed the
-    // introduction may record it as completed.
+    // introduction may record it as completed. The renderer additionally
+    // requires a visible document before calling this.
     if (deliveredIntroVersion !== currentAppVersion()) return false
     const marked = await completeUpgradeIntro()
-    deliveredIntroVersion = null
+    // Only a completed acknowledgement retires the in-process delivery token.
+    // A failed write keeps it so the next real show edge can retry instead of
+    // latching the receipt forever.
+    if (marked) deliveredIntroVersion = null
     return marked
   })
 

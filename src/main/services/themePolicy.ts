@@ -101,8 +101,10 @@ export async function loadReleaseUpgradePolicy(
 }
 
 /**
- * Apply the running version's payload actions after the main window is healthy
- * and visible. Quietly returns no action for missing/rolled-back/unknown data.
+ * Apply the running version's payload actions after the main window is healthy.
+ * Quietly returns no action for missing/rolled-back/unknown data. A readable
+ * policy that still needs an introduction is delivered even while the native
+ * window is hidden: the renderer queues it and only records it after display.
  */
 export async function applyUpgradeFeaturesOnReady(): Promise<ReleaseUpgradeResult> {
   const nothing: ReleaseUpgradeResult = { changed: false, intro: null }
@@ -113,12 +115,20 @@ export async function applyUpgradeFeaturesOnReady(): Promise<ReleaseUpgradeResul
     const version = currentAppVersion()
     const source = await readUpgradeSource(dataDir)
     // A rollback leaves a proof for the failed target; it must not run here.
-    if (!source || source.to !== version) return nothing
+    if (!source || source.to !== version) {
+      if (source) log(`themePolicy: receipt targets ${source.to}; running ${version} — not applied`)
+      return nothing
+    }
 
     const loaded = await loadReleaseUpgradePolicy(version)
-    if (loaded.status === 'unreadable') return nothing
+    // An unreadable policy is retryable: keep the receipt and report the
+    // failure instead of silently consuming the only delivery attempt.
+    if (loaded.status === 'unreadable') {
+      throw new Error('无法读取一次性升级策略，功能介绍将在下次启动重试')
+    }
     if (loaded.status === 'none') {
       // There is no payload action for this target: consume the proof.
+      log(`themePolicy: no policy for v${version}; upgrade receipt consumed`)
       await clearUpgradeSource(dataDir)
       return nothing
     }
@@ -127,18 +137,20 @@ export async function applyUpgradeFeaturesOnReady(): Promise<ReleaseUpgradeResul
     // Keep the proof while an introduction is waiting to be displayed: a
     // restart before the renderer confirms it must be able to offer it again.
     if (!result.intro) await clearUpgradeSource(dataDir)
-    if (result.changed) {
+    if (result.changed || result.intro) {
       log(
         `themePolicy: v${loaded.policy.version} from ${source.from} ` +
           `(theme=${loaded.policy.theme ? 'on' : 'off'}, ` +
-          `intro=${!loaded.policy.intro ? 'off' : result.intro ? 'pending' : 'already applied'})`
+          `intro=${!loaded.policy.intro ? 'off' : result.intro ? 'pending display' : 'already applied'})`
       )
     }
     return result
   } catch (error) {
     // A broken policy/record must never prevent the launcher from starting.
+    // This IPC is optional and after startup; rejecting lets the renderer retry
+    // later instead of latching a silent "no intro" answer.
     log(`themePolicy: failed to apply upgrade features: ${(error as Error).message}`)
-    return nothing
+    throw error
   }
 }
 

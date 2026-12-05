@@ -250,11 +250,13 @@ export default function App(): ReactElement {
       window.api.kevinHudCommitLaunch(runtimeKey, reducedMotion)
   })
   const windowIsVisible = useWindowVisible()
-  const [windowShown, setWindowShown] = useState(false)
+  /** Monotonic real foreground edge; unlike a boolean it can retry completion. */
+  const [windowShowRevision, setWindowShowRevision] = useState(0)
   const [introQueue, setIntroQueue] = useState<FeatureIntro[]>([])
   const featureIntro = introQueue[0] ?? null
   const featureDialog = useRef<HTMLDivElement>(null)
   const featureRequested = useRef(false)
+  const featureInFlight = useRef(false)
   useDialogFocus(featureDialog, featureIntro !== null)
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute('data-visual-paused', !visible)
@@ -430,31 +432,56 @@ export default function App(): ReactElement {
     }
   }, [appsLoaded, startupError, upgradeMigrationActive])
 
-  useEffect(() => window.api.onWindowShown(() => setWindowShown(true)), [])
-
-  // Release introductions are fetched only once the real main window is shown,
-  // then queued so a theme refresh or another dialog cannot make one vanish.
   useEffect(() => {
-    if (upgradeMigrationActive || bootDiscoveryActive || !appsLoaded || startupError || featureRequested.current ||
-        (!windowIsVisible && !windowShown)) return
-    featureRequested.current = true
+    const markShown = (): void => setWindowShowRevision((revision) => revision + 1)
+    const off = window.api.onWindowShown(markShown)
+    // A tray restore can deliver focus without a fresh "shown" notification on
+    // some Windows sessions; both are real foreground edges, never a poll.
+    window.addEventListener('focus', markShown)
+    return () => {
+      off()
+      window.removeEventListener('focus', markShown)
+    }
+  }, [])
+
+  // Release introductions are fetched only after the durable migration state is
+  // known and the normal app bootstrap has finished. A release without a batch
+  // reports `null`; it must still offer its introduction. While a batch is
+  // active or still running, wait for `complete` so a mid-migration answer
+  // cannot be latched. Fetching does not require a visible native window: the
+  // introduction is only *recorded* after the dialog was mounted and a real
+  // foreground edge arrived (the effect below). A transient failure is not
+  // latched; the next foreground edge or restart retries.
+  useEffect(() => {
+    if (upgradeMigration === undefined || upgradeMigration?.active === true ||
+        upgradeMigration?.phase === 'running' || bootDiscoveryActive ||
+        !appsLoaded || startupError || featureRequested.current || featureInFlight.current) return
+    featureInFlight.current = true
     void window.api.consumeUpgradeFeatures().then((intro) => {
+      // A resolved answer is authoritative: either an introduction was handed
+      // over or this exact target has no pending introduction.
+      featureRequested.current = true
       if (!intro) return
       setIntroQueue((queue) => queue.some((item) =>
         item.title === intro.title && item.body === intro.body) ? queue : [...queue, intro])
     }).catch((error) => {
-      featureRequested.current = false
+      // Keep both latches open. The receipt/introduction marker is untouched on
+      // the main side, so a later foreground edge or restart retries.
       console.error(error)
+    }).finally(() => {
+      featureInFlight.current = false
     })
-  }, [appsLoaded, startupError, windowIsVisible, windowShown, upgradeMigrationActive, bootDiscoveryActive])
+  }, [appsLoaded, startupError, windowShowRevision, upgradeMigrationActive, bootDiscoveryActive, upgradeMigration])
 
   // The persisted marker is written only after this dialog was actually mounted
   // and rendered while the window was visible, never when the policy is merely
-  // read or the theme is applied.
+  // read or the theme is applied. The native visibility guard lives on the main
+  // side; this effect only retries on a real show/focus edge, because Electron
+  // may initially report a tray-hidden document as visible.
   useEffect(() => {
     if (!featureIntro || !windowIsVisible || bootDiscoveryActive) return
     void window.api.completeUpgradeIntro().catch(console.error)
-  }, [featureIntro, windowIsVisible, bootDiscoveryActive])
+  }, [featureIntro, windowIsVisible, windowShowRevision, bootDiscoveryActive])
 
   useEffect(() => {
     void window.api.listFonts().then(setFonts)
