@@ -2031,8 +2031,11 @@ try {
     }
   } else {
     const betaIntegration = scenario === 'fresh' ? await verifyFreshBeta() : null
-    const overlay = scenario === 'fresh' ? null : await verifyPublishedOverlay()
     if (!beta) {
+      // The installer seeds a newly selected data directory from the currently
+      // registered one. Run the genuine fresh acceptance before the published
+      // overlay registers its legacy v2.0.5 data directory, otherwise that
+      // fixture is seeded into the fresh sandbox and masks the fresh profile.
       const { target: fresh } = await install(installer, 'fresh', source.version)
       const freshData = sandboxData('fresh')
       const freshIntro = await installedFeatureIntro(fresh, source.version)
@@ -2048,6 +2051,11 @@ try {
       console.log('Verified fresh install, startup and byte-for-byte app payload')
       await uninstallFresh(fresh, freshData, freshFixture, freshHistory)
     }
+    // The old public v2.0.5 installer below receives
+    // KEVIN_LAUNCHER_DATA_DIR=upgradeData only for its exact hash-verified bytes,
+    // so seedDataDir compares equal source and target and never reads the
+    // preserved fresh data directory left by the uninstall above.
+    const overlay = scenario === 'fresh' ? null : await verifyPublishedOverlay()
     assert.deepEqual(beta ? await verifyBetaInstaller() : await verifyLocalAssets(dir, source.version, source.electron), assets)
     const verification = {
       sha: source.sha,

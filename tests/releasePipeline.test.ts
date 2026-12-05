@@ -210,6 +210,22 @@ test('official Windows acceptance canonicalizes TEMP/TMP and scopes the legacy d
   expect(verifier).toContain('launchVerifiedLegacy(verifiedLegacyInstallerEnv(file, data), file)')
 })
 
+test('official Windows acceptance runs the genuine fresh install before the published overlay', async () => {
+  const verifier = await fs.readFile(new URL('../scripts/verify-windows-release.mjs', import.meta.url), 'utf8')
+  const betaIntegration = verifier.indexOf("const betaIntegration = scenario === 'fresh' ? await verifyFreshBeta() : null")
+  const fresh = verifier.indexOf('if (!beta) {', betaIntegration)
+  const overlay = verifier.indexOf("const overlay = scenario === 'fresh' ? null : await verifyPublishedOverlay()", fresh)
+  expect(betaIntegration).toBeGreaterThan(-1)
+  expect(fresh).toBeGreaterThan(betaIntegration)
+  expect(overlay).toBeGreaterThan(fresh)
+
+  const freshBlock = verifier.slice(fresh, overlay)
+  expect(freshBlock).toContain("await install(installer, 'fresh', source.version)")
+  expect(freshBlock).toContain('await seedProfile(fresh, freshData, source.version')
+  expect(freshBlock).toContain('await uninstallFresh(fresh, freshData, freshFixture, freshHistory)')
+  expect(freshBlock).not.toContain('verifyPublishedOverlay')
+})
+
 test('official release uses only the exact successful main push CI', () => {
   const head = '1234567890abcdef1234567890abcdef12345678'
   const previous = 'abcdef1234567890abcdef1234567890abcdef12'
