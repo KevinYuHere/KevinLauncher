@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
-import { assertCiRun, assertLocalReleaseBlockers, isReleaseSourceEvent } from '../scripts/release-source.mjs'
+import { assertCiRun, assertLocalReleaseBlockers, isMainRecoveryEvent, isReleaseSourceEvent } from '../scripts/release-source.mjs'
 import { betaPackageMetadata, copyBetaBuildInputs } from '../scripts/package-test.mjs'
 import { assertNoWallpaperHostInPayload, copyWallpaperHost } from '../scripts/verify-wallpaper-host.mjs'
 import { ensureWallpaperModelAssets } from '../scripts/prepare-wallpaper-models.mjs'
@@ -255,6 +255,64 @@ test('official release accepts tag creation, forced correction, or existing tag 
   expect(isReleaseSourceEvent('push', ref, tag, push({ ref: 'refs/tags/v3.0.1', created: true }))).toBe(false)
   expect(isReleaseSourceEvent('workflow_dispatch', ref, tag, push())).toBe(true)
   expect(isReleaseSourceEvent('workflow_dispatch', 'refs/heads/main', tag, push())).toBe(false)
+})
+
+test('frozen tag recovery is only an explicit main dispatch with the packaged tag and original run', () => {
+  const tag = 'v3.1.0'
+  const main = 'refs/heads/main'
+  const tagRef = 'refs/tags/' + tag
+  const recovery = {
+    ref: main,
+    inputs: { 'source-run-id': '47565936970', 'release-tag': tag }
+  }
+  expect(isMainRecoveryEvent('workflow_dispatch', main, tag, recovery)).toBe(true)
+  expect(isMainRecoveryEvent('push', main, tag, recovery)).toBe(false)
+  expect(isMainRecoveryEvent('workflow_dispatch', main, tag, { ref: main })).toBe(false)
+  expect(isMainRecoveryEvent('workflow_dispatch', main, tag, {
+    ref: main, inputs: { 'source-run-id': '47565936970' }
+  })).toBe(false)
+  expect(isMainRecoveryEvent('workflow_dispatch', main, tag, {
+    ref: main, inputs: { 'source-run-id': '47565936970', 'release-tag': 'v3.1.1' }
+  })).toBe(false)
+  expect(isMainRecoveryEvent('workflow_dispatch', main, tag, {
+    ref: main, inputs: { 'source-run-id': '47565936970', 'release-tag': '' }
+  })).toBe(false)
+  expect(isMainRecoveryEvent('workflow_dispatch', tagRef, tag, {
+    ref: tagRef, inputs: { 'source-run-id': '47565936970', 'release-tag': tag }
+  })).toBe(false)
+  expect(isMainRecoveryEvent('workflow_dispatch', main, tag, {
+    ref: 'refs/heads/release', inputs: { 'source-run-id': '47565936970', 'release-tag': tag }
+  })).toBe(false)
+  for (const runId of ['0', '01', 'not-a-run', '']) {
+    expect(isMainRecoveryEvent('workflow_dispatch', main, tag, {
+      ref: main, inputs: { 'source-run-id': runId, 'release-tag': tag }
+    })).toBe(false)
+  }
+  expect(isReleaseSourceEvent('workflow_dispatch', tagRef, tag, { ref: tagRef })).toBe(true)
+  expect(isReleaseSourceEvent('workflow_dispatch', main, tag, recovery)).toBe(false)
+})
+
+test('frozen recovery uses the trusted main gate in a detached tag worktree', async () => {
+  const workflow = await fs.readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  expect(workflow).toContain("format('refs/tags/{0}', github.event.inputs['release-tag'])")
+  expect(workflow).toContain('git worktree add --detach "$worktree" "$tag_ref"')
+  expect(workflow).toContain('node "$GITHUB_WORKSPACE/scripts/release-source.mjs" gate "$GITHUB_WORKSPACE/release-source.json"')
+  expect(workflow).not.toMatch(/GITHUB_REF\s*[:=]/)
+  expect(workflow).not.toMatch(/GITHUB_SHA\s*[:=]/)
+})
+
+test('publish downloads artifact IDs merged directly into the frozen release directory', async () => {
+  const workflow = await fs.readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  const start = workflow.indexOf('- uses: actions/download-artifact@v4')
+  const end = workflow.indexOf('Publish verified bytes without replacing assets', start)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  const download = workflow.slice(start, end)
+  expect(download).toContain('artifact-ids: ${{ steps.batch.outputs.artifactId }}')
+  expect(download).toContain('run-id: ${{ steps.batch.outputs.runId }}')
+  expect(download).toContain('path: frozen-release')
+  expect(download).toMatch(/^\s+merge-multiple: true$/m)
+  expect(workflow).toContain('node scripts/release-batch.mjs publish release-source.json frozen-release')
 })
 
 test('release:prepare skips an absent local AGENTS.md but blocks on present checklist items', async () => {

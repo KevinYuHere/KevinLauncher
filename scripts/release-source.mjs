@@ -96,6 +96,21 @@ export function isReleaseSourceEvent(kind, ref, tag, event) {
     (event.created === true || event.forced === true || nonzeroBefore)
 }
 
+// A frozen tag is never retagged or rebuilt. The corrected workflow can only
+// publish it from main through an actual workflow_dispatch that explicitly
+// names the packaged tag and the original numeric push run. This stays separate
+// from isReleaseSourceEvent so tag push and tag dispatch keep their behavior.
+export function isMainRecoveryEvent(kind, ref, tag, event) {
+  const inputs = event?.inputs
+  const runId = typeof inputs === 'object' && inputs !== null ? inputs['source-run-id'] : undefined
+  return kind === 'workflow_dispatch' &&
+    ref === 'refs/heads/main' &&
+    event?.ref === 'refs/heads/main' &&
+    typeof inputs === 'object' && inputs !== null &&
+    inputs['release-tag'] === tag &&
+    typeof runId === 'string' && /^[1-9]\d*$/.test(runId)
+}
+
 // A release binds only to the tag, its main ancestry, and the exact main push CI.
 // Review and the ignored AGENTS.md blocker check stay local.
 async function sourceEvidence(version) {
@@ -103,9 +118,10 @@ async function sourceEvidence(version) {
   const sha = git('rev-parse', 'HEAD')
   const tree = git('rev-parse', 'HEAD^{tree}')
   const { GITHUB_EVENT_NAME: kind, GITHUB_REF: ref, GITHUB_SHA: workflowSha } = process.env
-  if (!isReleaseSourceEvent(kind, ref, version.tag, event) ||
-      git('rev-parse', workflowSha + '^{commit}') !== sha) {
-    throw new Error('正式发布必须由正式标签 push（新建或修正未发布标签）或手动重试创建')
+  const tagEvent = isReleaseSourceEvent(kind, ref, version.tag, event)
+  const mainRecovery = isMainRecoveryEvent(kind, ref, version.tag, event)
+  if (!tagEvent && !mainRecovery) {
+    throw new Error('正式发布必须由正式标签 push（新建或修正未发布标签）或手动重试创建；从 main 恢复必须显式指定同一正式标签')
   }
   await assertTag(version.tag, sha)
   const main = await github('/branches/main')
@@ -113,6 +129,17 @@ async function sourceEvidence(version) {
     git('merge-base', '--is-ancestor', sha, main.commit.sha)
   } catch {
     throw new Error('正式标签提交必须包含在 main 中')
+  }
+  if (mainRecovery) {
+    // Recovery runs the trusted workflow from main, not the packaged tag, so
+    // prove that workflow commit itself belongs to live main.
+    try {
+      git('merge-base', '--is-ancestor', workflowSha, main.commit.sha)
+    } catch {
+      throw new Error('main 恢复必须使用包含在 main 中的工作流提交')
+    }
+  } else if (git('rev-parse', workflowSha + '^{commit}') !== sha) {
+    throw new Error('正式发布必须由正式标签 push（新建或修正未发布标签）或手动重试创建')
   }
   const ciRuns = await pages('/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=' + sha, 'workflow_runs')
   const exactCi = ciRuns.find(run => assertCiRun(run, sha, 'main'))
