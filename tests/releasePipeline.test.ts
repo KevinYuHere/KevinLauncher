@@ -188,6 +188,25 @@ test('the official Windows build restores the locked Electron runtime before pac
   expect(script).toContain("$env:RUNNER_ENVIRONMENT -ne 'github-hosted'")
 })
 
+test('official Windows acceptance canonicalizes TEMP/TMP and scopes the legacy data override', async () => {
+  const workflow = await fs.readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  const start = workflow.indexOf('Verify the exact installer and payload on isolated Windows')
+  const end = workflow.indexOf('Freeze the verified official batch', start)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  const verify = workflow.slice(start, end)
+  expect(verify).toContain("require('node:fs').realpathSync.native(require('node:os').tmpdir())")
+  expect(verify).toContain('$env:TEMP = $env:TMP = $canonicalTemp')
+  expect(verify).toContain('node scripts/verify-windows-release.mjs release release-source.json')
+
+  const verifier = await fs.readFile(new URL('../scripts/verify-windows-release.mjs', import.meta.url), 'utf8')
+  const helper = verifier.slice(verifier.indexOf('function verifiedLegacyInstallerEnv'),
+    verifier.indexOf('function launchLiveLegacyWithEnv'))
+  expect(helper).toContain('verifiedLegacyInstaller && samePath(file, verifiedLegacyInstaller)')
+  expect(helper).toContain('KEVIN_LAUNCHER_DATA_DIR: data')
+  expect(verifier).toContain('launchVerifiedLegacy(verifiedLegacyInstallerEnv(file, data), file)')
+})
+
 test('official release uses only the exact successful main push CI', () => {
   const head = '1234567890abcdef1234567890abcdef12345678'
   const previous = 'abcdef1234567890abcdef1234567890abcdef12'

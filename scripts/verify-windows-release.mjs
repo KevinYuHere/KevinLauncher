@@ -611,12 +611,20 @@ function launchLiveLegacy(file, ...args) {
   return launchLiveLegacyWithEnv({}, file, ...args)
 }
 
-// v2.0.5 seedDataDir compares the source and destination data directories and
-// rejects unknown Electron cache files when they differ. Its native
-// KEVIN_LAUNCHER_DATA_DIR override takes priority over the registry, so point
-// only the verified installer process at the sandbox data directory. That makes
-// the source == target path apply. Installed launchers and their restarts never
-// receive this override and keep resolving their data directory from HKCU.
+/**
+ * v2.0.5 seedDataDir compares the source and destination data directories and
+ * rejects unknown Electron cache files when they differ. Its native
+ * KEVIN_LAUNCHER_DATA_DIR override takes priority over the registry, so point
+ * only the exact hash-verified legacy installer process at the sandbox data
+ * directory. That makes the source == target path apply. Candidate installers,
+ * installed launchers and their restarts never receive this override and keep
+ * resolving their data directory from HKCU.
+ */
+function verifiedLegacyInstallerEnv(file, data) {
+  return verifiedLegacyInstaller && samePath(file, verifiedLegacyInstaller)
+    ? { KEVIN_LAUNCHER_DATA_DIR: data }
+    : {}
+}
 function launchLiveLegacyWithEnv(extraEnv, file, ...args) {
   assert(live, '旧版 Chromium 参数仅用于实时 Beta 验证')
   const verifiedInstaller = join(dir, 'KevinLauncher-Installer-2.0.5.exe')
@@ -827,8 +835,16 @@ async function install(file, name, version, previousVersion) {
   await mkdir(data, { recursive: true })
   const ui = live && name === 'live-beta'
     ? await launchLiveLegacyWithEnv({ KEVIN_LAUNCHER_DATA_DIR: data }, file)
-    : await launchVerifiedLegacy({}, file)
-  const info = await ui.run('window.api.installerInfo()')
+    : await launchVerifiedLegacy(verifiedLegacyInstallerEnv(file, data), file)
+  let info
+  try {
+    info = await ui.run('window.api.installerInfo()')
+  } catch (error) {
+    console.error('installer:info failed for ' + file + ' (verified legacy installer: ' +
+      Boolean(verifiedLegacyInstaller && samePath(file, verifiedLegacyInstaller)) + ', TEMP=' +
+      process.env.TEMP + ', TMP=' + process.env.TMP + ')')
+    throw error
+  }
   let selections
   assert.equal(info.version, version)
   if (previousVersion) {

@@ -59,7 +59,12 @@ jobs:
         if: steps.batch.outputs.reused != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/verify-windows-release.mjs release release-source.json
+        run: |
+          $canonicalTemp = node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TEMP = $env:TMP = $canonicalTemp
+          node scripts/verify-windows-release.mjs release release-source.json
+          exit $LASTEXITCODE
       - name: Freeze the verified official batch
         if: steps.batch.outputs.reused != 'true'
         uses: actions/upload-artifact@v4
