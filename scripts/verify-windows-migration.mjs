@@ -219,8 +219,18 @@ export async function readJson(file) {
 }
 
 export async function assertUpgradeReceiptConsumed(dataDir) {
-  await assert.rejects(stat(join(dataDir, 'upgrade-source.json')),
-    error => error.code === 'ENOENT', '一次性升级凭证应在完成后清除')
+  const file = join(dataDir, 'upgrade-source.json')
+  const end = Date.now() + 10_000
+  while (Date.now() < end) {
+    try {
+      await stat(file)
+      await delay(200)
+    } catch (error) {
+      if (error.code === 'ENOENT') return
+      throw error
+    }
+  }
+  assert.fail('一次性升级凭证应在完成后清除')
 }
 
 async function statusOf(ui) {

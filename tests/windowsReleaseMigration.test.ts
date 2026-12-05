@@ -158,6 +158,11 @@ describe('stable 3.1.0 one-time feature introduction policy', () => {
   it('accepts the same ordered titles in body copy but rejects empty copy', () => {
     expect(assertStableFeatureIntroPolicy({
       title: '3.1.0 新功能',
+      body: STABLE_FEATURE_INTRO_TITLES.map(title => title + '（随包说明）').join('\n'),
+      features: []
+    })).toMatchObject({ features: [], titles: [...STABLE_FEATURE_INTRO_TITLES] })
+    expect(assertStableFeatureIntroPolicy({
+      title: '3.1.0 新功能',
       body: STABLE_FEATURE_INTRO_TITLES.join('\n'),
       features: []
     })).toMatchObject({ features: [], titles: [...STABLE_FEATURE_INTRO_TITLES] })

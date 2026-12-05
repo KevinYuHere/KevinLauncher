@@ -1871,6 +1871,7 @@ try {
       const { fixture: freshFixture, history: freshHistory } =
         await seedProfile(fresh, freshData, source.version, { expectNoIntro: Boolean(freshIntro) })
       await startInstalled(fresh, source.version, freshFixture, {
+        data: freshData,
         expectNoIntro: Boolean(freshIntro)
       })
       if (freshIntro) assert.equal(await featureIntroApplied(freshData, source.version), false,
