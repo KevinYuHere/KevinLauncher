@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { assertPriorTagRunAllowed, createBatch, selectBatch } from '../scripts/release-batch.mjs'
+import { assertPriorTagRunAllowed, createBatch, retryMissingRead, selectBatch } from '../scripts/release-batch.mjs'
+import { missingDraftAssets } from '../scripts/release-assets.mjs'
 
 const tag = 'v3.1.0'
 const oldSha = 'da24b598e4448420618d0526716b6e572b7842ad'
@@ -231,5 +232,85 @@ describe('same-run release retry immutability', () => {
       list: older.list,
       output: async () => {}
     })).rejects.toThrow('并非同一标签和提交')
+  })
+})
+
+describe('release draft propagation', () => {
+  const marker = '<!-- KevinLauncher: source=' + newSha + ' run=47565936970 files=' + 'a'.repeat(64) + ' -->'
+  const assets = { 'KevinLauncher-3.1.0-app.zip': { sha256: 'b'.repeat(64), size: 10 } }
+  const draft = { draft: true, prerelease: false, body: marker, assets: [] as unknown[] }
+  const complete = (release: any) =>
+    release !== undefined && missingDraftAssets(release, assets, marker).length === 0
+
+  test('retries only a missing list response and stops once the draft appears', async () => {
+    const responses = [undefined, undefined, draft]
+    const waits: number[] = []
+    let reads = 0
+    const found = await retryMissingRead(async () => responses[reads++], value => value !== undefined, {
+      attempts: 5,
+      delayMs: 10,
+      wait: async (ms: number) => { waits.push(ms) }
+    })
+    expect(found).toBe(draft)
+    expect(reads).toBe(3)
+    expect(waits).toEqual([10, 10])
+  })
+
+  test('returns after the bounded attempts when the list stays empty', async () => {
+    const waits: number[] = []
+    let reads = 0
+    const found = await retryMissingRead(async () => { reads++; return undefined }, () => false, {
+      attempts: 3,
+      delayMs: 10,
+      wait: async (ms: number) => { waits.push(ms) }
+    })
+    expect(found).toBeUndefined()
+    expect(reads).toBe(3)
+    expect(waits).toEqual([10, 10])
+  })
+
+  test('never retries a mismatched draft or a conflicting asset digest', async () => {
+    const wait = async () => { throw new Error('must not retry a mismatched batch') }
+    let reads = 0
+    await expect(retryMissingRead(async () => {
+      reads++
+      return { ...draft, body: 'different run' }
+    }, complete, { attempts: 5, delayMs: 10, wait })).rejects.toThrow('批次不符')
+    expect(reads).toBe(1)
+
+    reads = 0
+    await expect(retryMissingRead(async () => {
+      reads++
+      return {
+        ...draft,
+        assets: [{
+          name: 'KevinLauncher-3.1.0-app.zip',
+          size: 10,
+          state: 'uploaded',
+          digest: 'sha256:' + 'c'.repeat(64)
+        }]
+      }
+    }, complete, { attempts: 5, delayMs: 10, wait })).rejects.toThrow('远端资产冲突')
+    expect(reads).toBe(1)
+  })
+
+  test('retries only missing assets after upload and accepts them with the exact digest', async () => {
+    const uploaded = {
+      name: 'KevinLauncher-3.1.0-app.zip',
+      size: 10,
+      state: 'uploaded',
+      digest: 'sha256:' + 'b'.repeat(64)
+    }
+    const responses = [draft, { ...draft, assets: [uploaded] }]
+    const waits: number[] = []
+    let reads = 0
+    const found = await retryMissingRead(async () => responses[reads++], complete, {
+      attempts: 3,
+      delayMs: 10,
+      wait: async (ms: number) => { waits.push(ms) }
+    })
+    expect(found).toEqual({ ...draft, assets: [uploaded] })
+    expect(reads).toBe(2)
+    expect(waits).toEqual([10])
   })
 })

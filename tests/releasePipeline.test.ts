@@ -297,6 +297,7 @@ test('frozen recovery uses the trusted main gate in a detached tag worktree', as
   expect(workflow).toContain("format('refs/tags/{0}', github.event.inputs['release-tag'])")
   expect(workflow).toContain('git worktree add --detach "$worktree" "$tag_ref"')
   expect(workflow).toContain('node "$GITHUB_WORKSPACE/scripts/release-source.mjs" gate "$GITHUB_WORKSPACE/release-source.json"')
+  expect(workflow).toContain("if: github.event_name != 'workflow_dispatch' || github.event.inputs['release-tag'] == ''")
   expect(workflow).not.toMatch(/GITHUB_REF\s*[:=]/)
   expect(workflow).not.toMatch(/GITHUB_SHA\s*[:=]/)
 })

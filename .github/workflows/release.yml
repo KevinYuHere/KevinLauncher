@@ -100,10 +100,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
+      # A corrected workflow cannot be loaded from an already frozen tag. The
+      # main recovery path publishes the original frozen batch only; it never
+      # retags, rebuilds, or replaces the frozen artifact.
       - name: Validate manual dispatch source
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -135,7 +139,7 @@ jobs:
               echo "::error::release-tag 只允许从 refs/heads/main 手动恢复时使用"
               exit 1
             fi
-            if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
               echo "::error::release-tag 必须是规范的 vX.Y.Z 正式标签"
               exit 1
             fi

@@ -118,6 +118,26 @@ export async function selectBatch(source, {
   return selected
 }
 
+// GitHub's release list can trail a successful draft creation by a short
+// interval. Retry only a read that the caller marks incomplete; a present but
+// mismatched draft must throw from `complete` so it is never retried as the
+// same batch. Reads never mutate assets.
+export async function retryMissingRead(read, complete, {
+  attempts = 5,
+  delayMs = 1000,
+  wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+} = {}) {
+  if (!Number.isSafeInteger(attempts) || attempts < 1 ||
+      !Number.isSafeInteger(delayMs) || delayMs < 0) {
+    throw new Error('发布列表重试参数无效')
+  }
+  for (let attempt = 1; ; attempt++) {
+    const value = await read()
+    if (complete(value) || attempt >= attempts) return value
+    await wait(delayMs)
+  }
+}
+
 export async function publishBatch(source, {
   dir = resolve(process.argv[4]),
   runId = process.env.RELEASE_RUN_ID,
@@ -167,14 +187,16 @@ export async function publishBatch(source, {
   let release = await loadRelease()
   if (!release) {
     gh('release', 'create', source.tag, '--verify-tag', '--draft', '--title', title, '--notes-file', notesFile)
-    release = await loadRelease()
+    release = await retryMissingRead(loadRelease, value => value !== undefined)
+    if (!release) throw new Error('创建草稿后发布列表未返回同名版本')
   }
   const missing = missingDraftAssets(release, assets, marker)
   if (!release.draft) {
     console.log('正式发布已完成，同一批资产保持原样')
   } else {
     for (const file of missing) gh('release', 'upload', source.tag, join(dir, file))
-    const checked = await loadRelease()
+    const checked = await retryMissingRead(loadRelease,
+      value => value !== undefined && missingDraftAssets(value, assets, marker).length === 0)
     if (!checked?.draft || missingDraftAssets(checked, assets, marker).length) throw new Error('草稿资产校验失败')
     await assertTag(source.tag, source.sha)
     gh('release', 'edit', source.tag, '--draft=false')
