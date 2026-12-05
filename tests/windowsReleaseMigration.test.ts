@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   assertMigratedAppearance,
+  assertRestartStableAppearance,
   assertStableFeatureIntroPolicy,
   assertStableMigrationJournal,
   assertStableMigrationPolicy,
@@ -126,6 +127,93 @@ describe('stable 3.1.0 Windows migration acceptance', () => {
     }, {
       version: '3.1.0', from: '2.0.5', policy
     })).toThrow('未完成')
+  })
+})
+
+function restartSnapshot() {
+  const base = snapshot()
+  return {
+    ...base,
+    apps: [{
+      ...base.apps[0],
+      wallpapers: [
+        { id: 'w0', file: 'w0.png', name: 'w0', depth: { settings: { mode: 'smart' } } },
+        { id: 'w1', file: 'w1.png', name: 'w1', depth: { settings: { mode: 'single' } } }
+      ],
+      wallpaperSettings: { strategy: 'loop', trigger: 'appSwitch', intervalMinutes: 30 },
+      wallpaperIndex: 0,
+      updatedAt: '2026-12-05T19:55:13.552Z'
+    }]
+  }
+}
+
+describe('stable 3.1.0 restart appearance acceptance', () => {
+  it('allows only the normal startup rotation of the selected wallpaper', () => {
+    const before = restartSnapshot()
+
+    expect(assertRestartStableAppearance(before, restartSnapshot())).toEqual(before)
+
+    const rotated = restartSnapshot()
+    rotated.apps[0].wallpaperIndex = 1
+    rotated.apps[0].updatedAt = '2026-12-05T19:55:15.280Z'
+    expect(assertRestartStableAppearance(before, rotated)).toBe(rotated)
+  })
+
+  it('still compares the HUD, theme, wallpaper sources, list, depth and strategy', () => {
+    const changes: Array<(value: ReturnType<typeof restartSnapshot>) => void> = [
+      value => { value.choice.global = 'official.classics' },
+      value => { value.apps[0].kevinHud.skin = 'official.classics' },
+      value => { value.apps[0].wallpapers[1].file = 'other.png' },
+      value => { value.apps[0].wallpapers[1].name = '改名' },
+      value => { value.apps[0].wallpapers[1].depth.settings.mode = 'smart' },
+      value => { value.apps[0].wallpaperSettings.strategy = 'random' },
+      value => { value.apps[0].wallpaperSettings.trigger = 'launcherStart' },
+      value => { value.apps[0].wallpapers.reverse() },
+      value => { value.settings.sceneAtmosphere = 'official.classics' }
+    ]
+    for (const change of changes) {
+      const before = restartSnapshot()
+      const after = restartSnapshot()
+      change(after)
+      expect(() => assertRestartStableAppearance(before, after)).toThrow()
+    }
+  })
+
+  it('requires the selected wallpaper index to stay inside the unchanged list', () => {
+    for (const index of [-1, 1.5, 2]) {
+      const before = restartSnapshot()
+      const after = restartSnapshot()
+      after.apps[0].wallpaperIndex = index
+      expect(() => assertRestartStableAppearance(before, after)).toThrow('壁纸序号')
+    }
+  })
+
+  it('does not excuse a selection or timestamp change without startup rotation', () => {
+    const before = restartSnapshot()
+    before.apps[0].wallpaperSettings.trigger = 'appLaunch'
+    const moved = restartSnapshot()
+    moved.apps[0].wallpaperSettings.trigger = 'appLaunch'
+    moved.apps[0].wallpaperIndex = 1
+    expect(() => assertRestartStableAppearance(before, moved)).toThrow('壁纸选择')
+
+    const touched = restartSnapshot()
+    touched.apps[0].wallpaperSettings.trigger = 'appLaunch'
+    touched.apps[0].updatedAt = '2026-12-05T19:55:15.280Z'
+    expect(() => assertRestartStableAppearance(before, touched)).toThrow('更新时间')
+  })
+
+  it('allows the no-op rotation timestamp but not a rolled-back clock', () => {
+    const single = restartSnapshot()
+    single.apps[0].wallpapers = [single.apps[0].wallpapers[0]]
+    single.apps[0].wallpaperIndex = 0
+    const touched = structuredClone(single)
+    touched.apps[0].updatedAt = '2026-12-05T19:55:15.280Z'
+    expect(assertRestartStableAppearance(single, touched)).toBe(touched)
+
+    const rolledBack = restartSnapshot()
+    rolledBack.apps[0].wallpaperIndex = 1
+    rolledBack.apps[0].updatedAt = '2026-12-05T19:55:00.000Z'
+    expect(() => assertRestartStableAppearance(restartSnapshot(), rolledBack)).toThrow('更新时间')
   })
 })
 

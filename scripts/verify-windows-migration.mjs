@@ -32,6 +32,8 @@ export const STABLE_FEATURE_INTRO_TITLES = Object.freeze([
 ])
 const STABLE_APPEARANCE_PACK = 'creators.signal-deck'
 const SWEEP_DIRECTIONS = new Set(['left', 'right', 'up', 'down'])
+/** Triggers that deliberately rotate the shown wallpaper on a real startup. */
+const STARTUP_ROTATION_TRIGGERS = new Set(['appSwitch', 'launcherStart', 'interval'])
 
 export function migrationParameterKey(packId, scope, id) {
   return [packId, scope, id].join('/')
@@ -212,6 +214,74 @@ export function assertSingleDepthWallpaper(config, wallpaper) {
   assert.equal(item.name, wallpaper.name, '迁移不得改写壁纸显示名')
   assert.equal(item.depth?.settings?.mode, 'single', '视频壁纸应落为单层景深')
   return item
+}
+
+function assertWallpaperIndex(app, label) {
+  const count = Array.isArray(app.wallpapers) ? app.wallpapers.length : 0
+  assert.ok(Number.isSafeInteger(app.wallpaperIndex) && app.wallpaperIndex >= 0,
+    `${label} 的当前壁纸序号无效`)
+  assert.ok(app.wallpaperIndex < Math.max(1, count),
+    `${label} 的当前壁纸序号超出壁纸列表`)
+}
+
+/**
+ * A real restart must preserve the migrated appearance, HUD, wallpaper
+ * sources/list/depth/rotation strategy and every other saved setting.
+ *
+ * The one permitted drift is the runtime selection: `appSwitch`,
+ * `launcherStart` and `interval` intentionally advance the shown wallpaper on
+ * each real startup, and the app store writes the generic `updatedAt` with that
+ * rotation. Those two fields are therefore excluded only for startup-rotation
+ * triggers; the selection must still point inside the unchanged wallpaper list,
+ * and every other trigger still has to keep both fields byte-identical.
+ */
+export function assertRestartStableAppearance(before, after) {
+  assert.ok(record(before) && record(after), '缺少重启前后的外观快照')
+  assert.deepEqual(after.choice, before.choice, '重启不得改变主题选择、HUD 或外观参数')
+  assert.deepEqual(after.settings, before.settings, '重启不得改变启动器设置')
+  assert.ok(Array.isArray(before.apps) && Array.isArray(after.apps), '缺少重启前后的应用快照')
+  assert.equal(after.apps.length, before.apps.length, '重启不得增删应用')
+
+  for (const [index, prior] of before.apps.entries()) {
+    const next = after.apps[index]
+    assert.ok(record(prior) && record(next), '重启前后的应用快照格式无效')
+    assert.equal(next.id, prior.id, '重启不得重排应用列表')
+    const label = `应用 ${prior.name ?? prior.id}`
+    const {
+      wallpaperIndex: priorIndex,
+      updatedAt: priorUpdatedAt,
+      ...priorRest
+    } = prior
+    const {
+      wallpaperIndex: nextIndex,
+      updatedAt: nextUpdatedAt,
+      ...nextRest
+    } = next
+
+    assert.deepEqual(nextRest, priorRest,
+      `重启不得改变${label}的壁纸来源/列表/景深/轮换策略或外观配置`)
+    assertWallpaperIndex(next, label)
+
+    const startupRotation = STARTUP_ROTATION_TRIGGERS.has(next.wallpaperSettings?.trigger)
+    if (!startupRotation) {
+      assert.equal(nextIndex, priorIndex, `重启不得改变${label}的壁纸选择`)
+      assert.equal(nextUpdatedAt, priorUpdatedAt, `重启不得改写${label}的更新时间`)
+      continue
+    }
+    // A no-op rotation (fewer than two wallpapers) still saves `updatedAt`, but
+    // cannot move the selection.
+    if (!Array.isArray(next.wallpapers) || next.wallpapers.length <= 1) {
+      assert.equal(nextIndex, priorIndex, `重启不得改变${label}的壁纸选择`)
+    }
+    if (nextUpdatedAt !== priorUpdatedAt) {
+      const from = Date.parse(priorUpdatedAt)
+      const to = Date.parse(nextUpdatedAt)
+      assert.ok(Number.isFinite(from) && Number.isFinite(to) && to >= from,
+        `重启后${label}的更新时间无效或回退`)
+    }
+  }
+
+  return after
 }
 
 export async function readJson(file) {
@@ -405,8 +475,8 @@ export async function runStableMigrationAcceptance(ui, {
   assert.equal((await current.run('window.api.listApps()')).length, appsBefore,
     '只完成核对、不勾选时不得自动添加游戏')
 
-  const afterAppearance = await appearanceSnapshot(current)
-  const migrated = assertMigratedAppearance(policy, afterAppearance, preserved)
+  const appliedAppearance = await appearanceSnapshot(current)
+  const migrated = assertMigratedAppearance(policy, appliedAppearance, preserved)
 
   const journalFile = join(dataDir, `upgrade-migration-${version}.json`)
   const journal = await readJson(journalFile)
@@ -419,6 +489,10 @@ export async function runStableMigrationAcceptance(ui, {
   const introProof = featureIntro ? await featureIntro.capture(current) : null
   if (receiptConsumed) await assertUpgradeReceiptConsumed(dataDir)
 
+  // Baseline after the introduction marker is confirmed: booting the normal UI
+  // legitimately advances an `appSwitch` / `launcherStart` / `interval`
+  // wallpaper once, and that write must not be blamed on the restart.
+  const afterAppearance = await appearanceSnapshot(current)
   const journalBytes = await readFile(journalFile)
   await current.close()
   current = await restart()
@@ -426,8 +500,7 @@ export async function runStableMigrationAcceptance(ui, {
   const restarted = await statusOf(current)
   assert.equal(restarted.active, false, '重启后不应再次进入 3.1.0 一次性任务')
   assert.equal(restarted.phase, 'complete', '重启后应保留已完成批次记录')
-  assert.deepEqual(await appearanceSnapshot(current), afterAppearance,
-    '重启不得改变已迁移的外观、HUD 或壁纸设置')
+  assertRestartStableAppearance(afterAppearance, await appearanceSnapshot(current))
   assert.deepEqual(await readFile(journalFile), journalBytes,
     '重启不得重写或回退已完成的升级日志')
   if (featureIntro) await featureIntro.restarted(current, introProof)
