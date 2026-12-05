@@ -1,13 +1,12 @@
-import { closeSync, createWriteStream, createReadStream, openSync, promises as fs } from 'fs'
-import { spawn } from 'child_process'
+import { createWriteStream, createReadStream, promises as fs } from 'fs'
 import { dirname, join } from 'path'
 import { pipeline } from 'stream/promises'
 import { setTimeout as wait } from 'timers/promises'
+import { extractZip } from '../update/zipAes'
 import { throttle } from './rateLimit'
 import { sha256File } from './hash'
 import { isPositiveFileSize, isSha256, matchesUpdateTransfer } from './appUpdateManifest'
 import { requireDiskSpace } from './diskSpace'
-import { windowsSystemPath } from './windowsSystem'
 
 /**
  * Downloading / unpacking the update payload of a new launcher version.
@@ -16,9 +15,10 @@ import { windowsSystemPath } from './windowsSystem'
  * - `downloadPayload` fetches it over several connections, keeping one `.partN`
  *   file per connection so an interrupted or **paused** download continues with
  *   an HTTP `Range` request instead of starting over.
- * - `extractPayload` unpacks it with Windows' bundled bsdtar and reports the
- *   progress by watching the staging directory grow. This step is what the UI
- *   shows as "install progress" and it is deliberately not pausable.
+ * - `extractPayload` unpacks it with the project's streaming ZIP extractor and
+ *   reports the progress by watching the staging directory grow. This step is
+ *   what the UI shows as "install progress" and it is deliberately not
+ *   pausable.
  */
 
 const USER_AGENT = 'KevinLauncher'
@@ -320,8 +320,15 @@ export async function downloadPayload(
 }
 
 /**
- * Unpacks `archive` into `destDir` with bsdtar, reporting progress as the
- * destination grows towards `expectedBytes`. Not cancellable by design.
+ * Unpacks `archive` into `destDir` with the project's streaming ZIP extractor,
+ * reporting progress as the destination grows towards `expectedBytes`. Not
+ * cancellable by design.
+ *
+ * Application payloads are produced by Windows `tar`, so every entry is rooted
+ * at `./`; `stripCurrentDirectory` accepts that layout while leaving the
+ * extractor's strict path validation in place. Extraction runs in-process, so
+ * the archive and staging paths and UTF-8 entry names never pass through a
+ * system code page or an external program's command line.
  */
 export async function extractPayload(
   archive: string,
@@ -344,39 +351,12 @@ export async function extractPayload(
   }, 500)
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      // Windows' bundled tar is a narrow-argv program: the CRT converts its
-      // command line through the active ANSI code page. An archive or staging
-      // path containing characters that code page cannot represent (a Chinese
-      // profile name on an English system, for example) reaches tar as '?' and
-      // it exits 1 before reading the ZIP. Feed the archive through an
-      // inherited file descriptor and make the staging directory the child's
-      // working directory, so no path travels through the narrow command line.
-      const input = openSync(archive, 'r')
-      let child
-      try {
-        child = spawn(windowsSystemPath('tar.exe'), ['-xf', '-'], {
-          cwd: destDir,
-          windowsHide: true,
-          stdio: [input, 'ignore', 'pipe']
-        })
-      } finally {
-        closeSync(input)
-      }
-      let stderr = ''
-      child.stderr.on('data', (chunk: Buffer) => {
-        if (stderr.length < 8 * 1024) stderr += chunk.toString('utf8')
-      })
-      child.on('error', reject)
-      child.on('exit', (code) => {
-        if (code === 0) {
-          resolve()
-          return
-        }
-        const detail = stderr.trim()
-        reject(new Error(`解压失败（tar 退出码 ${code}）${detail ? `：${detail}` : ''}`))
-      })
-    })
+    try {
+      await extractZip({ zipPath: archive, destDir, stripCurrentDirectory: true })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new Error(`解压失败：${detail}`)
+    }
     onProgress?.(expectedBytes, expectedBytes)
   } finally {
     finished = true

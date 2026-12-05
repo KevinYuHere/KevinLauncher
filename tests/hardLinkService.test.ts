@@ -98,7 +98,9 @@ describe('Sophon file index integration', () => {
     } finally {
       await fixture.close()
     }
-  })
+    // Windows CI spends several seconds on the local HTTP download plus native
+    // file-index and hard-link steps; keep this case well clear of the 5 s default.
+  }, 20_000)
 
   it('downloads and truncates previously linked files without changing their donor', async () => {
     const fixture = await startHoyoHttpFixture()

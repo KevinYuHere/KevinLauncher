@@ -224,21 +224,48 @@ describe('directorySize', () => {
   })
 })
 
-it.skipIf(process.platform !== 'win32')('extracts a verified ZIP using Windows tar when PATH omits system tools and the ANSI code page cannot encode the paths', async () => {
+it('extracts a verified ZIP without external tools when PATH omits system tools and the ANSI code page cannot encode the paths', async () => {
   const root = await tmp()
-  // Windows' tar converts its command line through the ANSI code page. A
-  // character no common code page can represent makes the regression fail
-  // deterministically even on a Chinese-locale development machine, while the
-  // Chinese destination still reflects real profile/install paths.
+  // No subprocess is involved, so the Chinese and emoji names never pass
+  // through a system code page. They still cover the original regression:
+  // PATH is reduced to the temporary root, and the nested entry exercises
+  // UTF-8 entry names.
   const archive = join(root, '更新 😀.zip'), destination = join(root, '程序 暂存 😀')
   await fs.writeFile(archive, zipSync({
     'content.txt': strToU8('payload'),
     '子目录/内容.txt': strToU8('nested')
   }))
-  vi.stubEnv('Path', root)
+  vi.stubEnv(process.platform === 'win32' ? 'Path' : 'PATH', root)
   try {
-    await extractPayload(archive, destination, 7)
+    const progress: [number, number][] = []
+    await extractPayload(archive, destination, 13, (transferred, total) => {
+      progress.push([transferred, total])
+    })
     expect(await fs.readFile(join(destination, 'content.txt'), 'utf8')).toBe('payload')
     expect(await fs.readFile(join(destination, '子目录', '内容.txt'), 'utf8')).toBe('nested')
+    expect(progress.at(-1)).toEqual([13, 13])
   } finally { vi.unstubAllEnvs() }
+})
+
+it('extracts the tar-style ./ application payload layout without external tools', async () => {
+  const root = await tmp()
+  const archive = join(root, '更新.zip'), destination = join(root, '程序 暂存')
+  await fs.writeFile(archive, zipSync({
+    './': new Uint8Array(0),
+    './package.json': strToU8('{"name":"kevin-launcher"}'),
+    './子目录/内容.txt': strToU8('nested')
+  }))
+  await extractPayload(archive, destination, 31)
+  expect(await fs.readFile(join(destination, 'package.json'), 'utf8'))
+    .toBe('{"name":"kevin-launcher"}')
+  expect(await fs.readFile(join(destination, '子目录', '内容.txt'), 'utf8')).toBe('nested')
+  expect((await fs.readdir(destination)).sort()).toEqual(['package.json', '子目录'])
+})
+
+it('rejects an invalid application archive without reporting success', async () => {
+  const root = await tmp()
+  const archive = join(root, 'broken.zip'), destination = join(root, 'broken')
+  await fs.writeFile(archive, Buffer.from('not a ZIP archive'))
+  await expect(extractPayload(archive, destination, 1)).rejects.toThrow(/解压失败/)
+  expect(await fs.readdir(destination)).toEqual([])
 })

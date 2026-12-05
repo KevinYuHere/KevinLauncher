@@ -39,6 +39,15 @@ interface ExtractBaseOptions {
   beforeExtract?: (bytes: number) => Promise<void>
   /** Called with cumulative extracted (uncompressed) bytes and the total. */
   onProgress?: (extracted: number, total: number) => void
+  /**
+   * Allow an archive written with an explicit current-directory prefix, as
+   * Windows `tar` produces for app payloads: skip the standalone `./` root
+   * directory and strip exactly one leading `./` (or `.\`) from every other
+   * entry before the normal strict path validation. Nested `././`, `..`,
+   * absolute and duplicate paths are still rejected. Off by default so game
+   * patch extraction stays strict.
+   */
+  stripCurrentDirectory?: boolean
 }
 
 export interface ExtractOptions extends ZipSourceOptions, ExtractBaseOptions {}
@@ -127,7 +136,12 @@ export async function extractZip(options: ExtractOptions): Promise<void> {
     for (const entry of archive.entries) {
       if (options.signal?.aborted) throw new Error('已取消')
       const directory = /[\\/]$/.test(entry.name)
-      const name = arknightsRelativePath(directory ? entry.name.slice(0, -1) : entry.name)
+      if (options.stripCurrentDirectory && /^\.[\\/]$/.test(entry.name)) continue
+      const relative = directory ? entry.name.slice(0, -1) : entry.name
+      const prefixless = options.stripCurrentDirectory
+        ? relative.replace(/^\.[\\/]/, '')
+        : relative
+      const name = arknightsRelativePath(prefixless)
       const key = name.toLowerCase()
       if (paths.has(key) && (!directory || !paths.get(key))) throw new Error('补丁包路径重复：' + name)
       paths.set(key, directory)
