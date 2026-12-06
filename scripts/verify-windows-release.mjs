@@ -1646,6 +1646,22 @@ async function verifyPublishedOverlay() {
   if (!beta && previous.manifest.version === '2.0.5' && previousInstaller.manifest.version === '2.0.5') {
     verifiedLegacyInstaller = previousFile
   }
+  const upgradeData = sandboxData('upgrade')
+  if (stableLightUpdate) {
+    // The modern installer seeds a newly selected empty data directory from the
+    // runner's currently registered DataDir. The fresh acceptance above owns
+    // and preserves that earlier profile, so start this overlay with a valid
+    // empty current profile; the installer keeps it instead of importing the
+    // previous fixture, and seedProfile below fills it as usual.
+    const migrations = await readFile(new URL('../src/main/services/appMigrations.ts', import.meta.url), 'utf8')
+    const configVersion = Number(migrations.match(/^export const CURRENT_VERSION = (\d+)$/m)?.[1])
+    assert.ok(Number.isSafeInteger(configVersion) && configVersion >= 1,
+      '无法从 appMigrations 读取当前配置版本')
+    await mkdir(upgradeData, { recursive: true })
+    await writeFile(join(upgradeData, 'config.json'),
+      JSON.stringify({ version: configVersion, apps: [], linkedLaunches: [] }) + '\n', { flag: 'wx' })
+    console.log('Seeded the 3.1.1 light-update source profile in ' + upgradeData)
+  }
   const { target: existing } = await install(previousFile, 'upgrade', previousInstaller.manifest.version)
   if (stableLightUpdate) {
     const sourceResources = join(existing, 'resources')
@@ -1663,7 +1679,7 @@ async function verifyPublishedOverlay() {
   }
   if (beta) await loadPublishedLegacyPayload(existing, previousInstaller, previous)
   const oldEntry = join(existing, windowsLayout.entry)
-  const data = sandboxData('upgrade')
+  const data = upgradeData
   const { fixture, history } = await seedProfile(existing, data, previous.manifest.version)
   const previousUi = await launchVerifiedLegacy({}, oldEntry)
   assert.equal(await previousUi.run('window.api.appVersion()'), previous.manifest.version)
