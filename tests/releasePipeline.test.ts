@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { assertCiRun, assertLocalReleaseBlockers, isMainRecoveryEvent, isReleaseSourceEvent } from '../scripts/release-source.mjs'
-import { betaPackageMetadata, copyBetaBuildInputs } from '../scripts/package-test.mjs'
+import { betaPackageMetadata, copyBetaBuildInputs, moveArtifact } from '../scripts/package-test.mjs'
 import { assertNoWallpaperHostInPayload, copyWallpaperHost } from '../scripts/verify-wallpaper-host.mjs'
 import { ensureWallpaperModelAssets } from '../scripts/prepare-wallpaper-models.mjs'
 import wallpaperAssets from '../src/shared/wallpaperModelAssets.json'
@@ -62,16 +62,17 @@ test('Beta stages a source archive without Git and leaves out local-only configu
   const root = await temp()
   const source = join(root, 'staged')
   const models = 'resources/wallpaper-models/'
-  const inputs = ['scripts', 'src', models + 'licenses', models + 'stale', 'shell/out', 'tests', 'theme-sdk']
+  const inputs = ['.github/workflows', 'scripts', 'src', models + 'licenses', models + 'stale', 'shell/out', 'tests', 'theme-sdk']
   for (const input of inputs) await fs.mkdir(join(root, input), { recursive: true })
   const files = [
+    '.github/workflows/release.yml',
     'electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts',
     'theme-policy.json', 'tsconfig.test.json', 'shell/out/main.js', 'theme-sdk/official.classics.kltheme',
     ...Object.keys(wallpaperAssets).map(name => models + name),
     ...['Apache-2.0.txt', 'NOTICE.md', 'ONNX-Runtime-MIT.txt', 'ONNX-Runtime-ThirdPartyNotices.txt'].map(name => models + 'licenses/' + name)
   ]
   const oldResources = ['subject.onnx', 'fill-gpu.onnx', 'fill-cpu.onnx.old.part', 'ort.old.mjs', 'stale/fill-gpu.onnx', 'licenses/stale.txt']
-  const omitted = ['src/.env.local', 'scripts/verify.ps1', 'tests/integration.log', 'notes.md', ...oldResources.map(name => models + name)]
+  const omitted = ['.github/workflows/ci.yml', 'src/.env.local', 'scripts/verify.ps1', 'tests/integration.log', 'notes.md', ...oldResources.map(name => models + name)]
   for (const file of [...files, ...omitted]) await fs.writeFile(join(root, file), file)
   await copyBetaBuildInputs(root, source)
   for (const file of files) expect(await fs.readFile(join(source, file), 'utf8')).toBe(file)
@@ -88,9 +89,9 @@ test('Beta stages a source archive without Git and leaves out local-only configu
 
 test('Beta staging includes only the shipped packs and no retired Frostcrown archive', async () => {
   const root = await temp()
-  for (const dir of ['scripts', 'src', 'resources', 'shell', 'tests'])
+  for (const dir of ['.github/workflows', 'scripts', 'src', 'resources', 'shell', 'tests'])
     await fs.mkdir(join(root, dir), { recursive: true })
-  for (const file of ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts'])
+  for (const file of ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts', '.github/workflows/release.yml'])
     await fs.writeFile(join(root, file), file)
   await fs.cp(join(process.cwd(), 'theme-sdk'), join(root, 'theme-sdk'), { recursive: true })
   const source = join(root, 'staged')
@@ -101,6 +102,31 @@ test('Beta staging includes only the shipped packs and no retired Frostcrown arc
   expect(names).not.toContain('official.frostcrown.kltheme')
   expect(names).not.toContain('official.frostcrown')
 }, 30_000)
+
+test('Beta artifacts fall back to copying when the source staging directory is on another volume', async () => {
+  const base = await temp()
+  const source = join(base, 'source')
+  await fs.mkdir(join(source, 'win-unpacked'), { recursive: true })
+  await fs.writeFile(join(source, 'installer.exe'), 'installer')
+  await fs.writeFile(join(source, 'win-unpacked', 'app.exe'), 'app')
+  const crossVolume = async (): Promise<void> => {
+    const error = new Error('cross-device link') as NodeJS.ErrnoException
+    error.code = 'EXDEV'
+    throw error
+  }
+  await moveArtifact(join(source, 'installer.exe'), join(base, 'installer.exe'), crossVolume)
+  await moveArtifact(join(source, 'win-unpacked'), join(base, 'win-unpacked'), crossVolume)
+  expect(await fs.readFile(join(base, 'installer.exe'), 'utf8')).toBe('installer')
+  expect(await fs.readFile(join(base, 'win-unpacked', 'app.exe'), 'utf8')).toBe('app')
+  await expect(fs.access(join(source, 'installer.exe'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(fs.access(join(source, 'win-unpacked'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(moveArtifact(join(base, 'installer.exe'), join(base, 'blocked.exe'), async () => {
+    const error = new Error('denied') as NodeJS.ErrnoException
+    error.code = 'EACCES'
+    throw error
+  })).rejects.toMatchObject({ code: 'EACCES' })
+  expect(await fs.readFile(join(base, 'installer.exe'), 'utf8')).toBe('installer')
+})
 
 test('a cold build uses the frozen repository subject model and catches damaged or missing source', async () => {
   const root = await temp()

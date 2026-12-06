@@ -20,12 +20,13 @@ import {
   type LaunchMethod,
   type NewAppEntry
 } from '@shared/types'
-import { currentWallpaper, defaultLaunchMethod, isVideoFile } from '@shared/appEntry'
+import { currentWallpaper, isVideoFile } from '@shared/appEntry'
 import { normalizeLauncherFontFamily } from '@shared/launcherFonts'
 import { ADDONS } from '../addons/registry'
 import { AppStore } from '../services/appStore'
 import { copyAppAppearance } from '../services/copyAppAppearance'
 import { coalescedSave } from '../services/coalescedSave'
+import { applyImportedAppIcon } from '../services/discoveredGameIcons'
 import type { KevinHudConfig } from '@shared/kevinHud'
 import type { AppearanceCopyGroup } from '@shared/types'
 import { applyAutoTheme } from '../services/accent'
@@ -163,12 +164,9 @@ export function registerAppsIpc(): void {
     const created = await AppStore.mutate(async (store) => {
       store.apps.push(entry)
       if (methods[0].targetPath) {
-        try {
-          const image = await app.getFileIcon(methods[0].targetPath, { size: 'large' })
-          if (!image.isEmpty()) entry.iconFile = await IconStore.savePng(image.toPNG())
-        } catch {
-          /* icon extraction is best-effort */
-        }
+        // Use the actual game icon extracted from the verified discovered game
+        // root; every other app keeps the normal shell extraction.
+        await applyImportedAppIcon(entry)
       }
       try {
         const wallpaper = await getDesktopWallpaper()
@@ -316,13 +314,9 @@ export function registerAppsIpc(): void {
 
   handleIpc('apps:resetIcon', (_e, appId: string) =>
     changeApp(appId, async (entry) => {
-      const target = defaultLaunchMethod(entry)?.targetPath
-      if (!target) {
-        entry.iconFile = null
-        return
-      }
-      const image = await app.getFileIcon(target, { size: 'large' })
-      entry.iconFile = image.isEmpty() ? null : await IconStore.savePng(image.toPNG())
+      // Reset means the launcher-supplied default: extract from the verified
+      // actual game root for the known games, otherwise keep the shell icon.
+      await applyImportedAppIcon(entry)
     })
   )
 

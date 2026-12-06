@@ -65,6 +65,18 @@ export interface KevinHudWindowPort {
 export interface KevinHudRuntimeIdentity {
   key: string
   confirmed: boolean
+  /**
+   * Stable identity of one tracked launch. A newer launch of the same app has
+   * a different token, so its presence must never be mistaken for the earlier
+   * session's game. Missing keeps the legacy key-only behavior.
+   */
+  token?: number | null
+  /**
+   * Runtime still presents the launch as starting. Once it is false without a
+   * confirmed process, the HUD has nothing left to monitor even if Runtime
+   * keeps the lineage for a possible slow hand-off.
+   */
+  starting?: boolean
 }
 
 /** A read/subscribe view of the existing Runtime, injected to avoid a cycle. */
@@ -127,6 +139,12 @@ export interface KevinHudLaunchInput {
   /** Runtime key that owns this launch: the app id or `linked:<id>`. */
   runtimeKey: string
   appName: string
+  /**
+   * Stable Runtime token of this exact launch. It is captured when the ticket
+   * is prepared and carried into the session so a stale ticket cannot adopt a
+   * newer launch of the same app.
+   */
+  launchToken?: number | null
   /** The app's persisted HUD settings; normalized into an independent snapshot. */
   config: KevinHudConfig
   iconUrl?: string | null
@@ -196,6 +214,7 @@ type DisplayPhase = 'new' | 'announce' | 'monitor' | 'exit'
 
 interface Presentation {
   runtimeKey: string | null
+  launchToken: number | null
   appName: string
   config: KevinHudConfig
   metrics: readonly KevinHudMetric[]
@@ -220,6 +239,10 @@ interface HudSession {
   values: KevinHudMetricValues
   /** Runtime has seen this key at least once (confirmed or wrapper). */
   observed: boolean
+  /** Runtime once reported a verified game process for this launch. */
+  confirmed: boolean
+  /** Identity of this launch; a different Runtime token is another launch. */
+  launchToken: number | null
   ended: boolean
   ready: Promise<void>
   phase: DisplayPhase
@@ -237,6 +260,13 @@ interface HudSession {
   hiddenByHotkey: boolean
   hotkeyFailed: boolean
   everShown: boolean
+}
+
+interface RuntimePresence {
+  confirmed: boolean
+  token: number | null
+  /** Missing Runtime field keeps the legacy "present means waiting" behavior. */
+  starting: boolean
 }
 
 interface PreviewState {
@@ -296,6 +326,10 @@ function presentationWithConfig(
   }
 }
 
+function launchToken(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
 function clonePresentation(
   appName: unknown,
   config: unknown,
@@ -306,7 +340,8 @@ function clonePresentation(
   nativeBrand: unknown,
   appParams: unknown,
   runtimeKey: string | null,
-  absorbLauncher: unknown
+  absorbLauncher: unknown,
+  token: unknown = null
 ): Presentation | null {
   const normalizedAppName = optionalText(appName)
   if (!normalizedAppName) return null
@@ -316,6 +351,7 @@ function clonePresentation(
     : null
   return {
     runtimeKey,
+    launchToken: launchToken(token),
     appName: normalizedAppName,
     config: normalized,
     metrics: normalized.metrics,
@@ -371,6 +407,12 @@ export class KevinHudLifecycle {
   private hotkeyExitSession: HudSession | null = null
   /** Real session whose reverse exit is in flight, even after `current` clears. */
   private exitingRuntimeKey: string | null = null
+  /**
+   * Absorbing preparations that still own the launcher (departure animation).
+   * A finalize for a session that never painted waits for these so its restore
+   * cannot run before the controller has finished collapsing the window.
+   */
+  private readonly pendingAbsorbPreparations = new Set<Promise<void>>()
   private pendingFinalize = false
   private pendingFinalizeConfig: KevinHudConfig | null = null
   private pendingFinalizeEligible = false
@@ -409,7 +451,8 @@ export class KevinHudLifecycle {
         input.nativeBrand,
         input.appParams,
         runtimeKey,
-        input.absorbLauncher
+        input.absorbLauncher,
+        input.launchToken
       )
     } catch (error) {
       this.report(`could not normalize launch request (${this.errorText(error)})`)
@@ -475,6 +518,8 @@ export class KevinHudLifecycle {
       presentation: prepared.presentation,
       values: {},
       observed: false,
+      confirmed: false,
+      launchToken: prepared.presentation.launchToken,
       ended: false,
       // Preparation runs only for the paths above; with absorption off the
       // controller must not touch the launcher while it resolves the hint.
@@ -493,6 +538,15 @@ export class KevinHudLifecycle {
       hiddenByHotkey: false,
       hotkeyFailed: false,
       everShown: false
+    }
+    if (session.presentation.absorbLauncher) {
+      const preparation = session.ready
+      const release = (): void => {
+        this.pendingAbsorbPreparations.delete(preparation)
+        this.flushPendingFinalize()
+      }
+      this.pendingAbsorbPreparations.add(preparation)
+      void preparation.then(release, release)
     }
     this.sessions.set(session.id, session)
     this.syncRuntimeSubscription()
@@ -520,7 +574,8 @@ export class KevinHudLifecycle {
         input.nativeBrand,
         input.appParams,
         null,
-        true
+        true,
+        null
       )
     } catch (error) {
       this.report(`could not normalize preview (${this.errorText(error)})`)
@@ -725,6 +780,7 @@ export class KevinHudLifecycle {
     this.pendingFinalizeConfig = null
     this.pendingFinalizeEligible = false
     this.pendingFinalizeAbsorbed = false
+    this.pendingAbsorbPreparations.clear()
     this.lastShownRealConfig = null
     this.lastShownAbsorbLauncher = false
     for (const session of this.sessions.values()) this.pausePresentation(session)
@@ -1103,12 +1159,22 @@ export class KevinHudLifecycle {
       return
     }
     this.pendingFinalize = true
-    const shownConfig = session.everShown ? session.presentation.config : this.lastShownRealConfig
-    this.pendingFinalizeConfig = shownConfig ?? session.presentation.config
-    this.pendingFinalizeEligible = this.pendingFinalizeEligible || session.everShown || !!shownConfig
+    // A session that never painted owns no restore decision yet; its own
+    // absorbing preparation (if any) marks the finalize below. Do not inherit
+    // an older session's launcher state, which could otherwise restore the
+    // launcher for an unrelated launch that never absorbed it.
+    this.pendingFinalizeConfig = session.presentation.config
+    this.pendingFinalizeEligible = this.pendingFinalizeEligible || session.everShown
     this.pendingFinalizeAbsorbed = session.everShown
       ? session.presentation.absorbLauncher
-      : this.lastShownAbsorbLauncher
+      : false
+    if (!session.everShown && session.presentation.absorbLauncher) {
+      // The controller may still be collapsing the launcher for this launch.
+      // `flushPendingFinalize` waits for that preparation before restoring, so
+      // a preview/lock path that skips the reverse exit is covered as well.
+      this.pendingFinalizeEligible = true
+      this.pendingFinalizeAbsorbed = true
+    }
     if (this.preview) return
     if (!this.isEnvironmentActive) {
       this.hideWindow(true)
@@ -1211,7 +1277,8 @@ export class KevinHudLifecycle {
       !this.pendingFinalize ||
       this.exitInFlight ||
       this.previewExitInFlight ||
-      this.hotkeyExitInFlight
+      this.hotkeyExitInFlight ||
+      this.pendingAbsorbPreparations.size > 0
     ) {
       return
     }
@@ -1384,23 +1451,54 @@ export class KevinHudLifecycle {
       this.report(`could not read Runtime state; keeping the HUD session (${this.errorText(error)})`)
       return
     }
-    const present = new Map<string, boolean>()
+    const present = new Map<string, RuntimePresence>()
     for (const identity of identities) {
       if (!identity || typeof identity.key !== 'string') continue
-      present.set(identity.key, (present.get(identity.key) ?? false) || identity.confirmed === true)
+      const token = launchToken(identity.token)
+      const previous = present.get(identity.key)
+      present.set(identity.key, {
+        confirmed: (previous?.confirmed ?? false) || identity.confirmed === true,
+        token: previous?.token ?? token,
+        // If any duplicate still presents as starting, keep waiting.
+        starting: previous ? previous.starting || identity.starting !== false : identity.starting !== false
+      })
     }
     const ended: HudSession[] = []
     for (const session of this.sessions.values()) {
       const key = session.presentation.runtimeKey
       if (key === null) continue
-      if (present.has(key)) {
-        session.observed = true
+      const runtime = present.get(key)
+      if (!runtime) {
+        // A launch that Runtime has not reported yet may still be starting.
+        // With a known launch token, an absent entry is proof that this exact
+        // launch was settled (or replaced) even if the HUD never observed it.
+        if (!session.observed && session.launchToken === null) continue
+        this.sessions.delete(session.id)
+        session.ended = true
+        ended.push(session)
         continue
       }
-      // A launch that Runtime has not reported yet may still be starting.
-      // Once it was observed, disappearance means Runtime settled it as gone.
-      // An unconfirmed wrapper that is still present above keeps waiting.
-      if (!session.observed) continue
+      // A newer launch of the same app owns this key now. This old session
+      // must end without adopting the newer launch's process identity.
+      if (session.launchToken !== null && runtime.token !== null &&
+          runtime.token !== session.launchToken) {
+        this.sessions.delete(session.id)
+        session.ended = true
+        ended.push(session)
+        continue
+      }
+      session.observed = true
+      if (session.launchToken === null && runtime.token !== null) {
+        session.launchToken = runtime.token
+      }
+      if (runtime.confirmed) {
+        session.confirmed = true
+        continue
+      }
+      // A confirmed session waits for Runtime to remove it. An unconfirmed one
+      // has no game process: once Runtime's bounded starting presentation also
+      // ends, the HUD must not stay open while a slow hand-off is still watched.
+      if (session.confirmed || runtime.starting) continue
       this.sessions.delete(session.id)
       session.ended = true
       ended.push(session)

@@ -235,15 +235,9 @@ export default function App(): ReactElement {
   // Genuine first-use lookup. `undefined` = still checking, null = not applicable.
   const [bootDiscovery, setBootDiscovery] = useState<BootDiscoveryState | null | undefined>(undefined)
   const bootDiscoveryActive = bootDiscovery?.active === true
-  // A running game still pauses the heavy continuous decoration while the
-  // launcher is in the background, but it must not latch off the wallpaper
-  // depth or the scene atmosphere: those are the launcher's current visual
-  // identity and resume whenever the launcher itself is frontmost again.
-  const gameRunning = running.some(({ appId, confirmed }) =>
-    confirmed !== false && apps.some((entry) => entry.id === appId && entry.addonId))
-  const visualActivity = useVisualActivity(gameRunning)
-  const visible = visualActivity.active
-  const presentationActive = visualActivity.presentation
+  // Continuous decoration, wallpaper depth and scene atmosphere share one
+  // launcher-owned gate, so returning restores them even while a game runs.
+  const visible = useVisualActivity()
   const { launchFx, playLaunchFx, finishLaunchFx, handOff } = useKevinHudLaunch({
     visible,
     commit: (runtimeKey, reducedMotion) =>
@@ -1838,7 +1832,7 @@ export default function App(): ReactElement {
         />
       )}
       <ParallaxWallpaper onBackdrop={setDepthBackdrop} wallpaper={wallpaper} defaults={current?.wallpaperSettings?.parallax}
-        width={winSize.w} height={winSize.h} dpr={winSize.dpr} active={presentationActive} blur={bgDisplay?.blur ?? 0} />
+        width={winSize.w} height={winSize.h} dpr={winSize.dpr} active={visible} blur={bgDisplay?.blur ?? 0} />
       <div className="bg-scrim" style={{ opacity: bgDisplay ? bgDisplay.dim / 100 : 1 }} />
       {bgDisplay && <div className="bg-dim" style={{ opacity: (bgDisplay.dim / 100) * 0.7 }} />}
       <div className="app-anim" ref={animRef}>
@@ -2012,7 +2006,7 @@ export default function App(): ReactElement {
         nativeBrand={current?.themeColor ?? null}
         manualMaterial={effectiveClassicGlass(current?.glass, themeLibrary).material !== 'blur'} />
       <SceneAtmosphereLayer
-        active={presentationActive}
+        active={visible}
         selection={launcherSettings.sceneAtmosphere}
         brand={current?.themeColor ?? null}
       />

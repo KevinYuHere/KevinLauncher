@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  FEVER_REGISTRY_ENUMERATION,
   GAME_REGISTRY_SERIALIZATION,
   UNINSTALL_REGISTRY_ENUMERATION,
   parseGameRegistryCandidates,
@@ -65,6 +66,45 @@ ${GAME_REGISTRY_SERIALIZATION}
       { game: 'arknights', path: 'D:\\鹰角\\方舟' },
       { game: 'endfield', path: 'C:\\官方启动器', launcher: 'hypergryph' },
       { game: 'genshin', path: 'D:\\自定义 库' }
+    ])
+  })
+  it('reads only exact FeverGames dwrg.exe install roots for Identity V', async () => {
+    const output = await runPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+$rows = New-Object System.Collections.Generic.List[object]
+function Add-Row([string]$game, $path) {
+  if ($path -is [string]) {
+    $value = $path.Trim()
+    if ($value.Length -gt 0) {
+      $rows.Add([pscustomobject]@{ game = $game; path = $value })
+    }
+  }
+}
+$keys = @(
+  [pscustomobject]@{ Values = @{ RunningProcessName = 'dwrg.exe'; LastInstallPath = 'D:\dwrg' } },
+  [pscustomobject]@{ Values = @{ RunningProcessName = 'dwrg_repair.exe'; LastInstallPath = 'D:\repair' } },
+  [pscustomobject]@{ Values = @{ RunningProcessName = 'DWIN.EXE'; LastInstallPath = 'D:\not-idv' } },
+  [pscustomobject]@{ Values = @{ RunningProcessName = 'dwrg.exe'; LastInstallPath = 'E:\第五人格' } }
+)
+foreach ($key in $keys) {
+  $key | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
+    param($name)
+    $this.Values[$name]
+  }
+  $key | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+}
+function Get-ChildItem {
+  [CmdletBinding()]
+  param([string]$LiteralPath)
+  if ($LiteralPath -eq 'HKCU:\Software\FeverGames\FeverGamesInstaller\game') { return $keys }
+  return @()
+}
+${FEVER_REGISTRY_ENUMERATION}
+${GAME_REGISTRY_SERIALIZATION}
+`, { timeout: 20_000 })
+    expect(parseGameRegistryCandidates(output)).toEqual([
+      { game: 'identityv', path: 'D:\\dwrg' },
+      { game: 'identityv', path: 'E:\\第五人格' }
     ])
   })
   it('runs in Windows PowerShell 5.1', async () => {

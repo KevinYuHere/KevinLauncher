@@ -446,6 +446,12 @@ export interface StopResult {
 
 export interface RunningApp {
   appId: string
+  /**
+   * Stable identity of this specific tracked launch. A relaunch of the same app
+   * gets a new value even when its PID is the same or its start timestamp is
+   * equal, so consumers never attach an older session to the newer process.
+   */
+  launchToken?: number
   rootPid: number | null
   elevated: boolean
   startedAt: string

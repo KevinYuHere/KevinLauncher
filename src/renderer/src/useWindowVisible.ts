@@ -15,8 +15,6 @@ export function useWindowVisible(): boolean {
 }
 
 export interface VisualActivityState {
-  /** Any game tracked by the launcher is running. */
-  gameRunning: boolean
   /** The document is not hidden (covers minimize and tray). */
   windowVisible: boolean
   /**
@@ -29,36 +27,19 @@ export interface VisualActivityState {
 }
 
 /**
- * Power-saving gate for the launcher's continuous decoration.
+ * Single power-saving gate for the launcher's continuous decoration.
  *
- * A running game, a hidden/minimized/tray window, focus loss, a locked screen
- * or sleep suspend video playback, CSS animations and SMIL. Heavy theme
- * surfaces stay paused while a game runs in the background, as before.
+ * The launcher's own visibility and foreground state are authoritative: video
+ * playback, CSS animations, SMIL, wallpaper depth and scene atmosphere pause
+ * when the window is hidden, minimized, in the tray, unfocused, locked or the
+ * system is suspended. A tracked game still running in the background must not
+ * pause a foreground launcher.
  */
 export function shouldPauseVisuals(state: VisualActivityState): boolean {
-  return !state.windowVisible || !state.windowForeground || state.gameRunning
-}
-
-/**
- * The wallpaper depth and scene atmosphere are the launcher's current visual
- * identity, not disposable decoration. They only pause when the launcher is
- * actually not frontmost: hidden/minimized/tray, focus loss, lock or sleep.
- * A game still running in the background is intentionally not a trigger, so
- * returning to the launcher restores the selected depth and atmosphere (and
- * their pointer response) even before that game exits.
- */
-export function shouldPausePresentation(state: VisualActivityState): boolean {
   return !state.windowVisible || !state.windowForeground
 }
 
-export interface VisualActivity {
-  /** All continuous visuals (CSS animation, video, shaders, decoration). */
-  active: boolean
-  /** Wallpaper depth + scene atmosphere only. */
-  presentation: boolean
-}
-
-export function useVisualActivity(gameRunning: boolean): VisualActivity {
+export function useVisualActivity(): boolean {
   const visible = useWindowVisible()
   const [foreground, setForeground] = useState(true)
 
@@ -106,13 +87,5 @@ export function useVisualActivity(gameRunning: boolean): VisualActivity {
   // and the wallpaper video by App.tsx.
   useLayoutEffect(() => installVisualPause(), [])
 
-  const state = {
-    gameRunning,
-    windowVisible: visible,
-    windowForeground: foreground
-  }
-  return {
-    active: !shouldPauseVisuals(state),
-    presentation: !shouldPausePresentation(state)
-  }
+  return !shouldPauseVisuals({ windowVisible: visible, windowForeground: foreground })
 }

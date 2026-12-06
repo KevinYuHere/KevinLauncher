@@ -251,6 +251,41 @@ describe('Windows process observation', () => {
     }
   })
 
+  it('gives every tracked launch a new identity token, including an immediate relaunch', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(at)
+    let processes: ProcessIdentity[] = []
+    const runtime = new Runtime({
+      snapshot: vi.fn(async () => processes),
+      dispose: vi.fn(async () => {})
+    })
+    try {
+      runtime.start('quick', 1000, false, [], true, { requestedAt: at, rootExecutable: PATH })
+      const first = runtime.list()[0]
+      expect(first.launchToken).toBeTypeOf('number')
+      // The game closed before it ever appeared.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(runtime.list()).toEqual([])
+
+      // Its PID was reused by an unrelated process. The relaunch must not
+      // inherit the old token even when the start timestamp and PID happen to
+      // be identical.
+      processes = [item(1000, 1, 'D:\\Other\\other.exe', at + 1)]
+      runtime.start('quick', 1000, false, [], true, {
+        requestedAt: at,
+        spawnedAt: at,
+        rootExecutable: PATH
+      })
+      const second = runtime.list()[0]
+      expect(second.launchToken).toBeTypeOf('number')
+      expect(second.launchToken).not.toBe(first.launchToken)
+      expect(second.startedAt).toBe(first.startedAt)
+    } finally {
+      await runtime.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not replace a confirmed game with a duplicate launch request', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(at)
@@ -569,12 +604,11 @@ describe('Windows process observation', () => {
     }
   })
 
-  it('slows the scan once a tracked game is confirmed, then resumes fast after it exits', async () => {
+  it('keeps the normal scan cadence in the foreground even with a confirmed game, and slows when backgrounded', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(at)
     const game = item(1000, 1, PATH, at)
-    let alive = true
-    const snapshot = vi.fn(async () => (alive ? [game] : []))
+    const snapshot = vi.fn(async () => [game])
     const runtime = new Runtime({ snapshot, dispose: async () => {} })
     try {
       runtime.start('game', game.pid, false, [], true, { requestedAt: at, rootExecutable: PATH }, 'genshin')
@@ -582,20 +616,20 @@ describe('Windows process observation', () => {
       expect(runtime.list()).toMatchObject([{ appId: 'game', confirmed: true }])
       expect(snapshot).toHaveBeenCalledOnce()
 
+      // The game keeps running in the background while the user is back in the
+      // launcher: foreground polling must stay at the normal cadence.
       await vi.advanceTimersByTimeAsync(FOREGROUND_POLL_INTERVAL_MS)
-      expect(snapshot).toHaveBeenCalledOnce()
+      expect(snapshot).toHaveBeenCalledTimes(2)
 
-      runtime.start('next', 2000, false, [], true, {
-        requestedAt: Date.now(), rootExecutable: PATH, indirect: true
-      })
-      await vi.advanceTimersByTimeAsync(0)
+      runtime.setForeground(false)
+      await vi.advanceTimersByTimeAsync(FOREGROUND_POLL_INTERVAL_MS)
       expect(snapshot).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(BACKGROUND_POLL_INTERVAL_MS - FOREGROUND_POLL_INTERVAL_MS)
       expect(snapshot).toHaveBeenCalledTimes(3)
 
-      alive = false
-      await vi.advanceTimersByTimeAsync(BACKGROUND_POLL_INTERVAL_MS)
-      expect(runtime.list()).toMatchObject([{ appId: 'next', confirmed: false }])
+      runtime.setForeground(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(snapshot).toHaveBeenCalledTimes(4)
       await vi.advanceTimersByTimeAsync(FOREGROUND_POLL_INTERVAL_MS)
       expect(snapshot).toHaveBeenCalledTimes(5)
     } finally {

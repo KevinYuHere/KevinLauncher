@@ -136,7 +136,8 @@ foreach ($root in $hypRoots) {
  * its launcher is found from `install_root.flag`/the fixed installer roots
  * instead. Any uninstall entry named `第五人格`/`Identity V` is treated only as
  * a candidate game root and must still pass the `dwrg.exe` + idv-login marker
- * verification in the discovery service.
+ * verification in the discovery service. Exact FeverGames install metadata is
+ * read separately for the same reason.
  */
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
@@ -233,6 +234,33 @@ foreach ($root in $roots) {
 }
 `
 
+/**
+ * Exact game-install metadata written by the public FeverGames installer and
+ * read by idv-login v6.3.4-stable (`_read_fever_games_registry`). Only the
+ * Identity V process name is accepted, and the installation root is still
+ * re-verified by discovery (`dwrg.exe` + `.idv-login-installation.json`).
+ *
+ * This is a fixed, bounded key list; no other registry keys or game paths are
+ * read. The public project records this location for imported Fever installs:
+ * https://github.com/KKeygen/idv-login/blob/v6.3.4-stable/src/gamemgr.py
+ */
+export const FEVER_REGISTRY_ENUMERATION = String.raw`
+$feverRoot = 'HKCU:\Software\FeverGames\FeverGamesInstaller\game'
+foreach ($key in @(Get-ChildItem -LiteralPath $feverRoot -ErrorAction SilentlyContinue)) {
+  try {
+    $process = ([string]$key.GetValue('RunningProcessName')).Trim()
+    if ($process -ine 'dwrg.exe') { continue }
+    $install = $key.GetValue('LastInstallPath')
+    Add-Row 'identityv' $install
+  } catch {
+    # A key can disappear or become unreadable during enumeration.
+    continue
+  } finally {
+    $key.Dispose()
+  }
+}
+`
+
 /** DisplayIcon is a local file and optional signed resource index, never a command line. */
 function registryIconDirectory(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 32_767 || value.includes('\0')) return
@@ -279,7 +307,8 @@ export function parseGameRegistryCandidates(raw: string): RegistryGameCandidate[
 /** Read registry candidates. The caller decides how failures are surfaced. */
 export async function readGameRegistryCandidates(): Promise<RegistryGameCandidate[]> {
   try {
-    const script = SCRIPT + HYP_REGISTRY_ENUMERATION + UNINSTALL_REGISTRY_ENUMERATION + GAME_REGISTRY_SERIALIZATION
+    const script = SCRIPT + HYP_REGISTRY_ENUMERATION + UNINSTALL_REGISTRY_ENUMERATION +
+      FEVER_REGISTRY_ENUMERATION + GAME_REGISTRY_SERIALIZATION
     const output = await runPowerShell(script, { systemOnly: true, timeout: 20_000, maxBuffer: 2 * 1024 * 1024 })
     return parseGameRegistryCandidates(output)
   } catch (error) {

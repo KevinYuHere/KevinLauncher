@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { isSemVerVersion, migrationRelease } = require('../src/shared/version.ts')
+const { compareVersions, isSemVerVersion, migrationRelease } = require('../src/shared/version.ts')
 
 /**
  * Select the migration recipe a build must embed for `version`.
@@ -22,7 +22,7 @@ const { isSemVerVersion, migrationRelease } = require('../src/shared/version.ts'
  * appearance/discovery/wallpaper introduction through the shared fallback.
  */
 
-const OPERATIONS = new Set(['appearance', 'wallpapers', 'discover-games'])
+const OPERATIONS = new Set(['appearance', 'wallpapers', 'discover-games', 'repair-game-icons'])
 const SWEEP_DIRECTIONS = new Set(['left', 'right', 'up', 'down'])
 const THEME_ID = /^(?:[a-z][a-z0-9-]{0,31}\.)+[a-z][a-z0-9-]{0,31}$/
 const RECIPE_DIRECTORY = path.join('resources', 'release-migrations')
@@ -80,6 +80,10 @@ function readPolicy(file) {
   if (parsed.schema !== 1 && parsed.schema !== 2 && parsed.schema !== 3) {
     fail(file, '的 schema 无效')
   }
+  if (parsed.baseline !== undefined &&
+      (parsed.schema !== 3 || !isSemVerVersion(parsed.baseline))) {
+    fail(file, '的依赖批次无效')
+  }
   const operations = parsed.operations
   if (!Array.isArray(operations) || operations.length === 0 ||
       new Set(operations).size !== operations.length ||
@@ -133,6 +137,38 @@ function assertStableIntroduction(file, policy) {
   }
 }
 
+/**
+ * A patch recipe may depend on one earlier exact signed recipe instead of
+ * duplicating its appearance/wallpaper definitions. The dependency is resolved
+ * at runtime from the statically imported 3.1.0 batch; packaging still proves
+ * the file exists and is the exact stable introduction.
+ */
+function assertBaseline(file, policy, version, directory) {
+  const baseline = policy.baseline
+  if (baseline === undefined) return
+  if (!isSemVerVersion(baseline) || migrationRelease(baseline) !== baseline ||
+      compareVersions(baseline, version) >= 0) {
+    fail(file, `的依赖批次 ${baseline} 无效`)
+  }
+  const baselineFile = path.join(directory, `${baseline}.json`)
+  if (!fs.existsSync(baselineFile)) {
+    fail(file, `依赖的 ${baseline} 策略不存在`)
+  }
+  const base = readPolicy(baselineFile)
+  if (base.schema !== 3 || base.version !== baseline || base.firstBeta !== undefined) {
+    fail(file, `依赖的 ${baseline} 策略不是独立批次`)
+  }
+  if (baseline === '3.1.0') assertStableIntroduction(baselineFile, base)
+  const inherited = new Set(base.operations)
+  if (!policy.operations.some(id => !inherited.has(id))) {
+    fail(file, `必须追加 ${baseline} 之外的批次操作`)
+  }
+  if ((version === '3.1.1' || version.startsWith('3.1.1-')) &&
+      !policy.operations.includes('repair-game-icons')) {
+    fail(file, '的 3.1.1 批次必须包含游戏图标修复')
+  }
+}
+
 function selected(file, policy, version, kind, label) {
   return {
     kind,
@@ -153,6 +189,10 @@ function selectMigrationRecipe(projectDir, version) {
         fail(exact, `属于 ${policy.version ?? '未知版本'}，与本次 ${version} 不符`)
       }
       if (version === '3.1.0') assertStableIntroduction(exact, policy)
+      if ((version === '3.1.1' || version.startsWith('3.1.1-')) && policy.baseline === undefined) {
+        fail(exact, '的 3.1.1 批次必须依赖 3.1.0 基础批次')
+      }
+      assertBaseline(exact, policy, version, directory)
       return selected(exact, policy, version, 'exact', recipeLabel(`${version}.json`))
     }
     // `3.1.0.json` can also be a shared recipe for later Betas, but only in its

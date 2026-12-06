@@ -25,6 +25,17 @@ async function settle(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve()
 }
 
+function deferred<T = void>(): {
+  promise: Promise<T>
+  resolve: (value: T | PromiseLike<T>) => void
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 interface FakeTimer {
   id: number
   at: number
@@ -82,7 +93,13 @@ class FakeRuntime {
     return () => this.listeners.delete(listener)
   }
 
-  track(appId: string, now: number, pids: number[] = [123], elapsedSec = 0): KevinHudRuntimeEntry {
+  track(
+    appId: string,
+    now: number,
+    pids: number[] = [123],
+    elapsedSec = 0,
+    extra: Partial<KevinHudRuntimeEntry> = {}
+  ): KevinHudRuntimeEntry {
     const entry: KevinHudRuntimeEntry = {
       appId,
       pids,
@@ -90,11 +107,19 @@ class FakeRuntime {
       startedAt: new Date(now).toISOString(),
       activeSince: new Date(now).toISOString(),
       elapsedSec,
-      confirmed: pids.length > 0
+      confirmed: pids.length > 0,
+      ...extra
     }
     this.entries.push(entry)
     for (const listener of [...this.listeners]) listener()
     return entry
+  }
+
+  update(appId: string, patch: Partial<KevinHudRuntimeEntry>): void {
+    const index = this.entries.findIndex((entry) => entry.appId === appId)
+    if (index < 0) return
+    this.entries[index] = { ...this.entries[index], ...patch }
+    for (const listener of [...this.listeners]) listener()
   }
 
   updatePids(appId: string, pids: number[], rootPid = pids[0] ?? null): void {
@@ -304,6 +329,7 @@ function harness(options: {
   hudPage?: { token: string; url: string }
   metrics?: KevinHudMetricsBridge | null
   displaySnapshot?: KevinHudDisplaySnapshot
+  departureGate?: Promise<void>
 } = {}): Harness {
   const clock = new FakeClock()
   const runtime = new FakeRuntime()
@@ -312,6 +338,7 @@ function harness(options: {
   const order: string[] = []
   const departure = vi.fn(async (win: KevinHudMainWindow) => {
     order.push('departure')
+    if (options.departureGate) await options.departureGate
     win.hide()
     return { status: 'completed', hidden: true }
   })
@@ -962,6 +989,132 @@ describe('Kevin HUD launch binder', () => {
     expect(targetWindowRect).toHaveBeenCalledTimes(measured)
     expect(test.window.topOrderAssertions).toHaveLength(recovered)
     await test.controller.dispose()
+  })
+
+  it('closes a committed HUD when an unconfirmed launch stops starting', async () => {
+    const transient = hudConfig(true, {
+      alwaysVisible: false,
+      displaySeconds: 60,
+      restoreLauncher: true
+    })
+    const test = harness({ apps: [appEntry('app-1', {}, transient)] })
+    test.runtime.track('app-1', test.clock.now(), [], 0, {
+      rootPid: 123,
+      launchToken: 7,
+      confirmed: false,
+      starting: true
+    })
+
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+    expect(test.window.isOpen()).toBe(true)
+    expect(test.window.frames.at(-1)?.phase).toBe('announce')
+
+    // The wrapper closed before the game appeared. Runtime keeps the lineage
+    // for a slow hand-off, but the HUD leaves through its normal reverse exit
+    // instead of staying on top of the launcher indefinitely.
+    test.runtime.update('app-1', { pids: [], confirmed: false, starting: false })
+    await settle()
+    await test.clock.advance(10)
+    await settle()
+    expect(test.window.isOpen()).toBe(false)
+    expect(test.showMainWindow).toHaveBeenCalledOnce()
+    await test.controller.dispose()
+  })
+
+  it('restores the launcher when the game exits while the absorbed departure is still running', async () => {
+    const gate = deferred()
+    const transient = hudConfig(true, {
+      alwaysVisible: false,
+      displaySeconds: 60,
+      restoreLauncher: true
+    })
+    const test = harness({
+      apps: [appEntry('app-1', {}, transient)],
+      departureGate: gate.promise
+    })
+    test.runtime.track('app-1', test.clock.now(), [], 0, {
+      rootPid: 123,
+      launchToken: 31,
+      confirmed: false,
+      starting: true
+    })
+
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+    expect(test.departure).toHaveBeenCalledOnce()
+    expect(test.main.isVisible()).toBe(true)
+    expect(test.window.frames).toEqual([])
+
+    // No HUD was ever shown. Runtime now proves the quick exit and the HUD
+    // session retires; the restore must wait for the collapse, not run before
+    // it and leave the launcher hidden afterwards.
+    test.runtime.update('app-1', { confirmed: false, starting: false, pids: [] })
+    await settle()
+    expect(test.showMainWindow).not.toHaveBeenCalled()
+
+    gate.resolve()
+    await settle()
+    expect(test.main.isVisible()).toBe(false)
+    expect(test.showMainWindow).toHaveBeenCalledOnce()
+    expect(test.window.frames).toEqual([])
+    await test.controller.dispose()
+  })
+
+  it('rejects a stale ticket and a launch that ended before HUD started', async () => {
+    const test = harness({ apps: [appEntry('app-1')] })
+    const entry = test.runtime.track('app-1', test.clock.now(), [123], 0, {
+      launchToken: 11,
+      confirmed: false,
+      starting: true
+    })
+
+    // A different Runtime token means the app was launched again while this
+    // ticket was still waiting for the renderer transition.
+    expect(await prepareApp(test)).toBe(true)
+    entry.launchToken = 12
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(false)
+    await settle()
+    expect(test.window.events).toEqual([])
+
+    // The same launch exhausted its bounded starting presentation: there is no
+    // game process to show, so a delayed commit must not create an overlay.
+    const expired = harness({ apps: [appEntry('app-1')] })
+    expired.runtime.track('app-1', expired.clock.now(), [], 0, {
+      rootPid: 123,
+      launchToken: 21,
+      confirmed: false,
+      starting: false
+    })
+    expect(await prepareApp(expired)).toBe(true)
+    expect(expired.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(false)
+    await settle()
+    expect(expired.window.events).toEqual([])
+    expect(expired.departure).not.toHaveBeenCalled()
+    await test.controller.dispose()
+    await expired.controller.dispose()
   })
 
   it('measures the game target once and never shows the HUD before the departure', async () => {

@@ -37,6 +37,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+        env:
+          # Legacy published fingerprints hash Windows text as CRLF; pin it here so the v3.1.0 host stays on the light update path.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'true'
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version

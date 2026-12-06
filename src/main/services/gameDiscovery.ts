@@ -13,6 +13,7 @@ import {
 import { isFileSystemRoot } from './directoryPath'
 import { ADDONS } from '../addons/registry'
 import { readGameRegistryCandidates, type RegistryGameCandidate } from './gameRegistry'
+import { runPowerShell } from './powershell'
 import {
   findIdentityVInstallation,
   looksLikeIdentityVInstallation,
@@ -211,6 +212,10 @@ const IDENTITY_V_REQUIRED_FILES: readonly (readonly string[])[] = [
   ['python-embed', 'python.exe'],
   ['src', 'main.pyc']
 ]
+// The CN client's fixed installer folder. This is the only additional name
+// tried at a drive root, so the quick check never becomes a disk walk.
+const IDENTITY_V_QUICK_FOLDER = 'dwrg'
+const FIXED_DRIVE_CACHE_MS = 5 * 60_000
 
 /** Catalog-owned process defaults keep discovery and manual binding consistent. */
 const MONITOR_PROCESS_NAMES = new Map<AddonId, readonly string[]>(
@@ -240,6 +245,12 @@ export interface GameDiscoveryOptions {
    * so the real `%ProgramData%\idv-login\install_root.flag` is never read.
    */
   identityVInstall?: IdentityVInstallOptions | false
+  /**
+   * Fixed roots whose `dwrg` child is checked for Identity V's real game
+   * directory. Production omits this and uses the fixed local drives; tests
+   * inject a temporary root so no real disk is touched.
+   */
+  identityVDriveRoots?: readonly string[]
   now?: () => Date
   /**
    * Pictures roots in preference order, normally Electron's `app.getPath('pictures')`.
@@ -674,7 +685,9 @@ function identityVLookup(options: GameDiscoveryOptions): IdentityVInstallOptions
  * unrelated `dwrg.exe` elsewhere as this game. We only read `path` and
  * `startup_path`; no other field is retained or logged.
  */
-async function identityVGameRoot(rawDirectory: string | null | undefined): Promise<string | null> {
+export async function identityVGameRoot(
+  rawDirectory: string | null | undefined
+): Promise<string | null> {
   const root = resolveLocalGamePath(rawDirectory ?? '')
   if (!root) return null
   const executable = join(root, 'dwrg.exe')
@@ -688,7 +701,13 @@ async function identityVGameRoot(rawDirectory: string | null | undefined): Promi
     const record = value as Record<string, unknown>
     if (typeof record.path !== 'string' || record.path.length > 32_767 || record.path.includes('\0')) return null
     if (!isAbsolute(record.path)) return null
-    if (normalizeGamePath(resolve(record.path)) !== normalizeGamePath(executable)) return null
+    // Compare physical files, not spellings: a junction/short-name alias is
+    // still the same installation and must not count as a second candidate.
+    const [executableReal, markerReal] = await Promise.all([
+      fs.realpath(executable),
+      fs.realpath(resolve(record.path))
+    ])
+    if (normalizeGamePath(executableReal) !== normalizeGamePath(markerReal)) return null
     if (record.startup_path !== undefined && record.startup_path !== 'dwrg.exe') return null
     return root
   } catch {
@@ -696,19 +715,104 @@ async function identityVGameRoot(rawDirectory: string | null | undefined): Promi
   }
 }
 
-/** First registry row that proves both the game directory and the login-tool marker. */
-async function firstIdentityVGameRoot(rows: readonly RegistryGameCandidate[]): Promise<string | null> {
-  const seen = new Set<string>()
-  for (const row of rows) {
-    const root = resolveLocalGamePath(row.path)
-    if (!root) continue
-    const key = normalizeGamePath(root)
-    if (seen.has(key)) continue
-    seen.add(key)
-    const verified = await identityVGameRoot(root)
-    if (verified) return verified
+/** Accept an absolute local directory, including a drive root used by the quick check. */
+function identityVQuickRoot(raw: string): string | null {
+  const value = raw.trim()
+  if (!value || value.length > 32_767 || value.includes('\0')) return null
+  if (/^[\\/]{2}/.test(value)) return null
+  if (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(value)) return null
+  if (!isAbsolute(value)) return null
+  return resolve(value)
+}
+
+let fixedDriveCache: { at: number; roots: readonly string[] } | undefined
+
+/**
+ * Only fixed, ready Windows drives. This is one bounded system query; the
+ * caller then checks the single known `dwrg` child at each drive root. It is
+ * never a directory walk.
+ */
+async function fixedWindowsDriveRoots(signal?: AbortSignal): Promise<string[]> {
+  if (process.platform !== 'win32') return []
+  if (fixedDriveCache && Date.now() - fixedDriveCache.at < FIXED_DRIVE_CACHE_MS) {
+    return [...fixedDriveCache.roots]
   }
-  return null
+  const output = await runPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+$roots = New-Object 'System.Collections.Generic.List[string]'
+foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+  if ($drive.DriveType -eq 'Fixed' -and $drive.IsReady) { $roots.Add($drive.Name) }
+}
+$roots.ToArray() -join [Environment]::NewLine
+`, { systemOnly: true, signal, timeout: 5_000, maxBuffer: 16 * 1024 })
+  const roots = output.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^[a-z]:\\$/i.test(line))
+    .map((line) => identityVQuickRoot(line))
+    .filter((line): line is string => line !== null)
+  const unique = [...new Map(roots.map((root) => [normalizeGamePath(root), root])).values()]
+    .sort((left, right) => normalizeGamePath(left).localeCompare(normalizeGamePath(right)))
+  if (unique.length) fixedDriveCache = { at: Date.now(), roots: unique }
+  return unique
+}
+
+/**
+ * Fixed `\dwrg` folders for the quick scan. Tests inject roots; an injected
+ * environment is an isolated machine view and never triggers real disk access.
+ */
+async function identityVQuickGameRoots(options: GameDiscoveryOptions): Promise<string[]> {
+  if (options.identityVInstall === false) return []
+  if (options.identityVDriveRoots) {
+    return options.identityVDriveRoots
+      .map((root) => identityVQuickRoot(root))
+      .filter((root): root is string => root !== null)
+      .map((root) => join(root, IDENTITY_V_QUICK_FOLDER))
+  }
+  if (options.environment !== undefined) return []
+  if (options.identityVInstall && options.identityVInstall.env !== undefined) return []
+  try {
+    const roots = await fixedWindowsDriveRoots(options.signal)
+    return roots.map((root) => join(root, IDENTITY_V_QUICK_FOLDER))
+  } catch {
+    // A transient drive-query failure must not hide the launcher or fail the scan.
+    return []
+  }
+}
+
+/**
+ * Fixed-drive bodies for the indexed verifier. Discovery already verified
+ * these roots, but only a single suggested root survives on its candidate.
+ * Re-running the same bounded (cached for five minutes) `<drive>:\dwrg`
+ * lookup lets the verifier see the complete set, so one registered body
+ * cannot hide a distinct fixed-drive body and several fixed-only bodies stay
+ * available for manual binding.
+ */
+async function identityVQuickBodyHints(
+  options: GameDiscoveryOptions
+): Promise<(VolumeFileHint & { source?: GameDiscoverySource })[]> {
+  if (options.addonId && options.addonId !== 'identityv') return []
+  const roots = await identityVQuickGameRoots(options)
+  return roots.map((directory) => ({ filename: 'dwrg.exe', directory, source: 'common-path' }))
+}
+
+/**
+ * Verify every nominated directory and collapse physical aliases. Identity V
+ * may have a normal client and a separate trial client; in that case no
+ * arbitrary root is suggested and the user chooses the body explicitly.
+ */
+async function verifiedIdentityVGameRoots(
+  rows: readonly RegistryGameCandidate[],
+  extraDirectories: readonly string[]
+): Promise<string[]> {
+  const unique = new Map<string, string>()
+  for (const raw of [...rows.map((row) => row.path), ...extraDirectories]) {
+    const root = await identityVGameRoot(raw)
+    if (!root) continue
+    const real = await fs.realpath(root).catch(() => root)
+    const key = normalizeGamePath(real)
+    if (!unique.has(key)) unique.set(key, root)
+  }
+  return [...unique.values()]
 }
 
 /**
@@ -722,7 +826,8 @@ async function identityVCandidate(
   options: GameDiscoveryOptions,
   gameRootRows: readonly RegistryGameCandidate[],
   existingApps: readonly GameDiscoveryExistingApp[],
-  verifiedRoot?: string
+  verifiedRoot?: string,
+  extraGameRoots: readonly string[] = []
 ): Promise<GameDiscoveryCandidate | null> {
   const lookup = identityVLookup(options)
   const installation = verifiedRoot
@@ -734,7 +839,11 @@ async function identityVCandidate(
     if (!(await statSafe(join(root, ...parts)))?.isFile()) return null
   }
   if (!await looksLikeIdentityVInstallation(root)) return null
-  const suggestedGameDirectory = await firstIdentityVGameRoot(gameRootRows)
+  const verifiedGameRoots = await verifiedIdentityVGameRoots(gameRootRows, extraGameRoots)
+  // More than one physical client is ambiguous: leave the optional body empty
+  // instead of silently picking one. The launcher candidate itself is still
+  // usable, and the user can bind the intended body explicitly.
+  const suggestedGameDirectory = verifiedGameRoots.length === 1 ? verifiedGameRoots[0] : null
   const launch: GameDiscoveryLaunch = {
     targetPath: join(root, '点我启动工具.bat'),
     arguments: '--open-ui',
@@ -899,9 +1008,10 @@ function toCandidate(
 /**
  * User-triggered scan of the eight locally discoverable clients.
  *
- * Only fixed registry keys / uninstall entries, idv-login's installer flag and
- * a few fixed folders are read. Paths are never executed; each candidate must
- * contain the expected exact executable and every required marker. The
+ * Only fixed registry keys / uninstall entries, idv-login's installer flag,
+ * a few fixed folders and the single `<drive>:\\dwrg` Identity V folder are
+ * read. Paths are never executed; each candidate must contain the expected
+ * exact executable and every required marker. The
  * official/third-party launcher is used where the game cannot legally be
  * started directly. Results are de-duplicated and annotate existing apps so
  * the confirmation UI cannot create duplicates.
@@ -912,6 +1022,12 @@ export async function discoverGames(options: GameDiscoveryOptions = {}): Promise
   const environment = options.environment ?? process.env
   const pictures = picturesRoots(options.picturesDirectories, environment)
   const now = options.now ?? (() => new Date())
+  const wantsIdentityV = !options.addonId || options.addonId === 'identityv'
+  // Run the bounded fixed-drive lookup alongside the registry query. It only
+  // checks `<drive>:\dwrg`; arbitrary volume paths remain a deep-scan feature.
+  const identityVGameRootsPromise = wantsIdentityV
+    ? identityVQuickGameRoots(options)
+    : Promise.resolve<string[]>([])
 
   const warnings: string[] = []
   let registryRows: readonly RegistryGameCandidate[] = []
@@ -988,8 +1104,15 @@ export async function discoverGames(options: GameDiscoveryOptions = {}): Promise
   }
 
   try {
-    const identityV = !options.addonId || options.addonId === 'identityv'
-      ? await identityVCandidate(options, rowsByGame.get('identityv') ?? [], existingApps)
+    const extraGameRoots = await identityVGameRootsPromise
+    const identityV = wantsIdentityV
+      ? await identityVCandidate(
+        options,
+        rowsByGame.get('identityv') ?? [],
+        existingApps,
+        undefined,
+        extraGameRoots
+      )
       : null
     if (identityV) add(identityV)
   } catch {
@@ -1044,14 +1167,16 @@ export async function verifyIndexedGames(
   const pictures = picturesRoots(options.picturesDirectories, options.environment ?? process.env)
   // These two clients can be installed separately from their required launcher.
   // A registered client remains discoverable for manual binding when the launcher is absent.
-  const registeredHints: (VolumeFileHint & { source?: 'registry' })[] = []
+  const registeredHints: (VolumeFileHint & { source?: GameDiscoverySource })[] = []
   for (const row of registered) {
     if (row.launcher || (options.addonId && row.game !== options.addonId)) continue
     if (row.game !== 'endfield' && row.game !== 'identityv') continue
     const root = resolveLocalGamePath(row.path)
     if (root) registeredHints.push({ filename: row.game === 'endfield' ? 'endfield.exe' : 'dwrg.exe', directory: root, source: 'registry' })
   }
-  const clientHints = registeredHints.concat(hints)
+  // Quick discovery verifies fixed-drive bodies before this re-verifier runs;
+  // keep them in the same hint set so ambiguity is judged on the full picture.
+  const clientHints = registeredHints.concat(await identityVQuickBodyHints(options), hints)
   const launchers = clientHints.some(hint => hint.filename === 'endfield.exe') &&
     (!options.addonId || options.addonId === 'endfield') ? await confirmedOfficialLauncherRoots(registered) : []
   const candidates = quick.map(candidate => ({ ...candidate }))
@@ -1101,7 +1226,11 @@ export async function verifyIndexedGames(
   const realIdvGames = new Map<string,string>()
   for (const directory of idvGames.keys()) {
     const real = await fs.realpath(directory).catch(() => null)
-    if (real) realIdvGames.set(normalizeGamePath(real), directory)
+    // Keep the first spelling, as discovery does: registered rows precede the
+    // fixed-drive hints, so a junction alias is not replaced by its target.
+    if (real && !realIdvGames.has(normalizeGamePath(real))) {
+      realIdvGames.set(normalizeGamePath(real), directory)
+    }
   }
   if (realIdvGames.size === 1 && toolsFound.length) {
     for (const tool of toolsFound) tool.suggestedGameDirectory = [...realIdvGames.values()][0]

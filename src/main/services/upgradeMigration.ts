@@ -43,6 +43,12 @@ import { applyReleaseMigrationTheme } from './themeRegistry'
 import { repairLegacyNoSubjectWallpapers } from './wallpaperMigrationRepair'
 import { validateWallpaperPngLayers } from './wallpaperLayers'
 
+/** Exact recipe the 3.1.1 patch builds on; it is the only compiled baseline. */
+const BASELINE_MIGRATION_VERSION = '3.1.0'
+
+/** The two game modules the 3.1.0 introduction adds to a returning profile. */
+const BASELINE_GAME_ADDONS = ['identityv', 'petitplanet'] as const
+
 /**
  * Admit a bundled plan only for an eligible build and a proven upgrade.
  * Persist each compiled operation before publishing its progress to the UI.
@@ -298,6 +304,100 @@ async function findContinuableJournal(
   return prior
 }
 
+let compiledBaseline: UpgradeMigrationPolicy | undefined
+
+/** The statically imported 3.1.0 recipe is the only baseline dependency. */
+function compiledBaselinePolicy(): UpgradeMigrationPolicy {
+  if (!compiledBaseline) {
+    const policy = normalizeUpgradeMigrationPolicy(requiredMigration)
+    if (!policy || policy.version !== BASELINE_MIGRATION_VERSION ||
+        !policy.appearance || !policy.wallpapers) {
+      throw new Error('内置 3.1.0 升级迁移策略无效')
+    }
+    compiledBaseline = policy
+  }
+  return compiledBaseline
+}
+
+/**
+ * Resolve a patch recipe against its exact baseline. Only the signed 3.1.0
+ * introduction is inherited; the patch manifest itself stays small and never
+ * repeats the theme or depth definitions.
+ */
+function resolvePolicyBaseline(policy: UpgradeMigrationPolicy): UpgradeMigrationPolicy {
+  if (!policy.baseline) return policy
+  const baseline = compiledBaselinePolicy()
+  if (policy.baseline !== baseline.version) {
+    throw new Error(`升级迁移策略依赖的 ${policy.baseline} 不是内置 3.1.0 批次`)
+  }
+  const inherited = plannedOperations(baseline)
+  const local = policy.operations ?? []
+  return {
+    ...policy,
+    appearance: policy.appearance ?? baseline.appearance,
+    wallpapers: policy.wallpapers ?? baseline.wallpapers,
+    operations: [...inherited, ...local.filter(id => !inherited.includes(id))]
+  }
+}
+
+/**
+ * Read the exact baseline ledger by name. A journal next to a real 3.1.x
+ * receipt is either unfinished work to resume or completed evidence; a ledger
+ * newer than the actual upgrade source is never trusted.
+ */
+async function readBaselineJournal(
+  dataDir: string,
+  policy: UpgradeMigrationPolicy,
+  source: UpgradeSource
+): Promise<UpgradeMigrationJournal | null> {
+  const target = policy.baseline
+  if (!target) return null
+  const stored = await readJournal(dataDir, target)
+  if (stored.status === 'unreadable') throw new Error('无法读取升级进度，请重试')
+  if (stored.status !== 'ok' || stored.journal.target !== target) return null
+  if (compareVersions(stored.journal.target, source.from) > 0) {
+    log(`upgradeMigration: ${target} baseline is newer than upgrade source ${source.from}; ignored`)
+    return null
+  }
+  return stored.journal
+}
+
+/**
+ * Decide which inherited baseline operations a patch batch must not replay.
+ * A completed exact journal is authoritative. A profile that already ran a
+ * stable 3.1.0/3.1.1 build also had the introduction's chance, so ordinary
+ * preferences are never reset; discovery stays only when neither the completed
+ * prior batch nor both introduced games prove it already happened.
+ */
+async function baselineCatchUp(
+  journal: UpgradeMigrationJournal,
+  baseline: UpgradeMigrationJournal | null,
+  priorDiscovery = false
+): Promise<OperationCatchUp | undefined> {
+  const inherited = plannedOperations(compiledBaselinePolicy())
+  if (!journal.policy.baseline) return undefined
+  const done = new Set<ReleaseOperationId>()
+  if (baseline?.phase === 'complete') {
+    for (const id of inherited) done.add(id)
+  } else if (compareVersions(journal.from, BASELINE_MIGRATION_VERSION) >= 0) {
+    done.add('appearance')
+    done.add('wallpapers')
+    // Discovery is owed once per profile. A completed earlier batch in this
+    // release already ran and reviewed it; otherwise only an explicit import of
+    // both introduced games proves it. Unrelated entries never suppress it, and
+    // the shared scan filters out the entries that are already present.
+    if (priorDiscovery) {
+      done.add('discover-games')
+    } else {
+      const addons = new Set((await AppStore.load()).apps.map(entry => entry.addonId))
+      if (BASELINE_GAME_ADDONS.every(addonId => addons.has(addonId))) done.add('discover-games')
+    }
+  }
+  if (!done.size) return undefined
+  log(`upgradeMigration: ${journal.target} baseline already covered ${[...done].join(', ')}`)
+  return { done: [...done], discoveryReviewed: done.has('discover-games') }
+}
+
 async function loadPolicy(version: string): Promise<UpgradeMigrationPolicy | null> {
   const file = join(process.resourcesPath, `app-${version}`, 'upgrade-migration.json')
   let raw: string
@@ -319,7 +419,7 @@ async function loadPolicy(version: string): Promise<UpgradeMigrationPolicy | nul
   // shared/schema-2 file or a partly rewritten recipe must be repaired, never
   // allowed to silently skip discovery, appearance or wallpaper depth.
   if (version === '3.1.0' &&
-      (policy.schema !== 3 || policy.version !== version ||
+      (policy.schema !== 3 || policy.version !== version || policy.baseline ||
         !['discover-games', 'appearance', 'wallpapers'].every(id =>
           policy.operations?.includes(id as ReleaseOperationId)))) {
     throw new Error('3.1.0 升级迁移策略必须是独立三项完整批次')
@@ -332,7 +432,7 @@ async function loadPolicy(version: string): Promise<UpgradeMigrationPolicy | nul
     log(`upgradeMigration: policy targets ${policy.version}; running ${version} — ignored`)
     return null
   }
-  return policy
+  return resolvePolicyBaseline(policy)
 }
 
 function createJournal(
@@ -402,13 +502,55 @@ async function applyAppearance(migration: ActiveMigration): Promise<void> {
   migration.journal.appearanceDone = true
 }
 
-function initialOperations(journal: UpgradeMigrationJournal, legacy = false): ReleaseOperation[] {
+interface OperationCatchUp {
+  /** Inherited baseline work that is already covered for this profile. */
+  done: readonly ReleaseOperationId[]
+  /** The reused discovery ledger already produced and reviewed its result. */
+  discoveryReviewed?: boolean
+}
+
+function coverOperations(
+  catchUp: OperationCatchUp | undefined,
+  ids: readonly ReleaseOperationId[]
+): OperationCatchUp | undefined {
+  if (!ids.length && catchUp) return catchUp
+  if (!ids.length) return undefined
+  const done = new Set(catchUp?.done ?? [])
+  for (const id of ids) done.add(id)
+  return {
+    done: [...done],
+    discoveryReviewed: catchUp?.discoveryReviewed === true || done.has('discover-games')
+  }
+}
+
+/** A completed patch ledger proves its icon repair already ran. */
+function completedIconRepair(journal: UpgradeMigrationJournal | null): boolean {
+  return journal?.phase === 'complete' &&
+    journal.operations?.some(op => op.id === 'repair-game-icons' && op.phase === 'done') === true
+}
+
+/** A completed patch ledger also proves its inherited discovery already ran. */
+function completedDiscovery(journal: UpgradeMigrationJournal | null): boolean {
+  return journal?.phase === 'complete' &&
+    journal.operations?.some(op => op.id === 'discover-games' && op.phase === 'done') === true
+}
+
+function initialOperations(
+  journal: UpgradeMigrationJournal,
+  legacy = false,
+  catchUp?: OperationCatchUp
+): ReleaseOperation[] {
+  const covered = new Set(catchUp?.done ?? [])
+  // The legacy checkpoint flag stays truthful even when the patch journal
+  // inherits a completed appearance instead of applying it itself.
+  if (covered.has('appearance')) journal.appearanceDone = true
   return plannedOperations(journal.policy).map(id => {
-    const finished = legacy && (id === 'appearance' && journal.appearanceDone ||
+    const inherited = covered.has(id)
+    const finished = inherited || legacy && (id === 'appearance' && journal.appearanceDone ||
       id === 'wallpapers' && journal.phase === 'complete')
     return { id, phase: finished ? 'done' : 'pending', attempts: finished ? 1 : 0, message: '',
-      ...(id === 'discover-games' ? { reviewed: false } : {}),
-      ...(id === 'wallpapers' && legacy ? { initialized: true } : {}) }
+      ...(id === 'discover-games' ? { reviewed: finished || catchUp?.discoveryReviewed === true } : {}),
+      ...(id === 'wallpapers' && (legacy || finished) ? { initialized: true } : {}) }
   })
 }
 
@@ -464,6 +606,17 @@ const handlers: Record<ReleaseOperationId, (ctx: ExecutionContext) => Promise<Ta
       message: `快速查找发现 ${available} 个可导入的游戏，请勾选后添加，或跳过本次导入`,
       result
     }
+  },
+  async 'repair-game-icons'({operation}) {
+    // Loaded lazily so unrelated migration paths (and their tests) never touch
+    // the icon assets. The service only repairs provable legacy defaults.
+    const { repairLegacyDiscoveredGameIcons } = await import('./discoveredGameIcons')
+    const repaired = await repairLegacyDiscoveredGameIcons()
+    operation.message = repaired > 0
+      ? `已修复 ${repaired} 个游戏图标或进程监控`
+      : '无需修复游戏图标或进程监控'
+    log(`upgradeMigration: ${operation.message}`)
+    return 'done'
   }
 }
 
@@ -498,7 +651,12 @@ async function startCurrentIndependentBatch(completed: ActiveMigration): Promise
   const policy = await loadPolicy(appVersion)
   if (!policy || policy.schema !== 3) return false
   const next = createJournal(appVersion, source, policy)
-  next.operations = initialOperations(next)
+  const baseline = policy.baseline && journal.target === policy.baseline ? journal : null
+  const inherited = await baselineCatchUp(next, baseline, completedDiscovery(journal))
+  next.operations = initialOperations(next, false, coverOperations(
+    inherited,
+    completedIconRepair(journal) ? ['repair-game-icons'] : []
+  ))
   const resumed: ActiveMigration = {
     dataDir, appVersion, journal: next, current: null, background: new Map()
   }
@@ -623,6 +781,9 @@ async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationStat
   let journal = stored.status === 'ok' && stored.journal.target === appVersion ? stored.journal : null
   let resumedPrior = false
   let dirty = false
+  let currentPolicy: UpgradeMigrationPolicy | null = null
+  let baselineJournal: UpgradeMigrationJournal | null = null
+  let sameReleasePrior: UpgradeMigrationJournal | null = null
   if (!journal) {
     const prior = await findContinuableJournal(dataDir, appVersion, source)
     if (prior) {
@@ -631,9 +792,34 @@ async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationStat
       log(`upgradeMigration: continuing unfinished ${prior.target} batch while running ${appVersion}`)
     }
   }
+  const eligible = !!source && source.to === appVersion && compareVersions(source.from, appVersion) < 0
+  if (!journal && eligible && source) {
+    // Load the running build's recipe before deciding whether this is a patch
+    // follow-up, so the signed 3.1.0 ledger can be resumed or reused.
+    currentPolicy = await loadPolicy(appVersion)
+    if (currentPolicy?.baseline) {
+      // A later build in the same patch release may continue an unfinished
+      // beta ledger (for example beta.2's icon repair under the signed 3.1.1).
+      sameReleasePrior = await readNewestPriorJournal(dataDir, appVersion)
+      if (sameReleasePrior?.phase === 'running' &&
+          compareVersions(sameReleasePrior.target, source.from) <= 0) {
+        journal = sameReleasePrior
+        resumedPrior = true
+        log(`upgradeMigration: continuing unfinished ${sameReleasePrior.target} patch batch while running ${appVersion}`)
+      }
+      if (!journal) {
+        baselineJournal = await readBaselineJournal(dataDir, currentPolicy, source)
+        if (baselineJournal?.phase === 'running') {
+          journal = baselineJournal
+          resumedPrior = true
+          log(`upgradeMigration: resuming unfinished ${baselineJournal.target} baseline under ${appVersion}`)
+        }
+      }
+    }
+  }
   if (!journal) {
-    if (!source || source.to !== appVersion || compareVersions(source.from, appVersion) >= 0) return isInactive()
-    const policy = await loadPolicy(appVersion)
+    if (!eligible || !source) return isInactive()
+    const policy = currentPolicy ?? await loadPolicy(appVersion)
     if (!policy) {
       if (appVersion === requiredMigration.version) {
         throw new Error(`当前安装缺少 ${appVersion} 升级策略，请使用同版本完整安装包修复`)
@@ -649,7 +835,15 @@ async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationStat
       return isInactive()
     }
     journal = createJournal(appVersion,source,policy)
-    journal.operations = initialOperations(journal)
+    const inherited = await baselineCatchUp(
+      journal,
+      baselineJournal,
+      completedDiscovery(sameReleasePrior)
+    )
+    journal.operations = initialOperations(journal, false, coverOperations(
+      inherited,
+      completedIconRepair(sameReleasePrior) ? ['repair-game-icons'] : []
+    ))
     dirty = true
   } else if (!journal.operations) {
     // A resumed ledger keeps its saved policy and progress. An exact current

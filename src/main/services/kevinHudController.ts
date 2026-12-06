@@ -95,12 +95,16 @@ const SYSTEM_CLOCK: KevinHudClock = {
 
 export interface KevinHudRuntimeEntry {
   appId: string
+  /** Stable identity of this exact tracked launch. */
+  launchToken?: number
   pids: readonly number[]
   rootPid?: number | null
   startedAt: string
   elapsedSec?: number
   activeSince?: string
   confirmed?: boolean
+  /** Runtime's bounded starting presentation for this launch. */
+  starting?: boolean
 }
 
 /** A read/subscribe view of the existing Runtime singleton. */
@@ -252,6 +256,8 @@ export interface KevinHudPreparedTicket {
   appGlass: GlassAppearance | null
   nativeBrand?:string|null
   appParams?: Record<string, ThemeParamValue>
+  /** Runtime launch identity captured before the renderer commits the ticket. */
+  launchToken: number | null
   launchPid: number | null
   request: KevinHudLaunchRequest
   mainWindow: KevinHudMainWindow
@@ -359,6 +365,8 @@ function isTrustedTicket(ticket: KevinHudPreparedTicket, now: number): boolean {
     typeof ticket.absorbLauncher === 'boolean' &&
     ticket.request !== null &&
     typeof ticket.request === 'object' &&
+    (ticket.launchToken === undefined || ticket.launchToken === null ||
+      positiveInt(ticket.launchToken)) &&
     Number.isFinite(ticket.createdAt) &&
     Number.isFinite(ticket.expiresAt) &&
     ticket.expiresAt > now
@@ -560,7 +568,9 @@ export class KevinHudController {
     if (this.disposed) return false
     const appId = normalizeAppId(input?.appId)
     if (!appId || !this.validSenderWindow(input)) return false
-    if (!this.launchWasTracked(appId, input.launchPid)) return false
+    const tracked = this.trackedLaunch(appId, input.launchPid)
+    if (!tracked) return false
+    const launchToken = positiveInt(tracked.launchToken) ? tracked.launchToken : null
     await this.ensurePlayTime()
     const app = await this.findApp(appId)
     if (!app) return false
@@ -574,6 +584,7 @@ export class KevinHudController {
       glass: app.glass,
       nativeBrand:app.themeColor,
       appParams:app.themeWorkParams,
+      launchToken,
       launchPid: input.launchPid,
       senderId: input.senderId,
       windowId: input.windowId,
@@ -597,7 +608,9 @@ export class KevinHudController {
     const linkedId = normalizeAppId(input?.linkedId)
     if (!linkedId || !this.validSenderWindow(input)) return false
     const runtimeKey = `linked:${linkedId}`
-    if (!this.launchWasTracked(runtimeKey, input.launchPid)) return false
+    const tracked = this.trackedLaunch(runtimeKey, input.launchPid)
+    if (!tracked) return false
+    const launchToken = positiveInt(tracked.launchToken) ? tracked.launchToken : null
     await this.ensurePlayTime()
 
     const [apps, linkedLaunches] = await Promise.all([
@@ -626,6 +639,7 @@ export class KevinHudController {
       glass: owner.glass,
       nativeBrand:owner.themeColor,
       appParams:owner.themeWorkParams,
+      launchToken,
       launchPid: input.launchPid,
       senderId: input.senderId,
       windowId: input.windowId,
@@ -989,10 +1003,19 @@ export class KevinHudController {
     return changed ? { ...frame, values } : frame
   }
 
-  private runtimeIdentities(): { key: string; confirmed: boolean }[] {
+  private runtimeIdentities(): {
+    key: string
+    confirmed: boolean
+    token: number | null
+    starting: boolean
+  }[] {
     return this.options.runtime.list().map((entry) => ({
       key: entry.appId,
-      confirmed: entry.confirmed === true || (Array.isArray(entry.pids) && entry.pids.length > 0)
+      confirmed: entry.confirmed === true || (Array.isArray(entry.pids) && entry.pids.length > 0),
+      token: positiveInt(entry.launchToken) ? entry.launchToken : null,
+      // Missing means the caller predates the bounded starting presentation;
+      // keep the historical "present means it may still start" behavior.
+      starting: entry.starting !== false
     }))
   }
 
@@ -1155,6 +1178,7 @@ export class KevinHudController {
     glass: unknown
     nativeBrand?: string|null
     appParams?: Record<string, ThemeParamValue>
+    launchToken: number | null
     launchPid: number | null
     senderId: number
     windowId: number
@@ -1177,6 +1201,7 @@ export class KevinHudController {
       appGlass: cloneGlass(input.glass),
       nativeBrand:input.nativeBrand,
       appParams:input.appParams,
+      launchToken:input.launchToken,
       absorbLauncher
     })
     if (!request) return null
@@ -1196,6 +1221,7 @@ export class KevinHudController {
       appGlass: cloneGlass(input.glass),
       nativeBrand:input.nativeBrand,
       appParams:input.appParams,
+      launchToken:input.launchToken,
       launchPid: positivePid(input.launchPid),
       request,
       mainWindow: input.mainWindow,
@@ -1216,6 +1242,24 @@ export class KevinHudController {
     const runtimeEntry = runtimeEntryFor(runtime, ticket.runtimeKey)
     if (!runtimeEntry) {
       this.report('the launched process disappeared before HUD started')
+      return false
+    }
+    // A ticket is bound to the launch that created it. If Runtime now tracks a
+    // newer launch of the same app, this delayed commit is stale and must not
+    // adopt (or later close) the newer session.
+    const ticketToken = positiveInt(ticket.launchToken) ? ticket.launchToken : null
+    if (ticketToken !== null && runtimeEntry.launchToken !== undefined &&
+        runtimeEntry.launchToken !== ticketToken) {
+      this.report('the launch was replaced before HUD started')
+      return false
+    }
+    // An unconfirmed launch that already exhausted Runtime's bounded starting
+    // presentation no longer has a game process to monitor. Starting the HUD
+    // here would only leave an overlay behind after a quick exit.
+    const confirmed = runtimeEntry.confirmed === true ||
+      (Array.isArray(runtimeEntry.pids) && runtimeEntry.pids.length > 0)
+    if (!confirmed && runtimeEntry.starting === false) {
+      this.report('the launch ended before HUD started')
       return false
     }
 
@@ -1300,20 +1344,25 @@ export class KevinHudController {
     win.once?.('closed', closed)
   }
 
-  private launchWasTracked(runtimeKey: string, launchPid: number | null): boolean {
+  /**
+   * The Runtime-verified launch entry for this request, captured before any
+   * asynchronous settings reads. Its token binds the later HUD ticket to this
+   * exact launch even if the app is relaunched while the renderer is animating.
+   */
+  private trackedLaunch(runtimeKey: string, launchPid: number | null): KevinHudRuntimeEntry | null {
     let entries: readonly KevinHudRuntimeEntry[]
     try {
       entries = this.options.runtime.list()
     } catch (error) {
       this.report(`could not read Runtime after launch (${this.errorText(error)})`)
-      return false
+      return null
     }
     const entry = runtimeEntryFor(entries, runtimeKey)
-    if (!entry) return false
+    if (!entry) return null
     const pid = positivePid(launchPid)
-    if (pid === null) return true
-    if (entry.rootPid === pid) return true
-    return Array.isArray(entry.pids) && entry.pids.includes(pid)
+    if (pid === null) return entry
+    if (entry.rootPid === pid) return entry
+    return Array.isArray(entry.pids) && entry.pids.includes(pid) ? entry : null
   }
 
   private async findApp(appId: string): Promise<AppEntry | null> {

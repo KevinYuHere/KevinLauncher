@@ -14,6 +14,8 @@ import { log } from './logger'
 
 interface TrackedEntry extends ProcessLineage {
   appId: string
+  /** Identity of this one launch; a relaunch of the same app gets a new value. */
+  launchToken: number
   /** Stable add-on marker of a bound game; `null` for ordinary apps/tasks. */
   gameId: string | null
   elevated: boolean
@@ -112,6 +114,7 @@ export class Runtime {
   private observationGeneration = 0
   private suspended = false
   private foreground = true
+  private nextLaunchToken = 0
   private readonly listeners = new Set<() => void>()
   private sessionListener: ((record: PlaySessionRecord) => void) | null = null
 
@@ -130,8 +133,10 @@ export class Runtime {
   }
 
   /**
-   * The launcher window is visible, focused, unlocked and awake. When it is
-   * not, or a confirmed game is running, the shared scan uses the slow cadence.
+   * The launcher window is visible, focused, unlocked and awake. This signal
+   * alone selects the shared scan cadence: while it is false (or sessions are
+   * suspended) the scan uses the slow cadence. A game that keeps running after
+   * the user returns to the launcher must not slow foreground polling.
    */
   setForeground(foreground: boolean): void {
     if (this.disposed || this.foreground === foreground) return
@@ -270,7 +275,8 @@ export class Runtime {
     }
     const startedAt = new Date(effectiveIntent.spawnedAt ?? Date.now()).toISOString()
     this.running.set(appId, {
-      appId, gameId, rootPid, elevated, intent: effectiveIntent, startedAt, settledAt: startedAt, elapsedSec: 0, resumePending: false,
+      appId, launchToken: ++this.nextLaunchToken, gameId, rootPid, elevated, intent: effectiveIntent,
+      startedAt, settledAt: startedAt, elapsedSec: 0, resumePending: false,
       processes: new Map(), seen: new Map(), inspected: false,
       monitor: new Set(monitorNames.map((name) => name.toLowerCase()).filter(Boolean)),
       gameExecutables,
@@ -344,7 +350,8 @@ export class Runtime {
   list(): RunningApp[] {
     const now = Date.now()
     return [...this.running.values()].map((entry) => ({
-      appId: entry.appId, rootPid: entry.rootPid, elevated: entry.elevated, startedAt: entry.startedAt,
+      appId: entry.appId, launchToken: entry.launchToken, rootPid: entry.rootPid,
+      elevated: entry.elevated, startedAt: entry.startedAt,
       pids: [...entry.processes.keys()], confirmed: entry.processes.size > 0,
       starting: this.launchStarting(entry, now),
       elapsedSec: entry.elapsedSec, activeSince: entry.armed && !entry.resumePending ? entry.settledAt : undefined
@@ -443,13 +450,12 @@ export class Runtime {
   }
 
   private pollingInterval(): number {
-    if (!this.foreground || this.suspended) return BACKGROUND_POLL_INTERVAL_MS
-    for (const entry of this.running.values()) {
-      // The marker alone is not enough: only an identity-confirmed process of
-      // a bound game may slow the scan. Ordinary apps and linked tasks do not.
-      if (entry.gameId && entry.processes.size > 0) return BACKGROUND_POLL_INTERVAL_MS
-    }
-    return FOREGROUND_POLL_INTERVAL_MS
+    // Only the launcher's own foreground state (or an explicit observation
+    // suspension) reduces the cadence. A confirmed game may be running in the
+    // background, but once the launcher is frontmost it must poll normally.
+    return !this.foreground || this.suspended
+      ? BACKGROUND_POLL_INTERVAL_MS
+      : FOREGROUND_POLL_INTERVAL_MS
   }
 
   private tick(): Promise<boolean> {

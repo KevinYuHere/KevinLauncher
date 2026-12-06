@@ -25,11 +25,12 @@ function harness(initial: ProcessIdentity[]) {
     state.processes = state.processes.filter(({ pid }) => pid !== process.pid)
     return 'stopped' as const
   })
+  const snapshot = vi.fn(async () => state.processes)
   const runtime = new Runtime(
-    { snapshot: vi.fn(async () => state.processes), dispose: vi.fn(async () => {}) },
+    { snapshot, dispose: vi.fn(async () => {}) },
     terminate
   )
-  return { runtime, state, terminate }
+  return { runtime, state, terminate, snapshot }
 }
 
 function startEndfield(runtime: Runtime, launcher: ProcessIdentity): void {
@@ -222,14 +223,16 @@ describe('official launcher handoff', () => {
     }
   })
 
-  it('polls a waiting helper launch on the shared background cadence after another game is confirmed', async () => {
+  it('keeps the foreground cadence after another game is confirmed and slows only while backgrounded', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(at)
     const cmd = item(4200, 1, 'C:\\Windows\\System32\\cmd.exe', at)
     const helper = item(4201, 4200, 'D:\\ProgramData\\IDV-Login\\python-embed\\python.exe', at + 5)
     const idv = item(4202, 4201, 'D:\\Games\\Identity V\\dwrg.exe', at + 100)
     const genshin = item(4300, 1, 'D:\\Games\\Genshin Impact\\YuanShen.exe', at)
-    const { runtime, state } = harness([cmd, helper, genshin])
+    const nteLauncher = item(4400, 1, NTE_LAUNCHER, at)
+    const nteGame = item(4401, 1, NTE_GAME, at + 2_000)
+    const { runtime, state, snapshot } = harness([cmd, helper, genshin, nteLauncher])
     try {
       runtime.start('idv', cmd.pid, false, ['IdentityV.exe'], true, {
         requestedAt: at,
@@ -244,26 +247,52 @@ describe('official launcher handoff', () => {
         monitorDirectory: 'D:\\Games\\Genshin Impact'
       }, 'genshin')
       await vi.advanceTimersByTimeAsync(0)
+      startNte(runtime, nteLauncher)
+      await vi.advanceTimersByTimeAsync(0)
       expect(runtime.list()).toMatchObject([
         { appId: 'idv', confirmed: false, pids: [] },
-        { appId: 'genshin', confirmed: true, pids: [genshin.pid] }
+        { appId: 'genshin', confirmed: true, pids: [genshin.pid] },
+        { appId: 'nte', confirmed: false, pids: [] }
       ])
 
-      // Genshin is confirmed, so the shared scan runs on the 15 s background
-      // cadence. The 4 s foreground interval alone must not expose the new
-      // snapshot to the still-waiting Identity V launch.
-      state.processes = [cmd, helper, idv, genshin]
+      // Genshin is confirmed, but the launcher stays foreground, so the shared
+      // scan keeps the normal cadence and exposes the waiting Identity V game.
+      state.processes = [cmd, helper, idv, genshin, nteLauncher]
       await vi.advanceTimersByTimeAsync(FOREGROUND_POLL_INTERVAL_MS)
       expect(runtime.list()).toMatchObject([
-        { appId: 'idv', confirmed: false, pids: [] },
-        { appId: 'genshin', confirmed: true, pids: [genshin.pid] }
+        { appId: 'idv', confirmed: true, pids: [idv.pid] },
+        { appId: 'genshin', confirmed: true, pids: [genshin.pid] },
+        { appId: 'nte', confirmed: false, pids: [] }
+      ])
+      expect(runtime.list()[0].activeSince).toBe(new Date(idv.createdAt).toISOString())
+
+      // Only backgrounding the launcher slows the shared scan. The 4 s
+      // foreground interval alone must not expose the new NTE snapshot.
+      runtime.setForeground(false)
+      const backgroundScans = snapshot.mock.calls.length
+      state.processes = [cmd, helper, idv, genshin, nteGame]
+      await vi.advanceTimersByTimeAsync(FOREGROUND_POLL_INTERVAL_MS)
+      expect(snapshot.mock.calls.length).toBe(backgroundScans)
+      expect(runtime.list()).toMatchObject([
+        { appId: 'idv', confirmed: true, pids: [idv.pid] },
+        { appId: 'genshin', confirmed: true, pids: [genshin.pid] },
+        { appId: 'nte', confirmed: false, pids: [] }
       ])
       await vi.advanceTimersByTimeAsync(BACKGROUND_POLL_INTERVAL_MS - FOREGROUND_POLL_INTERVAL_MS)
       expect(runtime.list()).toMatchObject([
         { appId: 'idv', confirmed: true, pids: [idv.pid] },
-        { appId: 'genshin', confirmed: true, pids: [genshin.pid] }
+        { appId: 'genshin', confirmed: true, pids: [genshin.pid] },
+        { appId: 'nte', confirmed: true, pids: [nteGame.pid] }
       ])
-      expect(runtime.list()[0].activeSince).toBe(new Date(idv.createdAt).toISOString())
+      expect(runtime.list()[2].activeSince).toBe(new Date(nteGame.createdAt).toISOString())
+
+      // Returning to the launcher scans immediately and restores the normal
+      // cadence instead of staying on the background interval.
+      runtime.setForeground(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(snapshot).toHaveBeenCalledTimes(backgroundScans + 2)
+      await vi.advanceTimersByTimeAsync(FOREGROUND_POLL_INTERVAL_MS)
+      expect(snapshot).toHaveBeenCalledTimes(backgroundScans + 3)
     } finally {
       await runtime.dispose()
       vi.useRealTimers()

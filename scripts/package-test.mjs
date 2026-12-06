@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, join, relative, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { STABLE_VERSION } from '../src/main/services/appUpdateManifest.ts'
 import { buildWindowsInstaller } from './build-windows-installer.mjs'
@@ -11,6 +12,8 @@ import { isWallpaperBuildInput } from './verify-wallpaper-host.mjs'
 const betaPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-beta\.[1-9]\d*$/
 const sourceDirectories = ['scripts', 'src', 'resources', 'shell', 'tests', 'theme-sdk']
 const buildConfigs = ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts']
+// The isolated suite reads the authoritative release workflow in its pipeline tests.
+const workflowFixtures = ['.github/workflows/release.yml']
 const excludedInputs = /^(?:\.env(?:\.|$)|\.git$|\.DS_Store$|node_modules$|__pycache__$)|\.(?:local|log)$/i
 
 function compareCoreVersions(a, b) {
@@ -65,10 +68,26 @@ export async function copyBetaBuildInputs(root, source) {
   const rootFiles = await readdir(root)
   const configs = buildConfigs.concat(rootFiles.filter(file => /^tsconfig(?:\.[\w-]+)*\.json$/.test(file)))
   if (rootFiles.includes('theme-policy.json')) configs.push('theme-policy.json')
-  for (const file of configs) {
+  for (const file of configs.concat(workflowFixtures)) {
     const from = join(root, file)
     if (!(await lstat(from)).isFile()) throw new Error('Beta 构建输入必须是普通文件：' + file)
-    await copyFile(from, join(source, file))
+    const target = join(source, file)
+    await mkdir(dirname(target), { recursive: true })
+    await copyFile(from, target)
+  }
+}
+
+/**
+ * Move a build artifact, falling back to a copy when the source is on another volume.
+ * `renamePath` is injectable so the fallback can be exercised without a second volume.
+ */
+export async function moveArtifact(from, to, renamePath = rename) {
+  try {
+    await renamePath(from, to)
+  } catch (error) {
+    if (error.code !== 'EXDEV') throw error
+    await cp(from, to, { recursive: true, force: true })
+    await rm(from, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 
@@ -83,7 +102,13 @@ async function main() {
   const [betaManifest, betaLock] = betaPackageMetadata(manifest, lock, values.version)
 
   const output = await mkdtemp(join(root, 'release-beta-'))
-  const source = join(output, 'source')
+  // The workspace root can carry an inherited low mandatory label (for example
+  // from a sandbox profile). Every file created below it then runs at low
+  // integrity, and native tools copied for the isolated build cannot write to
+  // the normal temp directory. Stage the disposable source in the host temp
+  // directory so tests and packaged native tools keep their normal integrity.
+  const staging = await mkdtemp(join(tmpdir(), 'kevin-launcher-beta-'))
+  const source = join(staging, 'source')
   const modules = join(source, 'node_modules')
   let installer
   try {
@@ -105,19 +130,19 @@ async function main() {
     const filename = basename(build.installer)
     const sha = createHash('sha256')
     for await (const chunk of createReadStream(build.installer)) sha.update(chunk)
-    if (values['keep-unpacked']) await rename(build.unpacked, join(output, 'win-unpacked'))
+    if (values['keep-unpacked']) await moveArtifact(build.unpacked, join(output, 'win-unpacked'))
     const verification = {
       version: betaManifest.version, installer: filename, ...build.modes,
       size: (await stat(build.installer)).size, sha256: sha.digest('hex')
     }
     installer = join(output, filename)
-    await rename(build.installer, installer)
+    await moveArtifact(build.installer, installer)
     await writeFile(join(output, 'beta-verification.json'), JSON.stringify(verification, null, 2) + '\n')
   } catch (error) {
     if (installer) await rm(installer, { force: true })
     throw error
   } finally {
-    await rm(source, { recursive: true, force: true, maxRetries: 3 })
+    await rm(staging, { recursive: true, force: true, maxRetries: 3 })
   }
   console.log(installer)
 }

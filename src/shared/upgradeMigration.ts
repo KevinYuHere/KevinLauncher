@@ -16,6 +16,11 @@ import { isGameDiscoveryResult, type GameDiscoveryResult } from './gameDiscovery
  * version. A later build in the same release may continue the newest incomplete
  * ledger from its predecessor, so finishing beta.4's wallpapers under beta.5
  * does not start a second batch or rewrite the old settings.
+ *
+ * A schema-3 patch recipe may name an earlier exact stable recipe in
+ * `baseline`. Its manifest then only carries the patch's own operations; the
+ * compiled baseline supplies the appearance/wallpaper definitions. Journals
+ * always store the resolved policy, never the dependency-only manifest.
  */
 
 export const UPGRADE_MIGRATION_SCHEMA = 1
@@ -27,7 +32,11 @@ export const releaseOperations = {
   wallpapers: { name: '迁移壁纸', background: false },
   // The quick lookup stays on the loading screen so its verified candidates
   // can be reviewed immediately; it must not finish invisibly in the background.
-  'discover-games': { name: '查找本机游戏', background: false }
+  'discover-games': { name: '查找本机游戏', background: false },
+  // Carried by the patch recipe after the 3.1.0 introduction. It only repairs
+  // legacy icons of already imported games; discovery remains the existing
+  // manual confirmation flow.
+  'repair-game-icons': { name: '修复游戏图标', background: false }
 } as const
 export type ReleaseOperationId = keyof typeof releaseOperations
 export type ReleaseOperationPhase = 'pending' | 'running' | 'done' | 'failed' | 'deferred'
@@ -110,6 +119,12 @@ export interface UpgradeMigrationPolicy {
   appearance: UpgradeMigrationAppearance | null
   wallpapers: UpgradeMigrationWallpaperPolicy | null
   operations?: ReleaseOperationId[]
+  /**
+   * Schema-3 recipe dependency. A patch recipe names the earlier exact stable
+   * recipe whose compiled appearance/wallpaper definitions it inherits, so the
+   * 3.1.1 follow-up does not duplicate the signed 3.1.0 batch.
+   */
+  baseline?: string
 }
 
 export interface UpgradeMigrationTask {
@@ -251,6 +266,9 @@ export function normalizeUpgradeMigrationPolicy(raw: unknown): UpgradeMigrationP
   const replayFrom = raw.replayFrom
   if (replayFrom !== undefined && (schema !== 2 || !isSemVerVersion(replayFrom) ||
       migrationRelease(replayFrom) !== version)) return null
+  const baseline = raw.baseline
+  if (baseline !== undefined && (schema !== 3 || !isStableMigrationVersion(baseline) ||
+      compareVersions(baseline, version) >= 0)) return null
 
   let appearance: UpgradeMigrationAppearance | null = null
   if (raw.appearance !== undefined && raw.appearance !== null) {
@@ -294,7 +312,8 @@ export function normalizeUpgradeMigrationPolicy(raw: unknown): UpgradeMigrationP
       ops.includes('appearance') !== !!appearance || ops.includes('wallpapers') !== !!wallpapers) return null
     return {schema,version,appearance,wallpapers,operations:ops,
       ...(firstBeta === undefined ? {} : {firstBeta}),
-      ...(replayFrom === undefined ? {} : {replayFrom})}
+      ...(replayFrom === undefined ? {} : {replayFrom}),
+      ...(baseline === undefined ? {} : {baseline})}
   }
   if (!appearance && !wallpapers) return null
   return { schema: UPGRADE_MIGRATION_SCHEMA, version, appearance, wallpapers }
@@ -341,6 +360,13 @@ export function isUpgradeMigrationJournal(value: unknown): value is UpgradeMigra
   const policy = normalizeUpgradeMigrationPolicy(value.policy)
   if (!policy || !(policy.version === value.target ||
       policy.schema === 2 && acceptsMigrationVersion(value.target, policy.version, policy.firstBeta))) return false
+  // A journal always stores the resolved recipe. A dependency-only manifest
+  // (missing the inherited definitions) is not a valid durable progress record.
+  if (policy.baseline && (
+    !policy.appearance || !policy.wallpapers ||
+    !['discover-games', 'appearance', 'wallpapers'].every(id =>
+      policy.operations?.includes(id as ReleaseOperationId))
+  )) return false
   if (value.operations !== undefined) {
     const ids = plannedOperations(policy)
     if (!Array.isArray(value.operations) || value.operations.length !== ids.length ||

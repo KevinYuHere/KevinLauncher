@@ -222,7 +222,7 @@ function launch(
   runtimeKey: string,
   appName: string,
   hudConfig: KevinHudConfig,
-  options: { absorbLauncher?: boolean } = {}
+  options: { absorbLauncher?: boolean; launchToken?: number } = {}
 ): void {
   const request = test.lifecycle.prepareLaunch({
     runtimeKey,
@@ -231,7 +231,8 @@ function launch(
     iconUrl: `app://${runtimeKey}.png`,
     fontFamily: `${appName} Sans`,
     appGlass: DEFAULT_GLASS_APPEARANCE,
-    absorbLauncher: options.absorbLauncher
+    absorbLauncher: options.absorbLauncher,
+    launchToken: options.launchToken
   })
   expect(request).not.toBeNull()
   expect(test.lifecycle.commitLaunch(request!)).toBe(true)
@@ -393,6 +394,129 @@ describe('KEVIN HUD lifecycle', () => {
     expect(hotkeys.current?.release).toHaveBeenCalledOnce()
     expect(test.shell.restoreLauncher).toHaveBeenCalledOnce()
     expect(test.runtime.listenerCount).toBe(0)
+    expect(test.clock.pending).toBe(0)
+    test.lifecycle.dispose()
+  })
+
+  it('ends an unconfirmed launch once Runtime stops presenting it as starting', async () => {
+    const test = harness()
+    test.runtime.set([{ key: 'app-a', confirmed: false, starting: true, token: 41 }])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: false,
+      displaySeconds: 60,
+      restoreLauncher: true
+    }))
+    await settle()
+    expect(test.window.showFrames).toHaveLength(1)
+    expect(test.lifecycle.getState()).toMatchObject({
+      phase: 'announce',
+      visible: true,
+      activeSessions: 1
+    })
+
+    // The wrapper exits before the real game appears. Runtime keeps the lineage
+    // for a possible slow hand-off, but its bounded starting presentation ends;
+    // the HUD has nothing left to display and must leave through the normal
+    // reverse exit, restoring an absorbed launcher exactly once.
+    test.runtime.set([{ key: 'app-a', confirmed: false, starting: false, token: 41 }])
+    await settle()
+    expect(test.window.retractFrames).toHaveLength(1)
+    expect(test.window.retractFrames[0]).toMatchObject({ phase: 'exit', appName: 'Game A' })
+    expect(test.window.hideCount).toBe(1)
+    expect(test.shell.restoreLauncher).toHaveBeenCalledOnce()
+    expect(test.lifecycle.getState()).toMatchObject({
+      phase: 'idle',
+      visible: false,
+      activeSessions: 0
+    })
+    expect(test.runtime.listenerCount).toBe(0)
+    expect(test.clock.pending).toBe(0)
+    test.lifecycle.dispose()
+  })
+
+  it('keeps a confirmed session after Runtime stops calling it starting', async () => {
+    const test = harness()
+    test.runtime.set([{ key: 'app-a', confirmed: false, starting: true, token: 51 }])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: false,
+      displaySeconds: 60,
+      restoreLauncher: true
+    }))
+    await settle()
+    test.runtime.set([{ key: 'app-a', confirmed: true, starting: false, token: 51 }])
+    await settle()
+    expect(test.window.retractFrames).toHaveLength(0)
+    expect(test.lifecycle.getState()).toMatchObject({ visible: true, activeSessions: 1 })
+
+    test.runtime.set([])
+    await settle()
+    expect(test.window.retractFrames).toHaveLength(1)
+    expect(test.window.hideCount).toBe(1)
+    expect(test.shell.restoreLauncher).toHaveBeenCalledOnce()
+    test.lifecycle.dispose()
+  })
+
+  it('does not adopt a newer launch of the same app, and its stale exit cannot hide the new HUD', async () => {
+    const test = harness()
+    test.runtime.set([{ key: 'app-a', confirmed: false, starting: true, token: 61 }])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: false,
+      displaySeconds: 60
+    }), { launchToken: 61 })
+    await settle()
+    expect(test.window.showFrames).toHaveLength(1)
+
+    const gate = deferred()
+    test.window.retractGate = gate.promise
+    // A relaunch got a new Runtime token before the old HUD retired. The old
+    // session must end instead of treating the new launch as its own process.
+    test.runtime.set([{ key: 'app-a', confirmed: false, starting: true, token: 62 }])
+    await settle()
+    expect(test.window.retractFrames).toHaveLength(1)
+    expect(test.lifecycle.getState()).toMatchObject({ activeSessions: 0 })
+
+    // The new launch commits while the old reverse animation is still pending.
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: false,
+      displaySeconds: 60
+    }), { launchToken: 62 })
+    await settle()
+    expect(test.window.showFrames).toHaveLength(2)
+    expect(test.lifecycle.getState()).toMatchObject({ visible: true, activeSessions: 1 })
+
+    gate.resolve()
+    await settle()
+    // The stale retraction must not hide the newer session.
+    expect(test.window.hideCount).toBe(0)
+    expect(test.lifecycle.getState()).toMatchObject({ visible: true, activeSessions: 1 })
+    test.lifecycle.dispose()
+  })
+
+  it('defers an absorbed launcher restore until the departure for a session that never showed finishes', async () => {
+    const collapse = deferred()
+    const test = harness({ collapse: collapse.promise })
+    test.runtime.set([{ key: 'app-a', confirmed: false, starting: true, token: 71 }])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: false,
+      displaySeconds: 60,
+      restoreLauncher: true
+    }))
+    await settle()
+    // The absorbing launch is still waiting for the real main-window collapse.
+    expect(test.window.showFrames).toHaveLength(0)
+    expect(test.shell.waitForMainWindowCollapse).toHaveBeenCalledOnce()
+
+    test.runtime.set([])
+    await settle()
+    expect(test.lifecycle.getState()).toMatchObject({ activeSessions: 0, visible: false })
+    // The launcher is being collapsed for this session; restoring now would
+    // just be hidden again when that departure completes.
+    expect(test.shell.restoreLauncher).not.toHaveBeenCalled()
+
+    collapse.resolve()
+    await settle()
+    expect(test.shell.restoreLauncher).toHaveBeenCalledOnce()
+    expect(test.window.showFrames).toHaveLength(0)
     expect(test.clock.pending).toBe(0)
     test.lifecycle.dispose()
   })

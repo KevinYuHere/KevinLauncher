@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -8,6 +8,7 @@ import {
   type GameDiscoveryCandidate
 } from '@shared/gameDiscovery'
 import { discoverGames } from '../src/main/services/gameDiscovery'
+import { InstalledGameScanner } from '../src/main/services/installedGameScan'
 
 const roots: string[] = []
 
@@ -77,12 +78,14 @@ async function makeBase(): Promise<{ root: string; programData: string; programF
 function isolatedScan(
   programData: string,
   programFiles: string,
-  rows: Array<{ game: 'identityv'; path: string }> = []
+  rows: Array<{ game: 'identityv'; path: string }> = [],
+  driveRoots?: readonly string[]
 ) {
   return {
     environment: { ProgramData: programData, ProgramFiles: programFiles },
     identityVInstall: { env: { ProgramData: programData }, includeDefaultDirectories: false },
     registry: { readCandidates: async () => rows },
+    ...(driveRoots ? { identityVDriveRoots: driveRoots } : {}),
     now: () => new Date('2026-12-02T00:00:00.000Z')
   }
 }
@@ -91,6 +94,36 @@ function identityCandidate(candidates: GameDiscoveryCandidate[]): GameDiscoveryC
   const candidate = candidates.find(({ game }) => game === 'identityv')
   if (!candidate) throw new Error('Identity V candidate was not discovered')
   return candidate
+}
+
+/** Quick mode must never enumerate volumes; failing loudly catches an accidental index request. */
+function quickScanner(
+  programData: string,
+  programFiles: string,
+  rows: Array<{ game: 'identityv'; path: string }>,
+  driveRoots: readonly string[]
+): InstalledGameScanner {
+  return new InstalledGameScanner(
+    async () => { throw new Error('quick mode must not enumerate volumes') },
+    isolatedScan(programData, programFiles, rows, driveRoots)
+  )
+}
+
+function identityEntries(candidates: GameDiscoveryCandidate[]): GameDiscoveryCandidate[] {
+  return candidates.filter(({ game }) => game === 'identityv')
+}
+
+function identityTool(candidates: GameDiscoveryCandidate[]): GameDiscoveryCandidate {
+  const tool = candidates.find(({ requiresGameDirectory }) => requiresGameDirectory === true)
+  if (!tool) throw new Error('Identity V launcher candidate was not discovered')
+  return tool
+}
+
+function identityBodies(candidates: GameDiscoveryCandidate[]): string[] {
+  return identityEntries(candidates)
+    .filter(({ requiresGameDirectory }) => requiresGameDirectory !== true)
+    .map(({ installDirectory }) => installDirectory)
+    .sort()
 }
 
 afterEach(async () => {
@@ -162,6 +195,171 @@ describe('Identity V discovery', () => {
     expect(isGameDiscoveryCandidateAlreadyAdded(candidate, [
       { launchMethods: [{ targetPath: join(idvRoot, '点我启动工具.bat') }] }
     ])).toBe(true)
+  })
+
+  it('finds the real body from a fixed drive \\dwrg folder and keeps the BAT launch', async () => {
+    const { root, programData, programFiles } = await makeBase()
+    const idvRoot = join(root, 'IDV-Login')
+    const driveRoot = join(root, 'fixed-drive-d')
+    const gameRoot = join(driveRoot, 'dwrg')
+    await makeIdvInstall(idvRoot)
+    await makeGameRoot(gameRoot)
+    await writeInstallFlag(programData, idvRoot)
+
+    const result = await discoverGames(isolatedScan(programData, programFiles, [], [driveRoot]))
+    const candidate = identityCandidate(result.candidates)
+    expect(candidate.installDirectory).toBe(idvRoot)
+    expect(candidate.executablePath).toBe(join(idvRoot, '点我启动工具.bat'))
+    expect(candidate.suggestedGameDirectory).toBe(gameRoot)
+    expect(candidate.monitorProcessNames).toEqual(['dwrg.exe'])
+    expect(candidate.launch).toMatchObject({
+      targetPath: join(idvRoot, '点我启动工具.bat'),
+      arguments: '--open-ui',
+      workingDirectory: idvRoot
+    })
+
+    // The launcher entry and the timing body stay separate: the BAT launches,
+    // the verified game root is what the runtime monitors.
+    expect(discoveredGameToNewApp(candidate)).toMatchObject({
+      addonId: 'identityv',
+      gameDirectory: gameRoot,
+      monitorProcessNames: ['dwrg.exe'],
+      launchMethods: [{
+        targetPath: join(idvRoot, '点我启动工具.bat'),
+        arguments: '--open-ui',
+        workingDirectory: idvRoot
+      }]
+    })
+  })
+
+  it('ignores an unverified fixed-drive \\dwrg lookalike', async () => {
+    const { root, programData, programFiles } = await makeBase()
+    const idvRoot = join(root, 'IDV-Login')
+    const driveRoot = join(root, 'fixed-drive-e')
+    await makeIdvInstall(idvRoot)
+    await writeInstallFlag(programData, idvRoot)
+
+    // Same executable name, but the marker points at another copy.
+    await makeGameRoot(join(driveRoot, 'dwrg'), {
+      markerPath: join(root, 'elsewhere', 'dwrg.exe')
+    })
+
+    const result = await discoverGames(isolatedScan(programData, programFiles, [], [driveRoot]))
+    expect(identityCandidate(result.candidates).suggestedGameDirectory).toBeNull()
+  })
+
+  it('does not pick one body when a fixed-drive and a registered client both verify', async () => {
+    const { root, programData, programFiles } = await makeBase()
+    const idvRoot = join(root, 'IDV-Login')
+    const driveRoot = join(root, 'fixed-drive-f')
+    const fixedGame = join(driveRoot, 'dwrg')
+    const registeredGame = join(root, 'games', '第五人格 另一份')
+    await makeIdvInstall(idvRoot)
+    await makeGameRoot(fixedGame)
+    await makeGameRoot(registeredGame)
+    await writeInstallFlag(programData, idvRoot)
+
+    const candidate = identityCandidate((await discoverGames(isolatedScan(
+      programData,
+      programFiles,
+      [{ game: 'identityv', path: registeredGame }],
+      [driveRoot]
+    ))).candidates)
+    expect(candidate.suggestedGameDirectory).toBeNull()
+    // With no unique body, the import payload stays empty rather than guessing.
+    const added = discoveredGameToNewApp(candidate)
+    expect(added.gameDirectory).toBeNull()
+    expect(added.monitorProcessNames).toEqual([])
+  })
+
+  it('collapses a junction alias of the same body into one candidate', async () => {
+    const { root, programData, programFiles } = await makeBase()
+    const idvRoot = join(root, 'IDV-Login')
+    const driveRoot = join(root, 'fixed-drive-g')
+    const fixedGame = join(driveRoot, 'dwrg')
+    const alias = join(root, '第五人格 alias')
+    await makeIdvInstall(idvRoot)
+    await makeGameRoot(fixedGame)
+    await fs.symlink(fixedGame, alias, 'junction')
+    await writeInstallFlag(programData, idvRoot)
+
+    const candidate = identityCandidate((await discoverGames(isolatedScan(
+      programData,
+      programFiles,
+      [{ game: 'identityv', path: alias }],
+      [driveRoot]
+    ))).candidates)
+    expect(candidate.suggestedGameDirectory).toBe(alias)
+    expect(discoveredGameToNewApp(candidate).gameDirectory).toBe(alias)
+  })
+
+  it('quick scan keeps a fixed-drive body and a distinct registered body ambiguous', async () => {
+    const { root, programData, programFiles } = await makeBase()
+    const idvRoot = join(root, 'IDV-Login')
+    const driveRoot = join(root, 'fixed-drive-h')
+    const fixedGame = join(driveRoot, 'dwrg')
+    const registeredGame = join(root, 'games', '第五人格 已登记')
+    await makeIdvInstall(idvRoot)
+    await makeGameRoot(fixedGame)
+    await makeGameRoot(registeredGame)
+    await writeInstallFlag(programData, idvRoot)
+
+    const result = await quickScanner(programData, programFiles, [
+      { game: 'identityv', path: registeredGame }
+    ], [driveRoot]).scan({ mode: 'quick', addonId: 'identityv' })
+
+    expect(result.mode).toBe('quick')
+    // The re-verifier must not collapse the two bodies into the registered one.
+    const tool = identityTool(result.candidates)
+    expect(tool.installDirectory).toBe(idvRoot)
+    expect(tool.suggestedGameDirectory).toBeNull()
+    expect(discoveredGameToNewApp(tool).gameDirectory).toBeNull()
+    // Both bodies stay available for explicit manual linking.
+    expect(identityBodies(result.candidates)).toEqual([fixedGame, registeredGame].sort())
+  })
+
+  it('quick scan keeps two fixed-only bodies for manual linking', async () => {
+    const { root, programData, programFiles } = await makeBase()
+    const idvRoot = join(root, 'IDV-Login')
+    const driveA = join(root, 'fixed-drive-i')
+    const driveB = join(root, 'fixed-drive-j')
+    const firstGame = join(driveA, 'dwrg')
+    const secondGame = join(driveB, 'dwrg')
+    await makeIdvInstall(idvRoot)
+    await makeGameRoot(firstGame)
+    await makeGameRoot(secondGame)
+    await writeInstallFlag(programData, idvRoot)
+
+    const result = await quickScanner(programData, programFiles, [], [driveA, driveB])
+      .scan({ mode: 'quick', addonId: 'identityv' })
+
+    const tool = identityTool(result.candidates)
+    expect(tool.suggestedGameDirectory).toBeNull()
+    expect(discoveredGameToNewApp(tool).gameDirectory).toBeNull()
+    expect(identityBodies(result.candidates)).toEqual([firstGame, secondGame].sort())
+  })
+
+  it('quick scan physically deduplicates a registered junction alias of a fixed body', async () => {
+    const { root, programData, programFiles } = await makeBase()
+    const idvRoot = join(root, 'IDV-Login')
+    const driveRoot = join(root, 'fixed-drive-k')
+    const fixedGame = join(driveRoot, 'dwrg')
+    const alias = join(root, '第五人格 登记别名')
+    await makeIdvInstall(idvRoot)
+    await makeGameRoot(fixedGame)
+    await fs.symlink(fixedGame, alias, 'junction')
+    await writeInstallFlag(programData, idvRoot)
+
+    const result = await quickScanner(programData, programFiles, [
+      { game: 'identityv', path: alias }
+    ], [driveRoot]).scan({ mode: 'quick', addonId: 'identityv' })
+
+    // One physical body: the registered spelling stays the suggestion and no
+    // duplicate manual-link candidate is produced.
+    expect(identityEntries(result.candidates)).toHaveLength(1)
+    const tool = identityTool(result.candidates)
+    expect(tool.suggestedGameDirectory).toBe(alias)
+    expect(discoveredGameToNewApp(tool).gameDirectory).toBe(alias)
   })
 
   it('allows adding the discovered tool without the optional game root', async () => {
@@ -313,4 +511,47 @@ describe('Identity V discovery', () => {
       expect(rejected.monitorProcessNames).toEqual([])
     }
   })
+
+  const actualGameRoot = 'D:\\dwrg'
+  const actualIdvRoot = 'D:\\ProgramData\\IDV-Login'
+  const hasActualGame = process.platform === 'win32' &&
+    existsSync(join(actualGameRoot, 'dwrg.exe')) &&
+    existsSync(join(actualGameRoot, '.idv-login-installation.json'))
+  it.skipIf(!hasActualGame)(
+    'reads the actual D:/dwrg marker and returns its real game root',
+    async () => {
+      const { root, programData, programFiles } = await makeBase()
+      const idvRoot = join(root, 'IDV-Login')
+      await makeIdvInstall(idvRoot)
+      await writeInstallFlag(programData, idvRoot)
+
+      const result = await discoverGames(isolatedScan(programData, programFiles, [], ['D:\\']))
+      const candidate = identityCandidate(result.candidates)
+      expect(candidate.installDirectory).toBe(idvRoot)
+      expect(candidate.suggestedGameDirectory).toBe(actualGameRoot)
+      expect(candidate.launch?.targetPath).toBe(join(idvRoot, '点我启动工具.bat'))
+      expect(discoveredGameToNewApp(candidate)).toMatchObject({
+        gameDirectory: actualGameRoot,
+        monitorProcessNames: ['dwrg.exe']
+      })
+    }
+  )
+
+  it.skipIf(!hasActualGame || !existsSync(join(actualIdvRoot, '点我启动工具.bat')))(
+    'production quick scan locates the actual idv-login and its D:/dwrg body',
+    async () => {
+      const { scanInstalledGames } = await import('../src/main/services/installedGameScan')
+      const result = await scanInstalledGames({ mode: 'quick', addonId: 'identityv', refresh: true })
+      const candidate = identityCandidate(result.candidates)
+      expect(candidate.installDirectory).toBe(actualIdvRoot)
+      expect(candidate.executablePath).toBe(join(actualIdvRoot, '点我启动工具.bat'))
+      expect(candidate.suggestedGameDirectory).toBe(actualGameRoot)
+      expect(candidate.launch?.targetPath).toBe(join(actualIdvRoot, '点我启动工具.bat'))
+      expect(discoveredGameToNewApp(candidate)).toMatchObject({
+        gameDirectory: actualGameRoot,
+        monitorProcessNames: ['dwrg.exe'],
+        launchMethods: [{ targetPath: join(actualIdvRoot, '点我启动工具.bat') }]
+      })
+    }
+  )
 })

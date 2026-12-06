@@ -637,9 +637,9 @@ function flushWhenVisible(): void {
     if (!document.hidden && !root.hasAttribute('data-visual-paused')) scheduleChromeContrast()
   }
   document.addEventListener('visibilitychange', wake, { passive: true })
-  // `data-visual-paused` covers a running game, lost focus and display sleep.
-  // Recompute once the shared visual gate releases instead of sampling while
-  // the user cannot see the launcher.
+  // `data-visual-paused` covers lost focus, hidden/minimized/tray, lock and
+  // display sleep. Recompute once the shared visual gate releases instead of
+  // sampling while the user cannot see the launcher.
   new MutationObserver(wake).observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['data-visual-paused']
