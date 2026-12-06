@@ -47,12 +47,21 @@ const FRESH_HUD_DEFAULTS = Object.freeze({
 })
 const FEATURE_INTRO_TEXT = '全新功能「KEVIN HUD」现已上线！请前往模块管理体验！'
 const LEGACY_FEATURE_INTRO_VERSION = '3.0.0-beta.13'
-// The 3.1.1 patch may only be offered as an app-only update from the published
-// 3.1.0 host. These values are the predecessor and runtime that acceptance
-// pins, not assumptions about the candidate itself.
-const STABLE_LIGHT_UPDATE_VERSION = '3.1.1'
-const STABLE_LIGHT_UPDATE_FROM_VERSION = '3.1.0'
+// App-only patches may only be offered from one exact published predecessor.
+// 3.1.1 stays in the map so its acceptance path is retained; 3.1.2 follows it
+// as the critical patch. Both predecessors must keep the canonical 3.1.0 host
+// fingerprint and Electron runtime instead of forcing a full installer.
 const STABLE_LIGHT_UPDATE_ELECTRON = '44.7.0'
+const STABLE_LIGHT_UPDATE_BASELINE = '3.1.0'
+const STABLE_LIGHT_UPDATES = Object.freeze({
+  '3.1.1': Object.freeze({ fromVersion: '3.1.0', critical: false }),
+  '3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true })
+})
+// The published 3.1.x host chain. The canonical release checkout hashes Windows
+// text as CRLF (0885); the measured LF equivalent is the only alternate 3.1.2
+// may advertise. Both hashes are raw bytes, never normalized replacements.
+const STABLE_LIGHT_UPDATE_HOST = '088525b4932ea477358567032534dd4316301e3bd1953dc64c57733d78d795c4'
+const STABLE_LIGHT_UPDATE_LF_HOST = 'e2d0108ee1061218c65a2a9eb7c8fad855c915e5194ba64a475c6b9c13ff9cb2'
 const setupField = label => `[...document.querySelectorAll('.setup-field')].find(field =>
   field.querySelector('.setup-field-label')?.textContent.trim() === ${JSON.stringify(label)})`
 
@@ -101,26 +110,83 @@ function assertNoSharedHostInPayload(files, label) {
 }
 
 /**
+ * Compare only the descriptor fields that every published updater understands.
+ * 3.1.0/3.1.1 predate the optional line-ending alternates, so their raw host
+ * fingerprint and three exact protocols must still match the target; the newer
+ * optional field may not be required from those published manifests.
+ */
+function assertSameRawCompatibility(actual, expected, message) {
+  for (const field of ['shellProtocol', 'installProtocol', 'dataSchema', 'hostSha256']) {
+    assert.equal(actual?.[field], expected?.[field], message + '：' + field)
+  }
+}
+
+/**
+ * 3.1.2 keeps the canonical raw host as its primary fingerprint and must also
+ * advertise the measured LF equivalent. Published 3.1.0/3.1.1 updaters cannot
+ * read the optional field, so predecessor comparisons stay on the raw fields.
+ */
+function assertLightUpdateHostAlternates(compatibility, version, canonicalHostSha256, lfHostSha256) {
+  if (version !== '3.1.2') return
+  assert.equal(compatibility.hostSha256, canonicalHostSha256,
+    version + ' 更新清单必须保留规范宿主原始指纹')
+  assert.ok(Array.isArray(compatibility.hostSha256Alternates),
+    version + ' 更新清单必须声明已知的宿主行尾等价指纹')
+  assert.ok(compatibility.hostSha256Alternates.includes(lfHostSha256),
+    version + ' 更新清单必须覆盖已实测的 LF 宿主指纹 ' + lfHostSha256)
+}
+
+/**
  * The actual lightweight-update gate: the parsed candidate and the published
- * source manifest must agree on Electron, protocols and the host/model
+ * source manifest must agree on Electron, protocols and the raw host
  * fingerprint, and the installed bytes of both versions must confirm it.
  */
 function assertLightUpdateCompatibility({ candidate, source, installedSource, installedTarget, electron }) {
-  assert.ok(candidate.compatibility, '3.1.1 更新清单必须声明兼容信息')
-  assert.ok(source.compatibility, '已发布 v3.1.0 更新清单必须声明兼容信息')
-  assert.ok(installedSource, '已安装 v3.1.0 必须提供兼容信息')
-  assert.ok(installedTarget, '已安装 3.1.1 必须提供兼容信息')
-  assert.equal(candidate.electron, electron, '3.1.1 更新清单必须使用 Electron ' + electron)
-  assert.equal(source.electron, electron, '已发布 v3.1.0 更新清单必须使用 Electron ' + electron)
-  assert.equal(candidate.electron, source.electron, '3.1.1 与 v3.1.0 的 Electron 版本必须一致')
-  assert.deepEqual(candidate.compatibility, source.compatibility,
-    '3.1.1 的兼容指纹与协议必须与已发布 v3.1.0 完全一致')
+  assert.ok(candidate.compatibility, candidate.version + ' 更新清单必须声明兼容信息')
+  assert.ok(source.compatibility, '已发布 v' + source.version + ' 更新清单必须声明兼容信息')
+  assert.ok(installedSource, '已安装 v' + source.version + ' 必须提供兼容信息')
+  assert.ok(installedTarget, '已安装 ' + candidate.version + ' 必须提供兼容信息')
+  assert.equal(candidate.electron, electron, candidate.version + ' 更新清单必须使用 Electron ' + electron)
+  assert.equal(source.electron, electron, '已发布 v' + source.version + ' 更新清单必须使用 Electron ' + electron)
+  assert.equal(candidate.electron, source.electron,
+    candidate.version + ' 与 v' + source.version + ' 的 Electron 版本必须一致')
+  assertSameRawCompatibility(candidate.compatibility, source.compatibility,
+    candidate.version + ' 的原始宿主指纹与协议必须与已发布 v' + source.version + ' 完全一致')
   assert.deepEqual(installedSource, source.compatibility,
-    '已安装 v3.1.0 资源的兼容信息必须与公开清单一致')
+    '已安装 v' + source.version + ' 资源的兼容信息必须与公开清单一致')
   assert.deepEqual(installedTarget, candidate.compatibility,
-    '已安装 3.1.1 资源的兼容信息必须与候选清单一致')
-  assert.deepEqual(installedSource, installedTarget,
-    '轻量更新前后宿主协议与兼容指纹必须保持不变')
+    '已安装 ' + candidate.version + ' 资源的兼容信息必须与候选清单一致')
+  assertSameRawCompatibility(installedSource, installedTarget,
+    '轻量更新前后宿主协议与原始兼容指纹必须保持不变')
+}
+
+/**
+ * The exact one-time batch carried by an app-only patch: inherit the 3.1.0
+ * introduction recipe and append the game-icon repair. It must match the
+ * versioned file packaged in `upgrade-migration.json`, not a verifier-only
+ * approximation.
+ */
+function expectedLightUpdateMigration(version) {
+  return {
+    schema: 3,
+    version,
+    baseline: '3.1.0',
+    operations: ['repair-game-icons']
+  }
+}
+
+function assertLightUpdateMigration(recipe, version, label) {
+  assert.deepEqual(recipe, expectedLightUpdateMigration(version),
+    label + '必须内嵌继承 3.1.0 基线并追加游戏图标修复的精确升级配方')
+}
+
+/** A critical patch must carry its own exact-version release policy marker. */
+function assertLightUpdatePolicy(files, version, label, critical) {
+  if (!critical) return
+  assert.ok(files['theme-policy.json'], label + '缺少版本化发布策略')
+  const policy = JSON.parse(files['theme-policy.json'].toString('utf8'))
+  assert.equal(policy.version, version, label + '的发布策略必须属于 ' + version)
+  assert.equal(policy.critical, true, label + '的发布策略必须标记 critical=true')
 }
 
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
@@ -1523,6 +1589,11 @@ async function verifyLightUpdatePayload(version, manifest, label) {
     manifest.compatibility,
     label + '内的兼容信息与更新清单不一致'
   )
+  assert.ok(files['upgrade-migration.json'], label + '缺少升级迁移配方')
+  assertLightUpdateMigration(
+    JSON.parse(files['upgrade-migration.json'].toString('utf8')), version, label
+  )
+  assertLightUpdatePolicy(files, version, label, STABLE_LIGHT_UPDATES[version]?.critical === true)
   return { files, names, size: payload.size, sha256: payload.sha256 }
 }
 
@@ -1595,10 +1666,11 @@ async function verifyFreshBeta() {
 
 async function verifyPublishedOverlay() {
   // A stable 3.1.0 candidate must prove the exact old public client it replaces.
-  // The 3.1.1 patch instead pins the already published 3.1.0 host so a
+  // 3.1.1 and 3.1.2 instead pin one already published predecessor so a
   // lightweight update cannot be accepted against an older or newer source.
   const stable310Migration = !beta && source.version === STABLE_MIGRATION_VERSION
-  const stableLightUpdate = !beta && source.version === STABLE_LIGHT_UPDATE_VERSION
+  const lightUpdateSpec = !beta ? STABLE_LIGHT_UPDATES[source.version] ?? null : null
+  const stableLightUpdate = lightUpdateSpec !== null
   const candidateManifest = stable310Migration || stableLightUpdate
     ? parseUpdateManifest(await readFile(join(dir, 'update-manifest.json'), 'utf8'), source.version)
     : null
@@ -1606,11 +1678,14 @@ async function verifyPublishedOverlay() {
     assert.equal(candidateManifest.critical, true, '3.1.0 正式更新清单必须标记 critical=true')
     console.log('Verified the 3.1.0 update manifest is a critical release')
   }
-  assert(!stableLightUpdate || process.argv[4] === undefined ||
-    process.argv[4] === 'v' + STABLE_LIGHT_UPDATE_FROM_VERSION,
-  '3.1.1 轻量更新验证固定使用已发布 v3.1.0 来源')
+  if (stableLightUpdate) {
+    assert.equal(candidateManifest.critical, lightUpdateSpec.critical,
+      source.version + ' 正式更新清单必须标记 critical=' + lightUpdateSpec.critical)
+    assert.ok(process.argv[4] === undefined || process.argv[4] === 'v' + lightUpdateSpec.fromVersion,
+      source.version + ' 轻量更新验证固定使用已发布 v' + lightUpdateSpec.fromVersion + ' 来源')
+  }
   const previousTag = stableLightUpdate
-    ? 'v' + STABLE_LIGHT_UPDATE_FROM_VERSION
+    ? 'v' + lightUpdateSpec.fromVersion
     : process.argv[4] ?? (stable310Migration ? 'v2.0.5' : 'latest')
   const previousInstaller = await releasedAssets(previousTag)
   const previous = beta ? await releasedAssets('v2.0.5') : previousInstaller
@@ -1620,21 +1695,45 @@ async function verifyPublishedOverlay() {
   let sourceLightCompatibility = null
   let sourceLightModels = null
   if (stableLightUpdate) {
-    assert.equal(previousTag, 'v' + STABLE_LIGHT_UPDATE_FROM_VERSION, '3.1.1 轻量更新必须固定以 v3.1.0 为来源')
-    assert.equal(previousInstaller.manifest.version, STABLE_LIGHT_UPDATE_FROM_VERSION,
-      '3.1.1 轻量更新只能从已发布 v3.1.0 升级')
+    assert.equal(previousTag, 'v' + lightUpdateSpec.fromVersion,
+      source.version + ' 轻量更新必须固定以 v' + lightUpdateSpec.fromVersion + ' 为来源')
+    assert.equal(previousInstaller.manifest.version, lightUpdateSpec.fromVersion,
+      source.version + ' 轻量更新只能从已发布 v' + lightUpdateSpec.fromVersion + ' 升级')
     assert.equal(candidateManifest.electron, STABLE_LIGHT_UPDATE_ELECTRON,
-      '3.1.1 更新清单必须使用 Electron ' + STABLE_LIGHT_UPDATE_ELECTRON)
+      source.version + ' 更新清单必须使用 Electron ' + STABLE_LIGHT_UPDATE_ELECTRON)
     assert.equal(previousInstaller.manifest.electron, STABLE_LIGHT_UPDATE_ELECTRON,
-      '已发布 v3.1.0 清单必须使用 Electron ' + STABLE_LIGHT_UPDATE_ELECTRON)
-    assert.ok(candidateManifest.compatibility, '3.1.1 更新清单必须声明兼容信息')
-    assert.ok(previousInstaller.manifest.compatibility, '已发布 v3.1.0 更新清单必须声明兼容信息')
-    assert.deepEqual(candidateManifest.compatibility, previousInstaller.manifest.compatibility,
-      '3.1.1 的兼容指纹与协议必须与已发布 v3.1.0 完全一致')
-    lightPayload = await verifyLightUpdatePayload(source.version, candidateManifest, '3.1.1 应用更新包')
-    console.log('Verified 3.1.1 lightweight manifest and app-only ZIP against published v3.1.0: ' +
+      '已发布 v' + lightUpdateSpec.fromVersion + ' 清单必须使用 Electron ' + STABLE_LIGHT_UPDATE_ELECTRON)
+    assert.ok(candidateManifest.compatibility, source.version + ' 更新清单必须声明兼容信息')
+    assertLightUpdateHostAlternates(candidateManifest.compatibility, source.version,
+      STABLE_LIGHT_UPDATE_HOST, STABLE_LIGHT_UPDATE_LF_HOST)
+    assert.ok(previousInstaller.manifest.compatibility,
+      '已发布 v' + lightUpdateSpec.fromVersion + ' 更新清单必须声明兼容信息')
+    assertSameRawCompatibility(candidateManifest.compatibility, previousInstaller.manifest.compatibility,
+      source.version + ' 的原始宿主指纹与协议必须与已发布 v' + lightUpdateSpec.fromVersion + ' 完全一致')
+    // The predecessor may itself be a patch. Proving the original 3.1.0
+    // manifest and runtime still match avoids installing a third full package.
+    if (lightUpdateSpec.fromVersion !== STABLE_LIGHT_UPDATE_BASELINE) {
+      const canonical = await releasedAssets('v' + STABLE_LIGHT_UPDATE_BASELINE)
+      assert.equal(canonical.manifest.version, STABLE_LIGHT_UPDATE_BASELINE,
+        '规范共享宿主的已发布版本必须是 ' + STABLE_LIGHT_UPDATE_BASELINE)
+      assert.equal(canonical.manifest.electron, STABLE_LIGHT_UPDATE_ELECTRON,
+        '已发布 v' + STABLE_LIGHT_UPDATE_BASELINE + ' 清单必须使用 Electron ' + STABLE_LIGHT_UPDATE_ELECTRON)
+      assertSameRawCompatibility(canonical.manifest.compatibility,
+        previousInstaller.manifest.compatibility,
+        '已发布 v' + lightUpdateSpec.fromVersion + ' 必须沿用 v' + STABLE_LIGHT_UPDATE_BASELINE + ' 的规范宿主指纹和协议')
+      assertSameRawCompatibility(canonical.manifest.compatibility,
+        candidateManifest.compatibility,
+        source.version + ' 必须沿用 v' + STABLE_LIGHT_UPDATE_BASELINE + ' 的规范宿主指纹和协议')
+      console.log('Verified published v' + lightUpdateSpec.fromVersion + ' still shares the v' +
+        STABLE_LIGHT_UPDATE_BASELINE + ' host and Electron ' + STABLE_LIGHT_UPDATE_ELECTRON)
+    }
+    lightPayload = await verifyLightUpdatePayload(source.version, candidateManifest,
+      source.version + ' 应用更新包')
+    console.log('Verified ' + source.version + ' lightweight manifest and app-only ZIP against published v' +
+      lightUpdateSpec.fromVersion + ': ' +
       JSON.stringify({
         electron: candidateManifest.electron,
+        critical: candidateManifest.critical,
         compatibility: candidateManifest.compatibility,
         payloadSize: lightPayload.size,
         appSize: candidateManifest.appSize,
@@ -1660,19 +1759,20 @@ async function verifyPublishedOverlay() {
     await mkdir(upgradeData, { recursive: true })
     await writeFile(join(upgradeData, 'config.json'),
       JSON.stringify({ version: configVersion, apps: [], linkedLaunches: [] }) + '\n', { flag: 'wx' })
-    console.log('Seeded the 3.1.1 light-update source profile in ' + upgradeData)
+    console.log('Seeded the ' + source.version + ' light-update source profile in ' + upgradeData)
   }
   const { target: existing } = await install(previousFile, 'upgrade', previousInstaller.manifest.version)
   if (stableLightUpdate) {
     const sourceResources = join(existing, 'resources')
     sourceLightCompatibility = await installedCompatibility(
-      sourceResources, previous.manifest.version, '已安装 v3.1.0')
+      sourceResources, previous.manifest.version, '已安装 v' + previous.manifest.version)
     assert.deepEqual(sourceLightCompatibility, previousInstaller.manifest.compatibility,
-      '已安装 v3.1.0 资源的兼容信息必须与公开清单一致')
-    assert.deepEqual(sourceLightCompatibility, candidateManifest.compatibility,
-      '3.1.1 与已安装 v3.1.0 的兼容信息必须一致')
+      '已安装 v' + previous.manifest.version + ' 资源的兼容信息必须与公开清单一致')
+    assertSameRawCompatibility(sourceLightCompatibility, candidateManifest.compatibility,
+      source.version + ' 的原始宿主指纹与协议必须与已安装 v' + previous.manifest.version + ' 一致')
     sourceLightModels = await verifyWallpaperHost(sourceResources)
-    console.log('Verified installed v3.1.0 compatibility and locked wallpaper models for the 3.1.1 gate')
+    console.log('Verified installed v' + previous.manifest.version +
+      ' compatibility and locked wallpaper models for the ' + source.version + ' gate')
   }
   if (!beta && previous.manifest.version === '2.0.5') {
     verifiedLegacyEntry = join(existing, windowsLayout.entry)
@@ -1686,8 +1786,10 @@ async function verifyPublishedOverlay() {
   const previousUserAgent = await previousUi.run('navigator.userAgent')
   if (beta) assert.ok(previousUserAgent.includes('Electron/' + previous.manifest.electron))
   if (stableLightUpdate) {
-    assert.match(previousUserAgent, /Electron\/44\.7\.0(?:[^\d]|$)/,
-      '实际安装的 v3.1.0 运行库必须是 Electron 44.7.0，才能沿用同一宿主做轻量更新')
+    assert.match(previousUserAgent,
+      new RegExp('Electron/' + escapeRegExp(STABLE_LIGHT_UPDATE_ELECTRON) + '(?:[^\\d]|$)'),
+      '实际安装的 v' + previous.manifest.version + ' 运行库必须是 Electron ' +
+        STABLE_LIGHT_UPDATE_ELECTRON + '，才能沿用同一宿主做轻量更新')
   }
   assert.ok((await previousUi.run('window.api.listApps()')).some(app => app.id === fixture.id))
   assert.equal((await previousUi.run('window.api.playTimeTotals()'))[fixture.id], 60)
@@ -1710,18 +1812,19 @@ async function verifyPublishedOverlay() {
   verifiedLegacyEntry = null
   assert.equal(existing, covering)
   if (stableLightUpdate) {
-    assert.ok(lightPayload, '3.1.1 轻量更新检查缺少应用 ZIP')
-    assert.ok(sourceLightCompatibility && sourceLightModels, '缺少已安装 v3.1.0 的轻量更新基线')
+    assert.ok(lightPayload, source.version + ' 轻量更新检查缺少应用 ZIP')
+    assert.ok(sourceLightCompatibility && sourceLightModels,
+      '缺少已安装 v' + previous.manifest.version + ' 的轻量更新基线')
     const targetResources = join(covering, 'resources')
     const installedTargetCompatibility = await installedCompatibility(
-      targetResources, source.version, '已安装 3.1.1')
+      targetResources, source.version, '已安装 ' + source.version)
     assert.deepEqual(installedTargetCompatibility, candidateManifest.compatibility,
-      '已安装 3.1.1 资源的兼容信息必须与候选清单一致')
+      '已安装 ' + source.version + ' 资源的兼容信息必须与候选清单一致')
     const targetModels = await verifyWallpaperHost(targetResources)
     assert.equal(targetModels, sourceLightModels, '源与目标锁定的壁纸模型清单必须完全一致')
     assert.deepEqual(lightPayload.files,
       await readFileTree(join(targetResources, 'app-' + source.version)),
-      '3.1.1 安装后的应用目录必须与公开应用 ZIP 完全一致')
+      source.version + ' 安装后的应用目录必须与公开应用 ZIP 完全一致')
     assertLightUpdateCompatibility({
       candidate: candidateManifest,
       source: previousInstaller.manifest,
@@ -1732,7 +1835,9 @@ async function verifyPublishedOverlay() {
     lightUpdate = {
       fromVersion: previous.manifest.version,
       electron: candidateManifest.electron,
+      critical: candidateManifest.critical,
       compatibility: candidateManifest.compatibility,
+      migration: expectedLightUpdateMigration(source.version),
       payloadSize: lightPayload.size,
       payloadSha256: lightPayload.sha256,
       appSize: candidateManifest.appSize,
@@ -1741,7 +1846,8 @@ async function verifyPublishedOverlay() {
       modelsSha256: createHash('sha256').update(targetModels).digest('hex'),
       sourceInstallerSha256: previousInstaller.manifest.installerSha256
     }
-    console.log('Verified 3.1.1 lightweight source/target compatibility, app-only payload and locked models: ' +
+    console.log('Verified ' + source.version +
+      ' lightweight source/target compatibility, app-only payload and locked models: ' +
       JSON.stringify(lightUpdate))
   }
   const updatedHistory = await expectedOverlayHistory(data, history)

@@ -1,6 +1,5 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { createHash } = require('node:crypto')
 const { assertExecutionLevel, prepareWindowsExecutable } = require('./windows-executable.js')
 const windowsLayout = require('../src/shared/windowsLayout.json')
 const { embedMigrationRecipe } = require('./release-migration-recipes.cjs')
@@ -84,26 +83,40 @@ module.exports = async function afterPack(context) {
       path.join(projectDir, 'src/shared/windowsLayout.json'), path.join(__dirname, 'windows-executable.js'))
   }
   const { kevinHudHelperSourceFiles } = await import('./kevin-hud/build.mjs')
-  const fingerprint = createHash('sha256')
+  const { computeHostCompatibility } = await import('./host-fingerprint.mjs')
+  // Only these audited text inputs participate in newline equivalents. Runtime
+  // and icon binaries stay byte-identical; the wallpaper model binaries are
+  // measured once by getWallpaperHostInventory and never re-converted.
   const hostFiles = [
-    ...['app/package.json', 'app/loader.js', 'app/out/main/index.js', 'hpatchz.exe', 'icon.ico', 'icon.png']
-      .map(file => path.join(resources, file)),
+    { file: path.join(resources, 'app/package.json'), text: true },
+    { file: path.join(resources, 'app/loader.js'), text: true },
+    { file: path.join(resources, 'app/out/main/index.js'), text: true },
+    { file: path.join(resources, 'hpatchz.exe'), text: false },
+    { file: path.join(resources, 'icon.ico'), text: false },
+    { file: path.join(resources, 'icon.png'), text: false },
     ...['scripts/hoyo-archive/WindowsArchive.cs', 'scripts/hoyo-archive/long-path.manifest',
       'scripts/build-windows-archive.mjs', 'scripts/build-native-tools.mjs']
-      .map(file => path.join(projectDir, file)),
-    ...kevinHudHelperSourceFiles,
-    ...nativeSources
+      .map(file => ({ file: path.join(projectDir, file), text: true })),
+    ...kevinHudHelperSourceFiles.map(file => ({ file, text: true })),
+    ...nativeSources.map(file => ({ file, text: true }))
   ]
-  for (const file of hostFiles) {
-    const content = fs.readFileSync(file)
-    fingerprint.update(String(content.length) + ':').update(content)
-  }
+  const hostInputs = hostFiles.map(({ file }) => fs.readFileSync(file))
+  const hostText = new Set(hostFiles.flatMap(({ text }, index) => text ? [index] : []))
   const protocols = JSON.parse(fs.readFileSync(path.join(projectDir, 'scripts/release-compatibility.json'), 'utf8'))
-  const { assertNoWallpaperHostInPayload, copyWallpaperHost, verifyWallpaperHost } = await import('./verify-wallpaper-host.mjs')
+  const { assertNoWallpaperHostInPayload, copyWallpaperHost, getWallpaperHostInventory,
+    wallpaperInventoryJson } = await import('./verify-wallpaper-host.mjs')
   assertNoWallpaperHostInPayload(fs.readdirSync(versionedOut, { recursive: true }))
   await copyWallpaperHost(projectDir, resources)
-  fingerprint.update('wallpaper-models\0').update(await verifyWallpaperHost(resources))
-  const compatibility = JSON.stringify({ ...protocols, hostSha256: fingerprint.digest('hex') })
+  const wallpaper = await getWallpaperHostInventory(resources)
+  const { hostSha256, hostSha256Alternates } = computeHostCompatibility({
+    files: hostInputs,
+    textIndexes: hostText,
+    inventory: wallpaper.inventory,
+    inventoryForEnding: ending => wallpaperInventoryJson(wallpaper, ending)
+  })
+  const compatibilityValue = { ...protocols, hostSha256 }
+  if (hostSha256Alternates.length) compatibilityValue.hostSha256Alternates = hostSha256Alternates
+  const compatibility = JSON.stringify(compatibilityValue)
   fs.writeFileSync(path.join(resources, 'release-compatibility.json'), compatibility, 'utf8')
   fs.writeFileSync(path.join(resources, `app-${version}`, 'release-compatibility.json'), compatibility, 'utf8')
   fs.writeFileSync(path.join(resources, 'app-activation.json'), '{"schema":1}', 'utf8')

@@ -79,21 +79,86 @@ export function isRuntimeVersion(value: unknown): value is string {
   return typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(value)
 }
 
-export function parseUpdateCompatibility(value: unknown): AppUpdateCompatibility | undefined {
-  if (value == null) return undefined
-  const { shellProtocol, installProtocol, dataSchema, hostSha256 } = value as Partial<AppUpdateCompatibility>
-  if (!isPositiveFileSize(shellProtocol) || !isPositiveFileSize(installProtocol) ||
-      !isPositiveFileSize(dataSchema) || !isSha256(hostSha256)) throw new Error('更新兼容信息无效')
-  return { shellProtocol, installProtocol, dataSchema, hostSha256: hostSha256.toLowerCase() }
+function parseHostSha256Alternates(value: unknown, primary: string): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 2) throw new Error('更新兼容信息无效')
+  const alternates: string[] = []
+  for (const item of value) {
+    if (!isSha256(item)) throw new Error('更新兼容信息无效')
+    const hash = item.toLowerCase()
+    if (hash === primary || alternates.includes(hash)) throw new Error('更新兼容信息无效')
+    alternates.push(hash)
+  }
+  return alternates
 }
 
+export function parseUpdateCompatibility(value: unknown): AppUpdateCompatibility | undefined {
+  if (value == null) return undefined
+  const { shellProtocol, installProtocol, dataSchema, hostSha256, hostSha256Alternates } =
+    value as Partial<AppUpdateCompatibility>
+  if (!isPositiveFileSize(shellProtocol) || !isPositiveFileSize(installProtocol) ||
+      !isPositiveFileSize(dataSchema) || !isSha256(hostSha256)) throw new Error('更新兼容信息无效')
+  const primary = hostSha256.toLowerCase()
+  const alternates = parseHostSha256Alternates(hostSha256Alternates, primary)
+  return {
+    shellProtocol, installProtocol, dataSchema, hostSha256: primary,
+    ...(alternates.length ? { hostSha256Alternates: alternates } : {})
+  }
+}
+
+/** A target may name the installed raw host fingerprint as a verified variant. */
 export function isHotUpdateCompatible(
   current: AppUpdateCompatibility | undefined,
   target: AppUpdateCompatibility | undefined
 ): boolean {
-  return !!current && !!target && current.shellProtocol >= 2 && current.shellProtocol === target.shellProtocol &&
-    current.installProtocol === target.installProtocol && current.dataSchema === target.dataSchema &&
-    current.hostSha256 === target.hostSha256
+  if (!current || !target || current.shellProtocol < 2 ||
+      typeof current.hostSha256 !== 'string' || typeof target.hostSha256 !== 'string' ||
+      !isSha256(current.hostSha256) || !isSha256(target.hostSha256) ||
+      current.shellProtocol !== target.shellProtocol ||
+      current.installProtocol !== target.installProtocol || current.dataSchema !== target.dataSchema) {
+    return false
+  }
+  const currentHost = current.hostSha256.toLowerCase()
+  const targetHost = target.hostSha256.toLowerCase()
+  if (currentHost === targetHost) return true
+  return Array.isArray(target.hostSha256Alternates) &&
+    target.hostSha256Alternates.some(hash => isSha256(hash) && hash.toLowerCase() === currentHost)
+}
+
+/** Sorted lowercase variants; malformed cached data is treated as empty. */
+function hostAlternates(compatibility: AppUpdateCompatibility): string[] {
+  if (!Array.isArray(compatibility.hostSha256Alternates)) return []
+  return [...new Set(compatibility.hostSha256Alternates
+    .filter(hash => isSha256(hash))
+    .map(hash => hash.toLowerCase()))].sort()
+}
+
+/**
+ * Exact descriptor equality for a downloaded application ZIP.
+ *
+ * Unlike `isHotUpdateCompatible`, the primary fingerprint of one descriptor is
+ * never replaced by the other side's optional variants: both descriptors must
+ * name the same raw host bytes and the same known variants. This keeps the
+ * verified payload's own `release-compatibility.json` strictly consistent with
+ * the manifest that selected it.
+ */
+export function isExactUpdateCompatibility(
+  current: AppUpdateCompatibility | undefined,
+  target: AppUpdateCompatibility | undefined
+): boolean {
+  if (!current || !target ||
+      current.shellProtocol !== target.shellProtocol ||
+      current.installProtocol !== target.installProtocol ||
+      current.dataSchema !== target.dataSchema ||
+      typeof current.hostSha256 !== 'string' || typeof target.hostSha256 !== 'string' ||
+      !isSha256(current.hostSha256) || !isSha256(target.hostSha256) ||
+      current.hostSha256.toLowerCase() !== target.hostSha256.toLowerCase()) {
+    return false
+  }
+  const currentAlternates = hostAlternates(current)
+  const targetAlternates = hostAlternates(target)
+  return currentAlternates.length === targetAlternates.length &&
+    currentAlternates.every((hash, index) => hash === targetAlternates[index])
 }
 
 /**

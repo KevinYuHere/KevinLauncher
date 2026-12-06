@@ -883,7 +883,14 @@ export interface AppUpdateCompatibility {
   shellProtocol: number
   installProtocol: number
   dataSchema: number
+  /** Raw SHA-256 fingerprint of the known host bytes. */
   hostSha256: string
+  /**
+   * Optional verified fingerprints of the same host bytes with the other known
+   * text line ending (LF or CRLF). Older builds omit this field; clients that
+   * do not understand it keep using `hostSha256` unchanged.
+   */
+  hostSha256Alternates?: string[]
 }
 
 /** Optional smaller delta that can only patch one exact installed version. */

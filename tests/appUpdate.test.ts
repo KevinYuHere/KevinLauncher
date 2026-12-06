@@ -7,7 +7,8 @@ import { AppUpdateChecker } from '../src/main/services/appUpdate'
 import * as modelHost from '../src/main/services/wallpaperModels'
 import * as hostPresence from '../src/main/services/wallpaperHost'
 import {
-  deltaAssetName, parseBetaVerification, parseUpdateManifest
+  deltaAssetName, isExactUpdateCompatibility, isHotUpdateCompatible,
+  parseBetaVerification, parseUpdateCompatibility, parseUpdateManifest
 } from '../src/main/services/appUpdateManifest'
 import { pendingDataTransfer, runWithDataAccess, withShutdownDataAccess } from '../src/main/ipc/dataAccess'
 
@@ -66,10 +67,16 @@ const originalResources = Object.getOwnPropertyDescriptor(process, 'resourcesPat
 let dir: string
 let extractedVersion: string
 const compatibility = { shellProtocol: 2, installProtocol: 1, dataSchema: 1, hostSha256: 'a'.repeat(64) }
-let extractedCompatibility=compatibility
+let installedCompatibility: typeof compatibility & { hostSha256Alternates?: string[] } = compatibility
+let extractedCompatibility: typeof compatibility & { hostSha256Alternates?: string[] } = compatibility
 
-const manifest = (electron: string, installer = false) => ({
-  version, electron, appSize: 16384, payloadSize: Buffer.byteLength(asset), payloadSha256: sha256, compatibility,
+const manifest = (
+  electron: string,
+  installer = false,
+  targetCompatibility: typeof compatibility & { hostSha256Alternates?: string[] } = compatibility
+) => ({
+  version, electron, appSize: 16384, payloadSize: Buffer.byteLength(asset), payloadSha256: sha256,
+  compatibility: targetCompatibility,
   ...(installer ? { installerName, installerSize: Buffer.byteLength(asset), installerSha256: sha256 } : {})
 })
 
@@ -237,13 +244,14 @@ beforeEach(async () => {
   mocks.flush.mockImplementation(async (beforeDispose?: () => Promise<void>) => { await beforeDispose?.() })
   dir = await fs.mkdtemp(join(tmpdir(), 'app-update-test-'))
   extractedVersion = version
-  extractedCompatibility=compatibility
+  installedCompatibility = compatibility
+  extractedCompatibility = compatibility
   mocks.data = join(dir, 'data')
   mocks.backup.mockResolvedValue({ status: 'complete', copied: 1, failed: 0 })
   Object.defineProperty(process.versions, 'electron', { configurable: true, value: '44.7.0' })
   Object.defineProperty(process, 'resourcesPath', { configurable: true, value: join(dir, 'resources') })
   await fs.mkdir(process.resourcesPath)
-  await fs.writeFile(join(process.resourcesPath, 'release-compatibility.json'), JSON.stringify(compatibility))
+  await fs.writeFile(join(process.resourcesPath, 'release-compatibility.json'), JSON.stringify(installedCompatibility))
   const writePrepared = async (target: string): Promise<void> => {
     await fs.mkdir(target, { recursive: true })
     for (const file of ['out/main/index.js', 'out/preload/index.js', 'out/renderer/index.html']) {
@@ -269,7 +277,12 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true })
 })
 
-function stubRelease(runtime: string, serve: () => string): ReturnType<typeof vi.fn> {
+function stubRelease(
+  runtime: string,
+  serve: () => string,
+  targetCompatibility: typeof compatibility & { hostSha256Alternates?: string[] } = compatibility,
+  installer = runtime !== '44.7.0'
+): ReturnType<typeof vi.fn> {
   const download = vi.fn(serve)
   vi.stubGlobal('fetch', vi.fn(async (input: string) => {
     if (input.endsWith('/releases')) {
@@ -280,7 +293,7 @@ function stubRelease(runtime: string, serve: () => string): ReturnType<typeof vi
       return Response.json({ name: 'update-manifest.json', size: 150 })
     }
     if (input.endsWith(`/releases/download/v${version}/update-manifest.json`)) {
-      return Response.json(manifest(runtime, runtime !== '44.7.0'))
+      return Response.json(manifest(runtime, installer, targetCompatibility))
     }
     if (input.endsWith(`/KevinLauncher-${version}-app.zip`) || input.endsWith(`/${installerName}`)) {
       return new Response(download(), { status: 200 })
@@ -487,6 +500,167 @@ describe('update manifest integrity', () => {
     } finally {
       replace.mockRestore()
     }
+  })
+})
+
+describe('light-update compatibility variants', () => {
+  const primary = 'a'.repeat(64)
+  const alternate = 'b'.repeat(64)
+  const other = 'c'.repeat(64)
+  const base = { shellProtocol: 2, installProtocol: 1, dataSchema: 1, hostSha256: primary }
+
+  it('keeps legacy raw descriptors and normalizes optional variants', () => {
+    expect(parseUpdateCompatibility(base)).toEqual(base)
+    expect(parseUpdateCompatibility({ ...base, hostSha256Alternates: [] })).toEqual(base)
+    expect(parseUpdateCompatibility({
+      ...base,
+      hostSha256: primary.toUpperCase(),
+      hostSha256Alternates: [alternate.toUpperCase(), other]
+    })).toEqual({ ...base, hostSha256Alternates: [alternate, other] })
+  })
+
+  it('rejects malformed optional variants', () => {
+    for (const hostSha256Alternates of [
+      null,
+      alternate,
+      [primary],
+      [primary.toUpperCase()],
+      [alternate, alternate],
+      [alternate.toUpperCase(), alternate],
+      [alternate, other, 'd'.repeat(64)],
+      [alternate, 'not-a-hash'],
+      [alternate, 42]
+    ]) {
+      expect(() => parseUpdateCompatibility({ ...base, hostSha256Alternates })).toThrow('更新兼容信息无效')
+    }
+    expect(() => parseUpdateManifest(JSON.stringify({
+      ...manifest('44.7.0'),
+      compatibility: { ...base, hostSha256Alternates: [alternate, alternate] }
+    }))).toThrow()
+  })
+
+  it('accepts the installed raw host only through a verified target variant', () => {
+    expect(isHotUpdateCompatible(base, base)).toBe(true)
+    expect(isHotUpdateCompatible(base, {
+      ...base, hostSha256: other, hostSha256Alternates: [alternate]
+    })).toBe(false)
+    expect(isHotUpdateCompatible(base, {
+      ...base, hostSha256: other, hostSha256Alternates: [alternate, primary]
+    })).toBe(true)
+    expect(isHotUpdateCompatible(base, {
+      ...base, installProtocol: 2, hostSha256: other, hostSha256Alternates: [primary]
+    })).toBe(false)
+    expect(isHotUpdateCompatible({ ...base, shellProtocol: 1 }, { ...base, shellProtocol: 1 })).toBe(false)
+  })
+
+  it('requires exact descriptor equality for the verified payload', () => {
+    const descriptor = { ...base, hostSha256Alternates: [alternate, other] }
+    expect(isExactUpdateCompatibility(descriptor, {
+      ...base, hostSha256Alternates: [other.toUpperCase(), alternate.toUpperCase()]
+    })).toBe(true)
+    expect(isExactUpdateCompatibility(descriptor, base)).toBe(false)
+    expect(isExactUpdateCompatibility(descriptor, {
+      ...base, hostSha256: alternate, hostSha256Alternates: [primary, other]
+    })).toBe(false)
+    expect(isExactUpdateCompatibility(descriptor, {
+      ...base, hostSha256Alternates: [alternate]
+    })).toBe(false)
+  })
+
+  it('keeps the legacy raw-exact compatibility path on the app ZIP', async () => {
+    stubRelease('44.7.0', () => asset)
+    const checker = new AppUpdateChecker()
+    expect((await checker.check()).hasUpdate).toBe(true)
+    checker.begin()
+    await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    expect(checker.stateSnapshot().phase).toBe('done')
+    expect(mocks.extract).toHaveBeenCalledOnce()
+    expect(mocks.openPath).not.toHaveBeenCalled()
+  })
+
+  it('applies the app ZIP when the target verifies the installed raw fingerprint', async () => {
+    const target = {
+      ...compatibility,
+      hostSha256: 'c'.repeat(64),
+      hostSha256Alternates: [compatibility.hostSha256.toUpperCase()]
+    }
+    extractedCompatibility = target
+    stubRelease('44.7.0', () => asset, target)
+    const checker = new AppUpdateChecker()
+    expect((await checker.check()).hasUpdate).toBe(true)
+    checker.begin()
+    await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    expect(checker.stateSnapshot().phase).toBe('done')
+    expect(mocks.extract).toHaveBeenCalledOnce()
+    expect(mocks.applyDelta).not.toHaveBeenCalled()
+    expect(mocks.openPath).not.toHaveBeenCalled()
+    expect(await fs.readFile(join(process.resourcesPath, 'app-version.txt'), 'utf8')).toBe(version)
+  })
+
+  it('uses the installer when no target fingerprint variant matches the real host', async () => {
+    const target = {
+      ...compatibility,
+      hostSha256: 'c'.repeat(64),
+      hostSha256Alternates: ['b'.repeat(64)]
+    }
+    extractedCompatibility = target
+    stubRelease('44.7.0', () => asset, target, true)
+    const checker = new AppUpdateChecker()
+    expect((await checker.check()).hasUpdate).toBe(true)
+    checker.begin()
+    await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    const installer = join(mocks.data, 'update-staging', version, installerName)
+    expect(mocks.openPath).toHaveBeenCalledWith(installer)
+    expect(mocks.quit).toHaveBeenCalledOnce()
+    expect(mocks.extract).not.toHaveBeenCalled()
+    expect(mocks.applyDelta).not.toHaveBeenCalled()
+  })
+
+  it.each([{ installProtocol: 2 }, { dataSchema: 2 }])(
+    'uses the installer for a real protocol mismatch even when an alias matches (%o)',
+    async changed => {
+      const target = {
+        ...compatibility,
+        ...changed,
+        hostSha256: 'c'.repeat(64),
+        hostSha256Alternates: [compatibility.hostSha256]
+      }
+      extractedCompatibility = target
+      stubRelease('44.7.0', () => asset, target, true)
+      const checker = new AppUpdateChecker()
+      expect((await checker.check()).hasUpdate).toBe(true)
+      checker.begin()
+      await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+      expect(mocks.openPath).toHaveBeenCalledOnce()
+      expect(mocks.extract).not.toHaveBeenCalled()
+    }
+  )
+
+  it('rejects a payload descriptor whose primary conflicts even when aliases overlap', async () => {
+    const target = {
+      ...compatibility,
+      hostSha256: 'c'.repeat(64),
+      hostSha256Alternates: [compatibility.hostSha256]
+    }
+    extractedCompatibility = {
+      ...compatibility,
+      hostSha256: compatibility.hostSha256,
+      hostSha256Alternates: ['c'.repeat(64)]
+    }
+    const pointer = join(process.resourcesPath, 'app-version.txt')
+    await fs.writeFile(pointer, '2.0.4')
+    stubRelease('44.7.0', () => asset, target)
+    const checker = new AppUpdateChecker()
+    expect((await checker.check()).hasUpdate).toBe(true)
+    checker.begin()
+    await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    expect(checker.stateSnapshot()).toMatchObject({
+      phase: 'error', error: expect.stringContaining('兼容信息')
+    })
+    expect(mocks.extract).toHaveBeenCalledOnce()
+    expect(mocks.openPath).not.toHaveBeenCalled()
+    expect(mocks.relaunch).not.toHaveBeenCalled()
+    expect(await fs.readFile(pointer, 'utf8')).toBe('2.0.4')
   })
 })
 

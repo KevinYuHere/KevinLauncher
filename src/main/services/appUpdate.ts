@@ -11,6 +11,7 @@ import {
   deltaAssetName,
   installerAssetName,
   isBetaVersion,
+  isExactUpdateCompatibility,
   isHotUpdateCompatible,
   isPositiveFileSize,
   isRuntimeVersion,
@@ -1430,7 +1431,9 @@ export class AppUpdateChecker {
     const packaged = parseUpdateCompatibility(JSON.parse(
       await fs.readFile(join(prepared, 'release-compatibility.json'), 'utf8')
     ))
-    if (!isHotUpdateCompatible(packaged, info.compatibility)) throw new Error('更新包兼容信息与清单不一致')
+    if (!isExactUpdateCompatibility(packaged, info.compatibility)) {
+      throw new Error('更新包兼容信息与清单不一致')
+    }
   }
 
   /**

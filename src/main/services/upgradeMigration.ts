@@ -270,6 +270,50 @@ async function readNewestPriorJournal(
   return result.value
 }
 
+/**
+ * Find the newest valid ledger from the current patch lineage that is older
+ * than the running build and no newer than the actual upgrade source. This
+ * deliberately spans releases: while 3.1.2 runs, a 3.1.1 or 3.1.1-beta.2
+ * ledger is the only durable evidence that an earlier one-time batch actually
+ * completed. The exact 3.1.0 baseline is included as well, so a single lookup
+ * can decide whether to resume unfinished work or only reuse finished work.
+ */
+async function readNewestPriorBatchJournal(
+  dataDir: string,
+  appVersion: string,
+  floor: string,
+  ceiling: string
+): Promise<UpgradeMigrationJournal | null> {
+  let names: string[]
+  try {
+    names = await fs.readdir(dataDir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  let newest: string | null = null
+  for (const name of names) {
+    const match = JOURNAL_NAME.exec(name)
+    if (!match) continue
+    const target = match[1]
+    if (!isSemVerVersion(target) || compareVersions(target, appVersion) >= 0 ||
+        compareVersions(target, floor) < 0 ||
+        compareVersions(target, ceiling) > 0) continue
+    if (!newest || compareVersions(target, newest) > 0) newest = target
+  }
+  if (!newest) return null
+  const file = journalFile(dataDir, newest)
+  try {
+    if (!(await fs.lstat(file)).isFile()) return null
+  } catch {
+    return null
+  }
+  const result = await loadJsonSafe<unknown>(file)
+  if (result.status !== 'ok' || !isUpgradeMigrationJournal(result.value) ||
+      result.value.target !== newest) return null
+  return result.value
+}
+
 async function findContinuableJournal(
   dataDir: string,
   appVersion: string,
@@ -362,33 +406,58 @@ async function readBaselineJournal(
   return stored.journal
 }
 
+/** Operations that an older ledger actually recorded as finished. */
+function provenOperations(
+  journals: readonly (UpgradeMigrationJournal | null)[]
+): Set<ReleaseOperationId> {
+  const done = new Set<ReleaseOperationId>()
+  for (const journal of journals) {
+    for (const operation of journal?.operations ?? []) {
+      if (operation.phase === 'done') done.add(operation.id)
+    }
+  }
+  return done
+}
+
 /**
  * Decide which inherited baseline operations a patch batch must not replay.
- * A completed exact journal is authoritative. A profile that already ran a
- * stable 3.1.0/3.1.1 build also had the introduction's chance, so ordinary
- * preferences are never reset; discovery stays only when neither the completed
- * prior batch nor both introduced games prove it already happened.
+ *
+ * A completed exact baseline journal is authoritative. Otherwise only an
+ * operation that an older ledger actually recorded as `done` is covered; a
+ * greater Beta number alone never proves the introduction ran. A stable 3.1.x
+ * source keeps the established one-time-choice behaviour, so appearance/depth
+ * preferences are not forced again, and discovery still uses its explicit
+ * evidence (a reviewed prior ledger or both introduced games).
  */
 async function baselineCatchUp(
   journal: UpgradeMigrationJournal,
   baseline: UpgradeMigrationJournal | null,
-  priorDiscovery = false
+  evidence: readonly (UpgradeMigrationJournal | null)[] = []
 ): Promise<OperationCatchUp | undefined> {
   const inherited = plannedOperations(compiledBaselinePolicy())
   if (!journal.policy.baseline) return undefined
   const done = new Set<ReleaseOperationId>()
   if (baseline?.phase === 'complete') {
     for (const id of inherited) done.add(id)
-  } else if (compareVersions(journal.from, BASELINE_MIGRATION_VERSION) >= 0) {
-    done.add('appearance')
-    done.add('wallpapers')
-    // Discovery is owed once per profile. A completed earlier batch in this
-    // release already ran and reviewed it; otherwise only an explicit import of
-    // both introduced games proves it. Unrelated entries never suppress it, and
-    // the shared scan filters out the entries that are already present.
-    if (priorDiscovery) {
-      done.add('discover-games')
-    } else {
+  } else {
+    for (const id of provenOperations([baseline, ...evidence])) {
+      if (inherited.includes(id)) done.add(id)
+    }
+    // A stable source keeps the existing one-time-choice behaviour: the
+    // introduction already had its chance, so appearance and depth are not
+    // forced again. Beta sources must prove this with ledger evidence.
+    if (isStableMigrationVersion(journal.from) &&
+        compareVersions(journal.from, BASELINE_MIGRATION_VERSION) >= 0) {
+      done.add('appearance')
+      done.add('wallpapers')
+    }
+    // Discovery is owed once per profile. A completed earlier batch already
+    // ran and reviewed it; otherwise only an explicit import of both introduced
+    // games proves it. Unrelated entries never suppress it, and the shared scan
+    // filters out entries that are already present. A genuine pre-3.1.0 source
+    // keeps its full one-time introduction.
+    if (!done.has('discover-games') &&
+        compareVersions(journal.from, BASELINE_MIGRATION_VERSION) >= 0) {
       const addons = new Set((await AppStore.load()).apps.map(entry => entry.addonId))
       if (BASELINE_GAME_ADDONS.every(addonId => addons.has(addonId))) done.add('discover-games')
     }
@@ -529,12 +598,6 @@ function completedIconRepair(journal: UpgradeMigrationJournal | null): boolean {
     journal.operations?.some(op => op.id === 'repair-game-icons' && op.phase === 'done') === true
 }
 
-/** A completed patch ledger also proves its inherited discovery already ran. */
-function completedDiscovery(journal: UpgradeMigrationJournal | null): boolean {
-  return journal?.phase === 'complete' &&
-    journal.operations?.some(op => op.id === 'discover-games' && op.phase === 'done') === true
-}
-
 function initialOperations(
   journal: UpgradeMigrationJournal,
   legacy = false,
@@ -652,7 +715,10 @@ async function startCurrentIndependentBatch(completed: ActiveMigration): Promise
   if (!policy || policy.schema !== 3) return false
   const next = createJournal(appVersion, source, policy)
   const baseline = policy.baseline && journal.target === policy.baseline ? journal : null
-  const inherited = await baselineCatchUp(next, baseline, completedDiscovery(journal))
+  // The batch that just finished is itself evidence for inherited one-time work
+  // even when it was not the exact 3.1.0 baseline (for example a resumed
+  // 3.1.1-beta.2 ledger). Never replay work its operations already completed.
+  const inherited = await baselineCatchUp(next, baseline, [journal])
   next.operations = initialOperations(next, false, coverOperations(
     inherited,
     completedIconRepair(journal) ? ['repair-game-icons'] : []
@@ -783,7 +849,7 @@ async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationStat
   let dirty = false
   let currentPolicy: UpgradeMigrationPolicy | null = null
   let baselineJournal: UpgradeMigrationJournal | null = null
-  let sameReleasePrior: UpgradeMigrationJournal | null = null
+  let priorBatch: UpgradeMigrationJournal | null = null
   if (!journal) {
     const prior = await findContinuableJournal(dataDir, appVersion, source)
     if (prior) {
@@ -798,18 +864,28 @@ async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationStat
     // follow-up, so the signed 3.1.0 ledger can be resumed or reused.
     currentPolicy = await loadPolicy(appVersion)
     if (currentPolicy?.baseline) {
-      // A later build in the same patch release may continue an unfinished
-      // beta ledger (for example beta.2's icon repair under the signed 3.1.1).
-      sameReleasePrior = await readNewestPriorJournal(dataDir, appVersion)
-      if (sameReleasePrior?.phase === 'running' &&
-          compareVersions(sameReleasePrior.target, source.from) <= 0) {
-        journal = sameReleasePrior
+      // A patch release may follow a prior patch whose target is not in the
+      // same `migrationRelease`: 3.1.2 can follow 3.1.1 or 3.1.1-beta.2. Only
+      // that exact lineage (at or after the inherited baseline and no newer
+      // than the actual upgrade source) may prove or resume the work.
+      priorBatch = await readNewestPriorBatchJournal(
+        dataDir, appVersion, currentPolicy.baseline, source.from
+      )
+      if (priorBatch?.phase === 'running') {
+        journal = priorBatch
         resumedPrior = true
-        log(`upgradeMigration: continuing unfinished ${sameReleasePrior.target} patch batch while running ${appVersion}`)
+        log(`upgradeMigration: continuing unfinished ${priorBatch.target} patch batch while running ${appVersion}`)
       }
       if (!journal) {
-        baselineJournal = await readBaselineJournal(dataDir, currentPolicy, source)
-        if (baselineJournal?.phase === 'running') {
+        // Reuse the already-read exact baseline instead of loading it twice.
+        baselineJournal = priorBatch?.target === currentPolicy.baseline
+          ? priorBatch
+          : await readBaselineJournal(dataDir, currentPolicy, source)
+        // Resume the exact baseline only while it is still the newest batch. A
+        // completed later patch ledger is authoritative; a stale running
+        // baseline must not overtake it and replay one-time work.
+        if (baselineJournal?.phase === 'running' &&
+            (!priorBatch || priorBatch.target === baselineJournal.target)) {
           journal = baselineJournal
           resumedPrior = true
           log(`upgradeMigration: resuming unfinished ${baselineJournal.target} baseline under ${appVersion}`)
@@ -838,11 +914,11 @@ async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationStat
     const inherited = await baselineCatchUp(
       journal,
       baselineJournal,
-      completedDiscovery(sameReleasePrior)
+      priorBatch ? [priorBatch] : []
     )
     journal.operations = initialOperations(journal, false, coverOperations(
       inherited,
-      completedIconRepair(sameReleasePrior) ? ['repair-game-icons'] : []
+      completedIconRepair(priorBatch) ? ['repair-game-icons'] : []
     ))
     dirty = true
   } else if (!journal.operations) {

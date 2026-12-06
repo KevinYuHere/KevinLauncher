@@ -26,6 +26,8 @@ const OPERATIONS = new Set(['appearance', 'wallpapers', 'discover-games', 'repai
 const SWEEP_DIRECTIONS = new Set(['left', 'right', 'up', 'down'])
 const THEME_ID = /^(?:[a-z][a-z0-9-]{0,31}\.)+[a-z][a-z0-9-]{0,31}$/
 const RECIPE_DIRECTORY = path.join('resources', 'release-migrations')
+/** Patch releases that must layer onto the exact 3.1.0 introduction. */
+const BASELINE_PATCH_CORES = new Set(['3.1.1', '3.1.2'])
 const recipeLabel = name => `${RECIPE_DIRECTORY.split(path.sep).join('/')}/${name}`
 
 function fail(file, detail) {
@@ -150,6 +152,11 @@ function assertBaseline(file, policy, version, directory) {
       compareVersions(baseline, version) >= 0) {
     fail(file, `的依赖批次 ${baseline} 无效`)
   }
+  // The runtime only compiles the exact 3.1.0 introduction as its baseline.
+  // Reject any other dependency at packaging time instead of failing later.
+  if (baseline !== '3.1.0') {
+    fail(file, `的依赖批次 ${baseline} 不是内置 3.1.0 批次`)
+  }
   const baselineFile = path.join(directory, `${baseline}.json`)
   if (!fs.existsSync(baselineFile)) {
     fail(file, `依赖的 ${baseline} 策略不存在`)
@@ -158,14 +165,14 @@ function assertBaseline(file, policy, version, directory) {
   if (base.schema !== 3 || base.version !== baseline || base.firstBeta !== undefined) {
     fail(file, `依赖的 ${baseline} 策略不是独立批次`)
   }
-  if (baseline === '3.1.0') assertStableIntroduction(baselineFile, base)
+  assertStableIntroduction(baselineFile, base)
   const inherited = new Set(base.operations)
   if (!policy.operations.some(id => !inherited.has(id))) {
     fail(file, `必须追加 ${baseline} 之外的批次操作`)
   }
-  if ((version === '3.1.1' || version.startsWith('3.1.1-')) &&
-      !policy.operations.includes('repair-game-icons')) {
-    fail(file, '的 3.1.1 批次必须包含游戏图标修复')
+  const core = version.split('+')[0].split('-')[0]
+  if (BASELINE_PATCH_CORES.has(core) && !policy.operations.includes('repair-game-icons')) {
+    fail(file, `的 ${core} 批次必须包含游戏图标修复`)
   }
 }
 
@@ -189,8 +196,9 @@ function selectMigrationRecipe(projectDir, version) {
         fail(exact, `属于 ${policy.version ?? '未知版本'}，与本次 ${version} 不符`)
       }
       if (version === '3.1.0') assertStableIntroduction(exact, policy)
-      if ((version === '3.1.1' || version.startsWith('3.1.1-')) && policy.baseline === undefined) {
-        fail(exact, '的 3.1.1 批次必须依赖 3.1.0 基础批次')
+      const core = version.split('+')[0].split('-')[0]
+      if (BASELINE_PATCH_CORES.has(core) && policy.baseline === undefined) {
+        fail(exact, `的 ${core} 批次必须依赖 3.1.0 基础批次`)
       }
       assertBaseline(exact, policy, version, directory)
       return selected(exact, policy, version, 'exact', recipeLabel(`${version}.json`))

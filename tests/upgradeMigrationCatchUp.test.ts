@@ -87,7 +87,9 @@ async function writeFile(path: string, value: string | Buffer = 'fixture'): Prom
 }
 
 async function installRecipes(): Promise<void> {
-  for (const name of ['3.1.0.json', '3.1.0-beta.4.json', '3.1.1-beta.2.json', '3.1.1.json']) {
+  for (const name of [
+    '3.1.0.json', '3.1.0-beta.4.json', '3.1.1-beta.2.json', '3.1.1.json', '3.1.2.json'
+  ]) {
     await fs.mkdir(join(test.project, 'resources/release-migrations'), { recursive: true })
     await fs.copyFile(
       join(process.cwd(), 'resources/release-migrations', name),
@@ -241,8 +243,8 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true })
 })
 
-describe('3.1.1 patch recipes', () => {
-  it('packages exact beta.2 and signed 3.1.1 targets that depend on the real 3.1.0 recipe', () => {
+describe('3.1.1/3.1.2 patch recipes', () => {
+  it('packages exact beta.2 and signed 3.1.1/3.1.2 targets that depend on the real 3.1.0 recipe', () => {
     const beta = selectMigrationRecipe(test.project, BETA)
     expect(beta).toMatchObject({
       kind: 'exact',
@@ -259,9 +261,18 @@ describe('3.1.1 patch recipes', () => {
       policy: { schema: 3, version: '3.1.1', baseline: '3.1.0' }
     })
 
-    // Only the two named signed targets are packaged. A neighbouring Beta does
-    // not inherit the patch recipe from its stable core.
-    for (const version of ['3.1.1-beta.1', '3.1.1-beta.3', '3.1.2']) {
+    const next = selectMigrationRecipe(test.project, '3.1.2')
+    expect(next).toMatchObject({
+      kind: 'exact',
+      source: join(test.project, 'resources/release-migrations/3.1.2.json'),
+      policy: { schema: 3, version: '3.1.2', baseline: '3.1.0', operations: ['repair-game-icons'] }
+    })
+    expect(next?.policy).not.toHaveProperty('appearance')
+    expect(next?.policy).not.toHaveProperty('wallpapers')
+
+    // Only named targets are packaged. A neighbouring Beta does not inherit the
+    // patch recipe from its stable core.
+    for (const version of ['3.1.1-beta.1', '3.1.1-beta.3', '3.1.2-beta.1']) {
       expect(selectMigrationRecipe(test.project, version), version).toBeNull()
     }
 
@@ -269,6 +280,10 @@ describe('3.1.1 patch recipes', () => {
     expect(JSON.parse(readFileSync(
       join(test.resources, `app-${BETA}`, 'upgrade-migration.json'), 'utf8'
     ))).toEqual(beta?.policy)
+    expect(embedMigrationRecipe(test.project, test.resources, '3.1.2')).toMatchObject({ kind: 'exact' })
+    expect(JSON.parse(readFileSync(
+      join(test.resources, 'app-3.1.2', 'upgrade-migration.json'), 'utf8'
+    ))).toEqual(next?.policy)
   })
 
   it('rejects a patch recipe without its signed baseline or the icon repair operation', async () => {
