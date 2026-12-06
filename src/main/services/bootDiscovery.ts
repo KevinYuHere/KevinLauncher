@@ -133,12 +133,33 @@ function foundMessage(result: GameDiscoveryResult): string {
   return `快速查找发现 ${available} 个可添加的游戏，请勾选要导入的项目。`
 }
 
+/**
+ * Publish a scan outcome only after its receipt is durable.
+ *
+ * Mutating the shared journal before the write used to make the UI report
+ * `ready` while the persisted receipt still said `scanning`; closing in that
+ * window lost the result. The whole transition runs on the serial queue and
+ * re-checks that this scan still owns the active boot and that no skip/review
+ * won the race before replacing the published journal.
+ */
+function publishScanOutcome(
+  boot: ActiveBoot,
+  build: (journal: BootJournal) => BootJournal
+): Promise<boolean> {
+  return serial(async () => {
+    if (!active || active !== boot) return false
+    const current = boot.journal
+    if (current.phase !== 'scanning' || current.reviewed) return false
+    const journal = build(current)
+    await writeReceipt(boot.dataDir, journal)
+    if (!active || active !== boot || boot.journal !== current) return false
+    boot.journal = journal
+    broadcast()
+    return true
+  })
+}
+
 async function runScan(boot: ActiveBoot, refresh: boolean): Promise<void> {
-  const journal = boot.journal
-  journal.phase = 'scanning'
-  journal.message = '正在核对 Windows 安装记录和常见安装路径…'
-  journal.error = null
-  await serial(() => writeJournal(boot))
   try {
     const existingApps = await AppStore.load().then(
       config => config.apps,
@@ -155,22 +176,29 @@ async function runScan(boot: ActiveBoot, refresh: boolean): Promise<void> {
       // reuses the short-lived cache.
       refresh
     })
-    if (!active || active !== boot || journal.phase !== 'scanning' || journal.reviewed) return
-    journal.phase = 'ready'
-    journal.result = result
-    journal.error = null
-    journal.message = foundMessage(result)
-    await serial(() => writeJournal(boot))
-    log(`firstUseDiscovery: ${result.candidates.length} verified candidate(s)`)
+    const published = await publishScanOutcome(boot, journal => ({
+      ...journal,
+      phase: 'ready',
+      result,
+      error: null,
+      message: foundMessage(result)
+    }))
+    if (published) log(`firstUseDiscovery: ${result.candidates.length} verified candidate(s)`)
   } catch (error) {
-    if (!active || active !== boot || journal.phase !== 'scanning' || journal.reviewed) return
-    journal.phase = 'failed'
-    journal.error = messageOf(error)
-    journal.message = '快速查找未能完成：' + journal.error
-    await serial(() => writeJournal(boot)).catch(writeError =>
+    const failure = messageOf(error)
+    try {
+      const published = await publishScanOutcome(boot, journal => ({
+        ...journal,
+        phase: 'failed',
+        error: failure,
+        message: '快速查找未能完成：' + failure
+      }))
+      if (published) log('firstUseDiscovery: failed: ' + failure)
+    } catch (writeError) {
+      // The durable receipt still says scanning. Do not publish a failure that
+      // was never saved; the next launch resumes from that receipt.
       log('firstUseDiscovery: could not save the failure: ' + messageOf(writeError))
-    )
-    log('firstUseDiscovery: failed: ' + journal.error)
+    }
   }
 }
 

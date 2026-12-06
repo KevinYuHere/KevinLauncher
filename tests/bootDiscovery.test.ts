@@ -5,7 +5,18 @@ import { join } from 'node:path'
 
 const test = vi.hoisted(() => ({ data: '', version: '3.1.0-beta.4', apps: [] as unknown[] }))
 const scan = vi.hoisted(() => vi.fn<typeof import('../src/main/services/installedGameScan').scanInstalledGames>())
+const writes = vi.hoisted(() => ({
+  before: null as null | ((file: string, data: string | Uint8Array) => Promise<void> | void)
+}))
 
+vi.mock('../src/main/services/atomicFile', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/main/services/atomicFile')>()
+  return {
+    ...actual,
+    writeFileAtomic: (file: string, data: string | Uint8Array) =>
+      Promise.resolve(writes.before?.(file, data)).then(() => actual.writeFileAtomic(file, data))
+  }
+})
 vi.mock('electron', () => ({
   app: {
     isPackaged: true,
@@ -57,11 +68,29 @@ async function receipt(): Promise<any> {
   return JSON.parse(await fs.readFile(join(test.data, 'first-use-discovery.json'), 'utf8'))
 }
 
+function holdReceiptPhase(phase: 'ready' | 'failed'): {
+  entered: Promise<void>
+  release: () => void
+} {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let entered!: () => void
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve })
+  writes.before = async (file, data) => {
+    if (typeof data !== 'string' || !file.endsWith('first-use-discovery.json')) return
+    if ((JSON.parse(data) as { phase?: string }).phase !== phase) return
+    entered()
+    await gate
+  }
+  return { entered: enteredPromise, release }
+}
+
 beforeEach(async () => {
   root = await fs.mkdtemp(join(tmpdir(), 'kl-boot-discovery-'))
   test.data = join(root, 'data')
   test.version = '3.1.0-beta.4'
   test.apps = []
+  writes.before = null
   await fs.mkdir(test.data, { recursive: true })
   scan.mockReset()
   scan.mockResolvedValue(result)
@@ -69,6 +98,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  writes.before = null
   vi.restoreAllMocks()
   await fs.rm(root, { recursive: true, force: true })
 })
@@ -92,6 +122,54 @@ describe('first-use quick lookup', () => {
     expect((await receipt()).reviewed).toBe(false)
     // Discovery is read-only: no app was created by the service.
     expect(test.apps).toEqual([])
+  })
+
+  it('publishes ready only after the terminal receipt is durable', async () => {
+    const held = holdReceiptPhase('ready')
+    await service.prepareBootDiscovery(true)
+    await held.entered
+
+    // The scan has finished, but the UI must keep showing the durable
+    // "scanning" state until the ready receipt is atomically in place.
+    expect((await status()).phase).toBe('scanning')
+    expect(await receipt()).toMatchObject({ phase: 'scanning', result: null })
+
+    held.release()
+    await waitForPhase('ready')
+    expect(await receipt()).toMatchObject({ phase: 'ready', result: { candidates: [candidate] } })
+  })
+
+  it('publishes a failed scan only after its terminal receipt is durable', async () => {
+    scan.mockRejectedValueOnce(new Error('注册表读取失败'))
+    const held = holdReceiptPhase('failed')
+    await service.prepareBootDiscovery(true)
+    await held.entered
+
+    expect((await status()).phase).toBe('scanning')
+    expect((await receipt()).phase).toBe('scanning')
+
+    held.release()
+    await waitForPhase('failed')
+    expect(await receipt()).toMatchObject({ phase: 'failed', error: '注册表读取失败' })
+  })
+
+  it('keeps the durable scanning receipt when the failed terminal write cannot be saved', async () => {
+    scan.mockRejectedValueOnce(new Error('注册表读取失败'))
+    let failedWriteAttempted!: () => void
+    const attempted = new Promise<void>(resolve => { failedWriteAttempted = resolve })
+    writes.before = (file, data) => {
+      if (typeof data !== 'string' || !file.endsWith('first-use-discovery.json')) return
+      if ((JSON.parse(data) as { phase?: string }).phase !== 'failed') return
+      failedWriteAttempted()
+      throw new Error('磁盘写入失败')
+    }
+
+    await service.prepareBootDiscovery(true)
+    await attempted
+
+    // The failure was never durable, so it must not be published in memory.
+    expect((await status()).phase).toBe('scanning')
+    expect((await receipt()).phase).toBe('scanning')
   })
 
   it('keeps the result across a restart until the user reviews it', async () => {
