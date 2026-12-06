@@ -1,0 +1,29 @@
+{
+  "targets": {
+    "launchButton": {
+      "color": "#66DEC3",
+      "css": "areas/ink.css",
+      "shape": "native",
+      "radius": 14,
+      "rim": 2,
+      "shimmer": false,
+      "ripple": true,
+      "material": "lagoon",
+      "svg": "assets/buoy.svg"
+    },
+    "home.info": {
+      "color": "#66DEC3",
+      "css": "areas/ink.css",
+      "shape": "native",
+      "radius": 14,
+      "rim": 1,
+      "material": "lagoon"
+    },
+    "focusRing": {
+      "color": "#FFB269"
+    },
+    "textAccent": {
+      "color": "#66DEC3"
+    }
+  }
+}

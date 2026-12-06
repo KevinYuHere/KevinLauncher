@@ -1,26 +1,62 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   KevinApi,
   NewAppEntry,
-  AppEntry,
+  AppSettingsPatch,
   GlassPatch,
   HomeModuleId,
   HomeModuleState,
+  IdentityVInstallerRef,
   LaunchEffect,
   LaunchMethod,
   LinkedLaunch,
   WallpaperSettings,
-  CloseAction,
-  AfterLaunchAction,
-  AutoStartMode
+  LauncherBehaviorPatch,
+  LauncherFontPatch
 } from '@shared/types'
+import type {
+  EndfieldHistoryRequest,
+  EndfieldHistorySyncResult,
+  GameHistoryProgress,
+  GameHistoryScreenshotAnalysis,
+  GameHistoryScreenshotConfirmation,
+  GameHistoryScreenshotCommitResult,
+  PetitHistoryOcrResult
+} from '@shared/gameHistoryImport'
+import type { PetitManualSubmission } from '@shared/petitManual'
 
+let parallaxSubscribers = 0
 const api: KevinApi = {
   listAddons: () => ipcRenderer.invoke('addons:list'),
 
   listApps: () => ipcRenderer.invoke('apps:list'),
+  moduleData: () => ipcRenderer.invoke('modules:data'),
+  moduleEdit: edit => ipcRenderer.invoke('modules:edit', edit),
+  moduleFloat: (owner,id) => ipcRenderer.invoke('modules:float',owner,id),
+  onModuleData: callback => {
+    const listener = (): void => callback()
+    ipcRenderer.on('modules:changed',listener)
+    return () => { ipcRenderer.removeListener('modules:changed',listener) }
+  },
+  themeRegistry: () => ipcRenderer.invoke('themes:list'),
+  themeChoose: choice => ipcRenderer.invoke('themes:choose',choice),
+  themeInstall: file => ipcRenderer.invoke('themes:install',file ? webUtils.getPathForFile(file) : undefined),
+  themeDevelop: () => ipcRenderer.invoke('themes:develop'),
+  themeUninstall: id => ipcRenderer.invoke('themes:remove',id),
+  themeSdk:()=>ipcRenderer.invoke('themes:sdk'),
+  themeExport: id => ipcRenderer.invoke('themes:export',id),
+  onThemesChanged: callback => {
+    const listener = (): void => callback()
+    ipcRenderer.on('themes:changed',listener)
+    return () => {ipcRenderer.removeListener('themes:changed',listener)}
+  },
+  prepareWallpaperModel: (task, gpu) => ipcRenderer.invoke('wallpaper:model', task, gpu),
+  saveWallpaperCutout: (appId,id,layers,bottom,settings) => ipcRenderer.invoke('wallpaper:cutout',appId,id,layers,bottom,settings),
+  setWallpaperDepth: (appId, id, settings) => ipcRenderer.invoke('wallpaper:depth', appId, id, settings),
+  pickWallpaperLayer: (appId, id, layer) => ipcRenderer.invoke('wallpaper:layer', appId, id, layer),
+  copyAppAppearance: (target, source, group) => ipcRenderer.invoke('apps:copyAppearance', target, source, group),
   addApp: (input: NewAppEntry) => ipcRenderer.invoke('apps:add', input),
-  updateApp: (app: AppEntry) => ipcRenderer.invoke('apps:update', app),
+  updateApp: (appId: string, patch: AppSettingsPatch) => ipcRenderer.invoke('apps:update', appId, patch),
   removeApp: (id: string) => ipcRenderer.invoke('apps:remove', id),
   reorderApps: (ids: string[]) => ipcRenderer.invoke('apps:reorder', ids),
   getUiPrefs: () => ipcRenderer.invoke('ui:getPrefs'),
@@ -36,19 +72,51 @@ const api: KevinApi = {
   readImage: (path: string) => ipcRenderer.invoke('image:read', path),
   listFonts: () => ipcRenderer.invoke('fonts:list'),
   appVersion: () => ipcRenderer.invoke('app:version'),
+  confirmAppReady: () => ipcRenderer.invoke('app:ready'),
+  consumeUpgradeFeatures: () => ipcRenderer.invoke('app:upgradeFeatures'),
+  completeUpgradeIntro: () => ipcRenderer.invoke('app:completeUpgradeIntro'),
+  upgradeMigrationStatus: () => ipcRenderer.invoke('upgrade:migrationStatus'),
+  upgradeMigrationAdvance: () => ipcRenderer.invoke('upgrade:migrationAdvance'),
+  upgradeMigrationAction: (id, command) => ipcRenderer.invoke('upgrade:migrationAction', id, command),
+  onUpgradeMigrationChanged: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, state: import('@shared/upgradeMigration').UpgradeMigrationState) => callback(state)
+    ipcRenderer.on('upgrade:migrationChanged',listener)
+    return () => { ipcRenderer.removeListener('upgrade:migrationChanged',listener) }
+  },
+  upgradeMigrationNext: () => ipcRenderer.invoke('upgrade:migrationNext'),
+  upgradeMigrationRelease: () => ipcRenderer.invoke('upgrade:migrationRelease'),
+  upgradeMigrationComplete: (taskId, layers, bottom) =>
+    ipcRenderer.invoke('upgrade:migrationComplete', taskId, layers, bottom),
+  upgradeMigrationFailed: (taskId, error) =>
+    ipcRenderer.invoke('upgrade:migrationFailed', taskId, error),
+  upgradeMigrationSingle: (taskId, reason) =>
+    ipcRenderer.invoke('upgrade:migrationSingle', taskId, reason),
+  upgradeMigrationRetry: () => ipcRenderer.invoke('upgrade:migrationRetry'),
+  upgradeMigrationFinish: () => ipcRenderer.invoke('upgrade:migrationFinish'),
+  bootDiscoveryStatus: () => ipcRenderer.invoke('boot:discoveryStatus'),
+  bootDiscoveryRetry: () => ipcRenderer.invoke('boot:discoveryRetry'),
+  bootDiscoveryReview: () => ipcRenderer.invoke('boot:discoveryReview'),
+  bootDiscoverySkip: () => ipcRenderer.invoke('boot:discoverySkip'),
+  onBootDiscoveryChanged: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, state: import('@shared/bootDiscovery').BootDiscoveryState) => callback(state)
+    ipcRenderer.on('boot:discoveryChanged', listener)
+    return () => { ipcRenderer.removeListener('boot:discoveryChanged', listener) }
+  },
   desktopWallpaper: () => ipcRenderer.invoke('wallpaper:desktop'),
   getLauncherSettings: () => ipcRenderer.invoke('launcher:getSettings'),
   setLauncherIcon: (dataUrl: string | null) => ipcRenderer.invoke('launcher:setIcon', dataUrl),
+  setLauncherFonts: (patch: LauncherFontPatch) => ipcRenderer.invoke('launcher:setFonts', patch),
   setLauncherFont: (family: string | null) => ipcRenderer.invoke('launcher:setFont', family),
-  setLauncherBehavior: (patch: {
-    closeAction?: CloseAction
-    afterLaunch?: AfterLaunchAction
-    autoStart?: AutoStartMode
-    sidebarMaterial?: boolean
-    themeAreas?: Partial<Record<string, string>>
-  }) => ipcRenderer.invoke('launcher:setBehavior', patch),
+  setLauncherBehavior: (patch: LauncherBehaviorPatch) => ipcRenderer.invoke('launcher:setBehavior', patch),
+  gameDiscoveryScan: (...args) => ipcRenderer.invoke('gameDiscovery:scan', ...args),
+  gameDiscoveryCancel: id => ipcRenderer.invoke('gameDiscovery:cancel', id),
+  onGameDiscoveryProgress: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, ...args: Parameters<typeof callback>): void => callback(...args)
+    ipcRenderer.on('gameDiscovery:progress', listener)
+    return () => { ipcRenderer.removeListener('gameDiscovery:progress', listener) }
+  },
   hideToTray: () => ipcRenderer.invoke('window:hideToTray'),
-  exportData: () => ipcRenderer.invoke('data:export'),
+  exportData: include => ipcRenderer.invoke('data:export',include),
   importData: () => ipcRenderer.invoke('data:import'),
   setThemeColor: (appId: string, color: string | null) =>
     ipcRenderer.invoke('apps:setThemeColor', appId, color),
@@ -61,6 +129,14 @@ const api: KevinApi = {
     ipcRenderer.invoke('apps:setHomeModule', appId, moduleId, patch),
   setLaunchEffect: (appId: string, effect: LaunchEffect) =>
     ipcRenderer.invoke('apps:setLaunchEffect', appId, effect),
+  captureLaunchFrame: () => ipcRenderer.invoke('window:captureLaunchFrame'),
+  kevinHudPreview: (appId: string, config: import('@shared/kevinHud').KevinHudConfig) =>
+    ipcRenderer.invoke('kevinHud:preview', appId, config),
+  kevinHudUpdateLive: (appId: string, config: import('@shared/kevinHud').KevinHudConfig) =>
+    ipcRenderer.invoke('kevinHud:updateLive', appId, config),
+  kevinHudDismissPreview: () => ipcRenderer.invoke('kevinHud:dismissPreview'),
+  kevinHudCommitLaunch: (runtimeKey: string, reducedMotion: boolean) =>
+    ipcRenderer.invoke('kevinHud:commitLaunch', runtimeKey, reducedMotion),
   setModuleLabel: (appId: string, label: string | null) =>
     ipcRenderer.invoke('apps:setModuleLabel', appId, label),
   exportLogs: () => ipcRenderer.invoke('logs:export'),
@@ -95,7 +171,8 @@ const api: KevinApi = {
   reorderLinkedLaunches: (ids: string[]) => ipcRenderer.invoke('linked:reorder', ids),
   setAppLinkedLaunches: (appId: string, ids: string[], defaultId: string | null) =>
     ipcRenderer.invoke('linked:setApp', appId, ids, defaultId),
-  launchLinkedLaunch: (id: string) => ipcRenderer.invoke('linked:launch', id),
+  launchLinkedLaunch: (id: string, ownerAppId?: string) =>
+    ipcRenderer.invoke('linked:launch', id, ownerAppId),
 
   launchApp: (id: string, methodId?: string) => ipcRenderer.invoke('apps:launch', id, methodId),
   listRunning: () => ipcRenderer.invoke('runtime:list'),
@@ -104,24 +181,46 @@ const api: KevinApi = {
   playTimeTotals: () => ipcRenderer.invoke('playtime:totals'),
   playTimeSummary: (appId: string, days?: number) => ipcRenderer.invoke('playtime:summary', appId, days),
 
-  gachaList: (appId: string) => ipcRenderer.invoke('gacha:list', appId),
   gachaStats: (appId: string) => ipcRenderer.invoke('gacha:stats', appId),
+  gachaPage: (appId: string, group: string, showSecond: boolean, offset: number, rank?: number) =>
+    ipcRenderer.invoke('gacha:page', appId, group, showSecond, offset, rank),
   gachaClear: (appId: string) => ipcRenderer.invoke('gacha:clear', appId),
-  gachaUpdateMiHoYo: (appId: string, url: string) =>
-    ipcRenderer.invoke('gacha:updateMiHoYo', appId, url),
+  gachaUpdateMiHoYo: (appId: string, url: string, mode?: 'incremental' | 'full') =>
+    ipcRenderer.invoke('gacha:updateMiHoYo', appId, url, mode),
   gachaLoginArknights: (appId: string) => ipcRenderer.invoke('gacha:loginArknights', appId),
   gachaScanUrl: (appId: string) => ipcRenderer.invoke('gacha:scanUrl', appId),
   gachaExport: (appId: string) => ipcRenderer.invoke('gacha:export', appId),
   gachaImport: (appId: string) => ipcRenderer.invoke('gacha:import', appId),
-  updateInfo: (appId: string) => ipcRenderer.invoke('update:info', appId),
-  updateStart: (appId: string, mode: 'update' | 'preDownload') =>
-    ipcRenderer.invoke('update:start', appId, mode),
+  gachaSavePetitManual: (appId: string, submission: PetitManualSubmission) =>
+    ipcRenderer.invoke('gacha:savePetitManual', appId, submission),
+  gameHistoryEndfieldSync: (appId: string, request: EndfieldHistoryRequest): Promise<EndfieldHistorySyncResult> =>
+    ipcRenderer.invoke('gameHistory:endfield:sync', appId, request),
+  gameHistoryEndfieldCancel: (appId: string): Promise<boolean> =>
+    ipcRenderer.invoke('gameHistory:endfield:cancel', appId),
+  gameHistoryScreenshotAnalyze: (appId: string): Promise<GameHistoryScreenshotAnalysis | null> =>
+    ipcRenderer.invoke('gameHistory:screenshot:analyze', appId),
+  gameHistoryScreenshotCancel: (appId: string): Promise<boolean> =>
+    ipcRenderer.invoke('gameHistory:screenshot:cancel', appId),
+  gameHistoryScreenshotCommit: (
+    appId: string,
+    batchId: string,
+    confirmation: GameHistoryScreenshotConfirmation
+  ): Promise<GameHistoryScreenshotCommitResult> =>
+    ipcRenderer.invoke('gameHistory:screenshot:commit', appId, batchId, confirmation),
+  gameHistoryPetitOcr: (appId: string): Promise<PetitHistoryOcrResult | null> =>
+    ipcRenderer.invoke('gameHistory:petit:ocr', appId),
+  updateInfo: (appId: string, detail?: boolean, fresh?: boolean) =>
+    ipcRenderer.invoke('update:info', appId, detail, fresh),
+  updateStart: (appId: string, mode: 'update' | 'preDownload', installerRef?: IdentityVInstallerRef) =>
+    ipcRenderer.invoke('update:start', appId, mode, installerRef),
   updateCancel: (appId: string) => ipcRenderer.invoke('update:cancel', appId),
   updateStatus: (appId: string) => ipcRenderer.invoke('update:status', appId),
-  updateSimulate: (appId: string, mode: 'update' | 'preDownload') =>
-    ipcRenderer.invoke('update:simulate', appId, mode),
 
   galleryList: (appId: string) => ipcRenderer.invoke('gallery:list', appId),
+  galleryScreenshotSuggestion: (appId: string) =>
+    ipcRenderer.invoke('gallery:screenshotSuggestion', appId),
+  galleryUseScreenshotSuggestion: (appId: string) =>
+    ipcRenderer.invoke('gallery:useScreenshotSuggestion', appId),
   galleryOpenViewer: (paths: string[], index: number) =>
     ipcRenderer.invoke('gallery:openViewer', paths, index),
   galleryViewerNav: (delta: number) => ipcRenderer.invoke('gallery:viewerNav', delta),
@@ -138,6 +237,8 @@ const api: KevinApi = {
   appUpdateCheck: () => ipcRenderer.invoke('appUpdate:check'),
   appUpdateState: () => ipcRenderer.invoke('appUpdate:state'),
   appUpdateStart: () => ipcRenderer.invoke('appUpdate:start'),
+  appUpdateHostNeeded: () => ipcRenderer.invoke('appUpdate:hostNeeded'),
+  appUpdateCompleteHost: () => ipcRenderer.invoke('appUpdate:completeHost'),
   appUpdateToggle: () => ipcRenderer.invoke('appUpdate:toggle'),
 
   installerInfo: () => ipcRenderer.invoke('installer:info'),
@@ -158,13 +259,31 @@ const api: KevinApi = {
   dataDirSet: (dir: string) => ipcRenderer.invoke('dataDir:set', dir),
 
   housekeepingUsage: () => ipcRenderer.invoke('housekeeping:usage'),
-  housekeepingClean: (kinds: ('staging' | 'thumbs' | 'logs')[]) =>
+  housekeepingClean: (kinds) =>
     ipcRenderer.invoke('housekeeping:clean', kinds),
 
   windowMinimize: () => ipcRenderer.invoke('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
   windowClose: () => ipcRenderer.invoke('window:close'),
   windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  windowActivity: () => ipcRenderer.invoke('window:activity'),
+  onParallaxPointer: (callback) => {
+    let subscribed = true
+    const listener = (_event: unknown, point: { x: number; y: number } | null): void => callback(point)
+    ipcRenderer.on('window:parallaxPointer', listener)
+    if (++parallaxSubscribers === 1) void ipcRenderer.invoke('window:trackParallax', true).catch(console.error)
+    return () => {
+      if (!subscribed) return
+      subscribed = false
+      ipcRenderer.removeListener('window:parallaxPointer', listener)
+      if (--parallaxSubscribers === 0) void ipcRenderer.invoke('window:trackParallax', false).catch(console.error)
+    }
+  },
+  onWindowActivity: (callback: (foreground: boolean) => void) => {
+    const listener = (_e: unknown, foreground: boolean): void => callback(foreground)
+    ipcRenderer.on('window:activity', listener)
+    return () => ipcRenderer.removeListener('window:activity', listener)
+  },
 
   onAppsChanged: (callback: () => void) => {
     const listener = (): void => callback()
@@ -187,6 +306,16 @@ const api: KevinApi = {
     ipcRenderer.on('gacha:progress', listener)
     return () => ipcRenderer.removeListener('gacha:progress', listener)
   },
+  onGachaChanged: (callback: (appId: string | null) => void) => {
+    const listener = (_e: unknown, appId: string | null): void => callback(appId)
+    ipcRenderer.on('gacha:changed', listener)
+    return () => ipcRenderer.removeListener('gacha:changed', listener)
+  },
+  onGameHistoryProgress: (callback: (progress: GameHistoryProgress) => void) => {
+    const listener = (_e: unknown, progress: GameHistoryProgress): void => callback(progress)
+    ipcRenderer.on('gameHistory:progress', listener)
+    return () => ipcRenderer.removeListener('gameHistory:progress', listener)
+  },
   onWindowMaximized: (callback: (maximized: boolean) => void) => {
     const listener = (_e: unknown, maximized: boolean): void => callback(maximized)
     ipcRenderer.on('window:maximized', listener)
@@ -196,6 +325,11 @@ const api: KevinApi = {
     const listener = (): void => callback()
     ipcRenderer.on('window:shown', listener)
     return () => ipcRenderer.removeListener('window:shown', listener)
+  },
+  onShutdownFailed: (callback: (message: string) => void) => {
+    const listener = (_e: unknown, message: string): void => callback(message)
+    ipcRenderer.on('app:shutdownFailed', listener)
+    return () => ipcRenderer.removeListener('app:shutdownFailed', listener)
   },
   onLauncherChanged: (callback: () => void) => {
     const listener = (): void => callback()

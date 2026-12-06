@@ -1,0 +1,136 @@
+<!doctype html>
+
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1" name="viewport" />
+    <meta content="#050a12" name="theme-color" />
+    <title>下载中心 · KevinLauncher</title>
+    <meta content="KevinLauncher 的 Windows 正式版和测试版。" name="description" />
+    <meta content="website" property="og:type" />
+    <meta content="下载中心 · KevinLauncher" property="og:title" />
+    <meta content="KevinLauncher 的 Windows 正式版和测试版。" property="og:description" />
+    <meta content="https://kevinyuhere.github.io/KevinLauncher/download/" property="og:url" />
+    <meta content="https://kevinyuhere.github.io/KevinLauncher/assets/launcher-share.jpg" property="og:image" />
+    <meta content="1200" property="og:image:width" />
+    <meta content="630" property="og:image:height" />
+    <meta content="summary_large_image" name="twitter:card" />
+    <link href="../assets/icon.png" rel="icon" />
+    <script src="../assets/theme.js?v=3"></script>
+    <link href="../assets/site.css?v=3" rel="stylesheet" />
+    <link href="../assets/layout.css?v=3" rel="stylesheet" />
+  </head>
+  <body data-page="download">
+    <a class="skip" href="#main">跳到正文</a>
+    <header class="mast">
+      <div class="nav-shell">
+        <a aria-label="KevinLauncher 首页" class="wordmark" href="../"
+          ><img alt="" height="33" src="../assets/icon.png" width="33" />KevinLauncher</a
+        >
+        <nav aria-label="主导航" class="nav-desktop">
+          <a href="../#features">特性</a><a href="../showcase/">主题展厅</a><a href="../docs/">文档</a
+          ><a href="../changelog/">更新日志</a>
+        </nav>
+        <div class="nav-end">
+          <div class="theme-wrap">
+            <button
+              aria-controls="theme-panel"
+              aria-expanded="false"
+              aria-label="体验主题"
+              class="iconbtn"
+              id="theme-toggle"
+              title="切换网站主题"
+            >
+              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
+            </button>
+            <div class="popover" hidden="" id="theme-panel">
+              <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
+              ><button data-theme-choice="light"><i></i>浅色霜白</button>
+            </div>
+          </div>
+          <a aria-label="GitHub 仓库" class="gh-link" href="https://github.com/KevinYuHere/KevinLauncher"
+            ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#github"></use></svg
+            ><span data-stars=""></span></a
+          ><a class="btn nav-download" href="../download/"
+            ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#download"></use></svg>下载</a
+          ><button
+            aria-controls="nav-mobile"
+            aria-expanded="false"
+            aria-label="打开导航"
+            class="iconbtn"
+            id="nav-toggle"
+          >
+            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#menu"></use></svg>
+          </button>
+        </div>
+        <nav aria-label="移动导航" hidden="" id="nav-mobile">
+          <a href="../#features">特性</a><a href="../showcase/">主题展厅</a><a href="../docs/">文档</a
+          ><a href="../changelog/">更新日志</a><a href="../about/">关于项目</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher">GitHub ↗</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <header class="page-head wrap">
+        <h1>下载中心</h1>
+        <p>从 GitHub Releases 读取 Windows 安装程序。正式版卡片跟随最新稳定发行，发布后自动显示新的版本号。</p>
+      </header>
+      <section class="wrap">
+        <div aria-live="polite" class="release-grid" id="releases"><p>正在读取发行信息…</p></div>
+        <noscript
+          ><a href="https://github.com/KevinYuHere/KevinLauncher/releases">查看 GitHub Releases</a></noscript
+        >
+        <div class="info-line">
+          <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#windows"></use></svg> Windows 10
+          / 11 · x64
+        </div>
+        <p class="sdk-note">
+          正式版只接收版本号更高的正式版；测试版通道可以同时收到更高的正式版和测试版，切换后不会自动降级。
+        </p>
+      </section>
+      <section class="section wrap">
+        <div class="section-top">
+          <div><h2>安装与数据迁移</h2></div>
+        </div>
+        <div class="steps">
+          <article>
+            <h3>运行安装程序</h3>
+            <p>下载名称含 Installer 的 EXE。启动后核对系统权限提示，选择安装位置。</p>
+          </article>
+          <article>
+            <h3>选择数据目录</h3>
+            <p>首次使用可保留默认位置。需要迁移时，在启动器设置中选择与程序目录分开的新位置。</p>
+          </article>
+          <article>
+            <h3>添加游戏和应用</h3>
+            <p>从欢迎页扫描八款受支持的本机游戏，或手动选择可执行文件、脚本和快捷方式。</p>
+          </article>
+        </div>
+      </section>
+    </main>
+    <footer class="footer">
+      <div class="wrap foot-grid">
+        <div class="foot-brand">
+          <a class="wordmark" href="../"
+            ><img alt="" height="31" src="../assets/icon.png" width="31" />KevinLauncher</a
+          >
+          <p>开源 Windows 启动器</p>
+        </div>
+        <div><b>产品</b><a href="../showcase/">主题展厅</a><a href="../download/">下载中心</a></div>
+        <div>
+          <b>文档</b><a href="../docs/">用户手册</a><a href="../docs/?group=creator">创作者与开发者</a>
+        </div>
+        <div>
+          <b>开源与社区</b><a href="https://github.com/KevinYuHere/KevinLauncher">GitHub 仓库 ↗</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher/issues">提交反馈 ↗</a>
+        </div>
+        <div>
+          <b>关于</b><a href="../about/">安全与致谢</a
+          ><a href="https://github.com/KevinYuHere/KevinLauncher/blob/main/LICENSE">MIT 许可证 ↗</a>
+        </div>
+      </div>
+    </footer>
+    <script src="../assets/site.js?v=3" type="module"></script>
+    <script src="../assets/download.js?v=3" type="module"></script>
+  </body>
+</html>

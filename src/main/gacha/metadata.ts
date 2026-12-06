@@ -1,4 +1,5 @@
 import type { GachaGame } from '@shared/types'
+import { isNewGachaGame, isMiHoYoGameId, NEW_GAMES } from './newGames'
 
 /**
  * Volatile per-game metadata (endpoints, banner ids, rarity scale, cache paths).
@@ -12,7 +13,7 @@ export interface GachaTypeDef {
   displayOnly?: boolean
 }
 
-export type MiHoYoGame = Exclude<GachaGame, 'arknights'>
+export type MiHoYoGame = 'genshin' | 'starrail' | 'zzz'
 
 interface HistoryEndpoints {
   main: string
@@ -138,24 +139,52 @@ export const HYPERGRYPH: HypergryphMeta = {
   secondRank: 4
 }
 
-export function topRankFor(game: GachaGame): number {
-  return game === 'arknights' ? HYPERGRYPH.topRank : MIHOYO[game].topRank
+export function isMiHoYoGame(game: unknown): game is MiHoYoGame {
+  return isMiHoYoGameId(game)
 }
 
-export function secondRankFor(game: GachaGame): number {
-  return game === 'arknights' ? HYPERGRYPH.secondRank : MIHOYO[game].secondRank
+/** Highest rarity that may be stored for a game; 0/unknown sources keep `rankType: 0`. */
+export function maxRankFor(game: GachaGame): number {
+  if (game === 'arknights') return HYPERGRYPH.topRank
+  const id = game as string
+  if (isNewGachaGame(id)) {
+    const meta = NEW_GAMES[id]
+    // Petit Planet has no published rarity scale: accept only a bounded raw
+    // value so a malformed file cannot create absurd display data.
+    return meta.topRank > 0 ? meta.topRank : 99
+  }
+  return MIHOYO[game as MiHoYoGame].topRank
+}
+
+export function topRankFor(game: GachaGame): number {
+  if (game === 'arknights') return HYPERGRYPH.topRank
+  const id = game as string
+  if (isNewGachaGame(id)) return NEW_GAMES[id].topRank
+  return MIHOYO[game as MiHoYoGame].topRank
+}
+
+export function secondRankFor(game: GachaGame): number | null {
+  if (game === 'arknights') return HYPERGRYPH.secondRank
+  const id = game as string
+  if (isNewGachaGame(id)) return NEW_GAMES[id].secondRank
+  return MIHOYO[game as MiHoYoGame].secondRank
 }
 
 /** Human-readable rarity label (differs per game). */
 export function displayRank(game: GachaGame, rank: number): string {
   if (game === 'arknights') return `${rank + 1}★`
   if (game === 'zzz') return rank >= 4 ? 'S' : rank === 3 ? 'A' : 'B'
+  if (isNewGachaGame(game as string)) return rank > 0 ? `${rank}★` : '—'
   return `${rank}★`
 }
 
 export function bannerName(game: GachaGame, type: string): string {
   if (game === 'arknights') return type
-  return MIHOYO[game].gachaTypes.find((t) => t.type === type)?.name ?? type
+  const id = game as string
+  if (isNewGachaGame(id)) {
+    return NEW_GAMES[id].poolTypes[type]?.label ?? type
+  }
+  return MIHOYO[game as MiHoYoGame].gachaTypes.find((t) => t.type === type)?.name ?? type
 }
 
 /**
@@ -167,15 +196,32 @@ export function bannerName(game: GachaGame, type: string): string {
  * - Arknights: all standard (`normal`) banners share pity; every limited
  *   banner is independent (pity resets between different limited banners), so
  *   limited records are grouped by their specific pool.
+ * - petitplanet / endfield / nte: no official pity-sharing contract is known.
+ *   Each imported pool and each pool category is kept separate; the index
+ *   reports pity as unknown instead of assuming a shared counter.
  */
-export function poolGroup(game: GachaGame, gachaType: string, poolId?: string): string {
+export function poolGroup(game: GachaGame, gachaType: string, poolId?: string, uigfType?: string): string {
   if (game === 'arknights') {
     return gachaType === 'normal' ? 'normal' : poolId ?? gachaType
   }
+  const id = game as string
+  if (isNewGachaGame(id)) {
+    const pool = poolId?.trim() || gachaType
+    // The category is part of the group so character/weapon (Endfield) and
+    // board/arc (NTE) can never collapse into one counter.
+    return `${gachaType}\u0000${pool}`
+  }
+  if (game === 'genshin') return uigfType ?? (gachaType === '400' ? '301' : gachaType)
   return gachaType
 }
 
 export function poolName(game: GachaGame, group: string, latestBanner?: string): string {
   if (game === 'arknights') return group === 'normal' ? '标准寻访' : latestBanner ?? group
+  const id = game as string
+  if (isNewGachaGame(id)) {
+    if (latestBanner?.trim()) return latestBanner
+    const category = group.split('\u0000')[0]
+    return NEW_GAMES[id].poolTypes[category]?.label ?? group
+  }
   return bannerName(game, group)
 }

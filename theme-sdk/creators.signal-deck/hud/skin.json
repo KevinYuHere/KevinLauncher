@@ -1,0 +1,13 @@
+{
+  "shape": "native",
+  "css": "hud/rain.css",
+  "glyphFlow": "rain",
+  "direction": "right",
+  "edge": "top",
+  "radius": 0,
+  "cut": 0,
+  "rim": 0,
+  "shimmer": false,
+  "ripple": false,
+  "standardControls": []
+}

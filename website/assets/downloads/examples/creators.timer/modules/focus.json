@@ -1,0 +1,59 @@
+{
+  "name": "专注时钟",
+  "home": true,
+  "floating": true,
+  "width": 252,
+  "state": {
+    "elapsed": 0,
+    "count": 0,
+    "goal": 4
+  },
+  "elements": [
+    {
+      "id": "elapsed",
+      "kind": "value",
+      "text": "用时",
+      "bind": "elapsed",
+      "format": "duration"
+    },
+    {
+      "id": "toggle",
+      "kind": "button",
+      "text": "开始 / 暂停",
+      "action": {
+        "type": "timer",
+        "key": "elapsed"
+      }
+    },
+    {
+      "id": "count",
+      "kind": "value",
+      "text": "已完成",
+      "bind": "count"
+    },
+    {
+      "id": "mark",
+      "kind": "button",
+      "text": "完成一轮",
+      "action": {
+        "type": "increment",
+        "key": "count"
+      }
+    },
+    {
+      "id": "goal",
+      "kind": "value",
+      "text": "今日目标",
+      "bind": "goal"
+    },
+    {
+      "id": "clear",
+      "kind": "button",
+      "text": "清零时间",
+      "action": {
+        "type": "reset",
+        "key": "elapsed"
+      }
+    }
+  ]
+}

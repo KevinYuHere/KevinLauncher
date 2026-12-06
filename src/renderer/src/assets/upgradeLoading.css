@@ -1,0 +1,572 @@
+/* =========================================================================
+   One-time task workspace (upgrade, first use, future release recipes)
+
+   Layout contract: the shell keeps its head and footer fixed and gives the
+   body `min-height: 0`. In review mode the embedded discovery list is the
+   single scroll container; the shell itself never scrolls. This is what makes
+   the last candidate, its checkbox and the confirm/skip actions reachable at
+   normal, short and scaled window sizes.
+   ========================================================================= */
+
+.welcome.task-workspace {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  width: min(640px, calc(100% - 32px));
+  height: auto;
+  max-height: calc(100% - 32px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  text-align: left;
+  -webkit-app-region: no-drag;
+}
+
+.welcome.task-workspace-wide {
+  width: min(860px, calc(100% - 32px));
+}
+
+/* A review owns a real scroll area, so the card must have a bounded height
+   even when there are only a few candidates. */
+.welcome.task-workspace-review {
+  height: min(720px, calc(100% - 32px));
+}
+
+.task-workspace-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 22px 28px 12px;
+}
+
+.welcome.task-workspace .task-workspace-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 28px 12px;
+  outline: none;
+}
+
+.welcome.task-workspace .task-workspace-body:focus-visible {
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 2px var(--brand-line);
+}
+
+.welcome.task-workspace-review .task-workspace-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 20px 12px;
+}
+
+.task-workspace-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 28px 20px;
+  border-top: 1px solid var(--line);
+}
+
+/* ------------------------------------------------------- first-use header */
+.welcome-discovery .task-workspace-head {
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  text-align: center;
+}
+
+.welcome-discovery .welcome-logo {
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  font-size: 28px;
+}
+
+.welcome.task-workspace .task-workspace-head h2 {
+  margin: 2px 0 0;
+  font-size: 20px;
+}
+
+.welcome.task-workspace .task-workspace-head p {
+  margin: 0;
+}
+
+/* ------------------------------------------------------ upgrade content */
+.upgrade-loading-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.upgrade-loading-heading-copy {
+  min-width: 0;
+}
+
+.upgrade-loading-kicker {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.welcome .upgrade-loading-heading h2 {
+  margin: 2px 0 0;
+  font-size: 20px;
+  line-height: 1.28;
+  overflow-wrap: anywhere;
+}
+
+.upgrade-loading-version {
+  flex: 0 1 auto;
+  max-width: 42%;
+  padding: 3px 9px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--fg-2);
+  font-size: 11px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome .upgrade-loading-message {
+  min-height: 1.4em;
+  margin: 0;
+  color: var(--fg-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.upgrade-loading-progress-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.upgrade-loading-progress {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 7px;
+}
+
+.upgrade-loading-percent {
+  flex: 0 0 auto;
+  min-width: 3.2em;
+  color: var(--fg-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.upgrade-loading-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  color: var(--fg-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.upgrade-loading-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upgrade-loading-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.upgrade-loading-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.upgrade-loading-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: 12px;
+}
+
+.upgrade-loading-step-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-4);
+}
+
+.upgrade-loading-steps li[data-phase='running'] .upgrade-loading-step-dot {
+  background: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-dim);
+}
+
+.upgrade-loading-steps li[data-phase='done'] .upgrade-loading-step-dot {
+  background: var(--success);
+}
+
+.upgrade-loading-steps li[data-phase='failed'] .upgrade-loading-step-dot {
+  background: var(--error);
+}
+
+.upgrade-loading-step-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upgrade-loading-step-state {
+  flex: 0 0 auto;
+  color: var(--fg-3);
+  font-size: 11px;
+}
+
+.upgrade-loading-steps li[data-phase='failed'] .upgrade-loading-step-state {
+  color: var(--error);
+}
+
+.upgrade-loading-current {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--glass-hover);
+}
+
+.upgrade-loading-current-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.upgrade-loading-current strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upgrade-loading-index {
+  flex: 0 0 auto;
+  color: var(--fg-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.upgrade-loading-current > span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upgrade-loading-current small,
+.upgrade-loading-stage {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.upgrade-loading-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--error) 8%, transparent);
+  color: var(--fg-2);
+  font-size: 11px;
+  line-height: 1.5;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------ discovery review */
+.upgrade-loading-review {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.upgrade-loading-review > .upgrade-loading-steps {
+  flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.upgrade-loading-review .upgrade-loading-steps li {
+  flex: 0 0 auto;
+}
+
+.upgrade-loading-review .upgrade-loading-step-name {
+  flex: 0 1 auto;
+}
+
+.upgrade-loading-review-hint {
+  flex: 0 0 auto;
+  margin: 0;
+  color: var(--fg-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.upgrade-loading-review .game-discovery {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+}
+
+/* The embedded review list is the one scroll container. Its head, candidates
+   and confirm bar stay inside the card so the last checkbox can always be
+   reached, and the confirm/skip actions never scroll away. */
+.task-workspace-review .game-discovery {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.task-workspace-review .game-discovery-head,
+.task-workspace-review .game-discovery-hint,
+.task-workspace-review .game-discovery-empty,
+.task-workspace-review .game-discovery-error,
+.task-workspace-review .game-discovery-warning,
+.task-workspace-review .game-discovery-confirm {
+  flex: 0 0 auto;
+}
+
+.task-workspace-review .game-discovery-list {
+  flex: 1 1 auto;
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.task-workspace-review .game-discovery-list:focus-visible {
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px var(--brand-line);
+}
+
+.task-workspace-review .game-discovery-path,
+.task-workspace-review .game-discovery-item-title {
+  min-width: 0;
+}
+
+/* ------------------------------------------------------ footer/actions */
+.upgrade-loading-note {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.upgrade-loading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.upgrade-loading-actions .btn {
+  flex: 0 0 auto;
+}
+
+/* ------------------------------------------------- responsive refinements */
+@media (max-width: 700px), (max-height: 640px) {
+  /* Review is a checkpoint: the list matters more than starting another
+     scan. Both remain available in Settings after the one-time batch. */
+  .task-workspace-review .game-discovery-scan {
+    display: none;
+  }
+
+  .task-workspace-review .game-discovery-copy {
+    flex-basis: 10rem;
+  }
+}
+
+@media (max-width: 680px) {
+  .welcome.task-workspace {
+    width: calc(100% - 20px);
+    max-height: calc(100% - 20px);
+    border-radius: 16px;
+  }
+
+  .welcome.task-workspace-review {
+    height: calc(100% - 20px);
+  }
+
+  .task-workspace-head {
+    padding: 16px 16px 10px;
+  }
+
+  .welcome.task-workspace .task-workspace-body {
+    padding: 2px 16px 10px;
+  }
+
+  .welcome.task-workspace-review .task-workspace-body {
+    padding: 0 10px 10px;
+  }
+
+  .task-workspace-foot {
+    padding: 10px 16px 14px;
+  }
+
+  .game-discovery-head {
+    gap: 10px;
+    padding: 12px 14px;
+  }
+
+  .game-discovery-list {
+    padding: 10px 14px;
+  }
+
+  .game-discovery-confirm {
+    gap: 10px;
+    padding: 10px 14px;
+  }
+}
+
+@media (max-height: 640px) {
+  .welcome.task-workspace-review {
+    height: calc(100% - 16px);
+    max-height: calc(100% - 16px);
+  }
+
+  .welcome-discovery .welcome-logo {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+  }
+
+  .welcome-discovery .task-workspace-head {
+    gap: 4px;
+    padding-top: 12px;
+  }
+
+  .welcome-discovery .task-workspace-head > p {
+    display: none;
+  }
+
+  .welcome .upgrade-loading-message {
+    display: none;
+  }
+
+  .upgrade-loading-kicker {
+    display: none;
+  }
+
+  .welcome .upgrade-loading-heading h2 {
+    font-size: 17px;
+  }
+
+  .task-workspace-head {
+    gap: 7px;
+    padding-top: 16px;
+    padding-bottom: 8px;
+  }
+
+  .task-workspace-review .game-discovery-head {
+    padding: 10px 14px;
+  }
+
+  .task-workspace-review .game-discovery-desc,
+  .task-workspace-review .game-discovery-hint {
+    display: none;
+  }
+
+  .task-workspace-review .game-discovery-confirm {
+    padding: 8px 14px;
+  }
+
+  .upgrade-loading-review {
+    gap: 6px;
+  }
+}
+
+/* Below a typical 540-pixel verification window, keep the list usable by
+   dropping explanatory copy that the card header already repeats. */
+@media (max-height: 520px) {
+  .welcome.task-workspace .task-workspace-head {
+    gap: 4px;
+    padding-top: 12px;
+  }
+
+  .welcome .upgrade-loading-heading h2 {
+    font-size: 16px;
+  }
+
+  .upgrade-loading-meta,
+  .upgrade-loading-review-hint {
+    display: none;
+  }
+
+  .upgrade-loading-review > .upgrade-loading-steps {
+    gap: 2px 10px;
+    font-size: 11px;
+  }
+
+  .task-workspace-review .game-discovery-actions .btn {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .task-workspace-foot {
+    gap: 4px;
+    padding-top: 8px;
+    padding-bottom: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upgrade-loading-progress .progress-fill {
+    transition: none;
+  }
+}

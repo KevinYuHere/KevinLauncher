@@ -1,0 +1,8 @@
+{
+  "parameters": [{
+    "id": "goal", "scope": "module.caption", "name": "目标组数", "kind": "number",
+    "default": 8, "min": 1, "max": 40, "step": 1,
+    "bindings": [{"to": "module", "property": "goal"}],
+    "control": {"kind": "slider", "css": "areas/goal.css"}
+  }]
+}
