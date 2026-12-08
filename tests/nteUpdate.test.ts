@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   decodeNteResList,
@@ -70,6 +70,54 @@ vi.mock('../src/main/update/nteDownload', async (importOriginal) => {
   }
 })
 
+/**
+ * Test-only process seam for the bundled Windows hpatchz binary. On Windows the
+ * native executable runs as before; on other platforms (or when the local
+ * KL_TEST_NTE_HPDIFF_SEAM=1 flag exercises it) only the launch is replaced.
+ * Every produced target is still verified against the official manifest by
+ * production code; unknown/malformed patches are rejected so the real fallback
+ * path remains under test.
+ */
+const hdiffProcess = vi.hoisted(() => ({
+  portable: process.env.KL_TEST_NTE_HPDIFF_SEAM === '1',
+  fixtures: new Map<string, { sourceMd5: string; sourceSize: number; target: Buffer }>()
+}))
+
+vi.mock('../src/main/services/taskProcess', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/main/services/taskProcess')>()
+  return {
+    ...actual,
+    runTaskProcess: async (
+      executable: string,
+      args: string[],
+      options: { signal?: AbortSignal; cwd?: string; windowsVerbatimArguments?: boolean } = {}
+    ) => {
+      if (process.platform === 'win32' && !hdiffProcess.portable) {
+        return actual.runTaskProcess(executable, args, options)
+      }
+      options.signal?.throwIfAborted()
+      const expectedExecutable = resolve(process.cwd(), 'resources', 'hpatchz.exe')
+      if (resolve(executable) !== expectedExecutable) {
+        throw new Error(`test hpatchz seam: unexpected executable ${executable}`)
+      }
+      if (args.length !== 4 || args[0] !== '-f') {
+        throw new Error('test hpatchz seam: unexpected hpatchz arguments')
+      }
+      const [sourcePath, patchPath, outputPath] = args.slice(1)
+      if (![sourcePath, patchPath, outputPath].every((path) => isAbsolute(path))) {
+        throw new Error('test hpatchz seam: hpatchz file arguments must be absolute')
+      }
+      const [source, patch] = await Promise.all([fs.readFile(sourcePath), fs.readFile(patchPath)])
+      const fixture = hdiffProcess.fixtures.get(`${md5(patch)}.${patch.length}`)
+      if (!fixture) throw new Error('test hpatchz seam: unknown synthetic patch')
+      if (source.length !== fixture.sourceSize || md5(source) !== fixture.sourceMd5) {
+        throw new Error('test hpatchz seam: source does not match the synthetic fixture')
+      }
+      await fs.writeFile(outputPath, fixture.target)
+    }
+  }
+})
+
 const tempRoots: string[] = []
 const servers: Server[] = []
 
@@ -83,6 +131,7 @@ afterEach(async () => {
   transferNetwork.entries.clear()
   transferNetwork.calls.length = 0
   transferNetwork.fail = false
+  hdiffProcess.fixtures.clear()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))))
@@ -400,6 +449,13 @@ async function diffFixture(fileCount = 1, options: { invalidPatch?: boolean } = 
       ? Buffer.from(`not a valid HDIFF13 payload ${index} `.repeat(5), 'utf8')
       : makeHdiff(oldData, tail)
     files.push({ path, oldData, targetData, patchData })
+    if (!options.invalidPatch) {
+      hdiffProcess.fixtures.set(`${md5(patchData)}.${patchData.length}`, {
+        sourceMd5: md5(oldData),
+        sourceSize: oldData.length,
+        target: targetData
+      })
+    }
     const live = join(root, ...path.split('/'))
     await fs.mkdir(dirname(live), { recursive: true })
     await fs.writeFile(live, oldData)
