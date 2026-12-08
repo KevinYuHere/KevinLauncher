@@ -45,6 +45,18 @@ export interface KevinHudWindowRect {
   height: number
 }
 
+/**
+ * One geometry/ownership reading from the native helper.
+ *
+ * `foreground` is `null` when the helper predates foreground reporting. It is
+ * independent of `rect`: a minimized or covered game still reports ownership,
+ * and a visible game window can be owned by another foreground application.
+ */
+export interface KevinHudWindowProbe {
+  rect: KevinHudWindowRect | null
+  foreground: boolean | null
+}
+
 export interface KevinHudSessionInfo {
   /**
    * Legacy single target, set only when exactly one identity is verified. When
@@ -102,6 +114,11 @@ export interface KevinHudHelper {
   readonly capabilities: KevinHudHelperCapabilities
   sample(): Promise<KevinHudHelperSample>
   windowRect(): Promise<KevinHudWindowRect | null>
+  /**
+   * Geometry plus foreground ownership. Older helpers omit it; callers then
+   * fall back to `windowRect()` and keep the historical always-on-top behavior.
+   */
+  windowProbe?(): Promise<KevinHudWindowProbe>
   /**
    * Replace the verified candidate set without restarting the ETW session.
    * Older/embedded helpers may omit it; the service then recreates the helper.
@@ -429,7 +446,7 @@ export type KevinHudHelperMessage =
   | { kind: 'ready' }
   | { kind: 'targets' }
   | { kind: 'sample'; sample: KevinHudHelperSample }
-  | { kind: 'rect'; rect: KevinHudWindowRect | null }
+  | { kind: 'rect'; rect: KevinHudWindowRect | null; foreground: boolean | null }
   | { kind: 'error'; error: string }
 
 /**
@@ -457,7 +474,12 @@ export function parseKevinHudHelperMessage(line: string): KevinHudHelperMessage 
   if (value.ready === true) return { kind: 'ready' }
   if (value.targets === true) return { kind: 'targets' }
   if (Object.hasOwn(value, 'rect')) {
-    return { kind: 'rect', rect: value.rect === null ? null : rectFromUnknown(value.rect) }
+    return {
+      kind: 'rect',
+      rect: value.rect === null ? null : rectFromUnknown(value.rect),
+      // Missing means an older helper; false/true is an explicit ownership fact.
+      foreground: typeof value.foreground === 'boolean' ? value.foreground : null
+    }
   }
   if (Object.hasOwn(value, 'fps') || Object.hasOwn(value, 'gpu') ||
     Object.hasOwn(value, 'rx') || Object.hasOwn(value, 'tx')) {
@@ -610,12 +632,18 @@ export class KevinHudHelperClient implements KevinHudHelper {
     })
   }
 
-  windowRect(): Promise<KevinHudWindowRect | null> {
-    if (!this.capabilities.window) return Promise.resolve(null)
+  windowProbe(): Promise<KevinHudWindowProbe> {
+    if (!this.capabilities.window) {
+      return Promise.resolve({ rect: null, foreground: null })
+    }
     return this.request('rect', 'rect').then((message) => {
       if (message.kind !== 'rect') throw new Error('Kevin HUD helper returned the wrong rect')
-      return message.rect
+      return { rect: message.rect, foreground: message.foreground }
     })
+  }
+
+  windowRect(): Promise<KevinHudWindowRect | null> {
+    return this.windowProbe().then((probe) => probe.rect)
   }
 
   /**
@@ -1150,22 +1178,33 @@ export class KevinHudMetricsService {
    * No extra scheduler is introduced for geometry.
    */
   async getTargetWindowRect(): Promise<KevinHudWindowRect | null> {
-    if (this.sessionPids().length === 0) return null
+    return (await this.getTargetWindowProbe()).rect
+  }
+
+  /**
+   * Geometry and foreground ownership from the same native read. Foreground is
+   * reported even when the game has no visible window (minimized or covered),
+   * so the overlay can leave the top layer without inventing a new geometry
+   * request or a second helper process.
+   */
+  async getTargetWindowProbe(): Promise<KevinHudWindowProbe> {
+    const empty: KevinHudWindowProbe = { rect: null, foreground: null }
+    if (this.sessionPids().length === 0) return empty
 
     // No sampling loop owns a helper, so this measurement is strictly
     // short-lived. In particular, do not prewarm a sampling helper here. This
     // also covers a pull service whose metrics need no helper at all.
-    if (!this.active) return this.measureWindowRectOneShot()
+    if (!this.active) return this.measureWindowProbeOneShot()
     const samplingCapabilities = this.samplingHelperCapabilities()
     samplingCapabilities.window = false
     if (!this.helper && capabilitiesCount(samplingCapabilities) === 0) {
-      return this.measureWindowRectOneShot()
+      return this.measureWindowProbeOneShot()
     }
 
     // Replacing the resident helper during an in-flight sample would break
     // that cycle. Measure with a short-lived window helper instead.
     if (this.cycle && !this.helperSupportsWindow()) {
-      return this.measureWindowRectOneShot()
+      return this.measureWindowProbeOneShot()
     }
 
     // Only an active request that can reuse or upgrade the resident sampler
@@ -1175,19 +1214,24 @@ export class KevinHudMetricsService {
     const capabilities = this.samplingHelperCapabilities()
     capabilities.window = true
     let helper = await this.ensureHelper(capabilities)
-    if (!helper) return null
+    if (!helper) return empty
     if (!(await this.applyHelperTargets(helper))) {
       helper = await this.ensureHelper(capabilities)
-      if (!helper || !(await this.applyHelperTargets(helper))) return null
+      if (!helper || !(await this.applyHelperTargets(helper))) return empty
     }
     try {
-      return await helper.windowRect()
+      return await this.windowProbeFrom(helper)
     } catch (error) {
       this.report(error)
       this.helperRetryAt = this.monotonicNow() + HELPER_RETRY_MS
       this.detachHelper()
-      return null
+      return empty
     }
+  }
+
+  private async windowProbeFrom(helper: KevinHudHelper): Promise<KevinHudWindowProbe> {
+    if (helper.windowProbe) return helper.windowProbe()
+    return { rect: await helper.windowRect(), foreground: null }
   }
 
   private helperSupportsWindow(): boolean {
@@ -1231,16 +1275,16 @@ export class KevinHudMetricsService {
     }
   }
 
-  private async measureWindowRectOneShot(): Promise<KevinHudWindowRect | null> {
+  private async measureWindowProbeOneShot(): Promise<KevinHudWindowProbe> {
     const capabilities: KevinHudHelperCapabilities = { ...HELPER_CAPS_NONE, window: true }
     const helper = await this.createTransientHelper(capabilities)
-    if (!helper) return null
+    if (!helper) return { rect: null, foreground: null }
     try {
-      return await helper.windowRect()
+      return await this.windowProbeFrom(helper)
     } catch (error) {
       this.report(error)
       this.helperRetryAt = this.monotonicNow() + HELPER_RETRY_MS
-      return null
+      return { rect: null, foreground: null }
     } finally {
       try {
         await helper.close()

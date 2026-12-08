@@ -16,6 +16,7 @@ import {
   payloadAssetName
 } from '../src/main/services/appUpdateManifest.ts'
 import { downloadInstaller, downloadPayload, releasedAssets } from './verify-release.mjs'
+import { LEGACY_HOST_BASELINE } from './host-fingerprint.mjs'
 import { identifyFile, verifyLocalAssets } from './release-assets.mjs'
 import { readReleaseVersion } from './release-source.mjs'
 import {
@@ -48,20 +49,23 @@ const FRESH_HUD_DEFAULTS = Object.freeze({
 const FEATURE_INTRO_TEXT = '全新功能「KEVIN HUD」现已上线！请前往模块管理体验！'
 const LEGACY_FEATURE_INTRO_VERSION = '3.0.0-beta.13'
 // App-only patches may only be offered from one exact published predecessor.
-// 3.1.1 stays in the map so its acceptance path is retained; 3.1.2 follows it
-// as the critical patch. Both predecessors must keep the canonical 3.1.0 host
-// fingerprint and Electron runtime instead of forcing a full installer.
+// The historical 3.1.1/3.1.2 acceptance paths stay in the map, and the critical
+// 3.1.3 patch follows them from published 3.1.2. The whole chain must keep the
+// canonical 3.1.0 host fingerprint and the verified Electron 44.7.0 runtime
+// instead of forcing a full installer; afterPack keeps the same host when only
+// HUD helper sources move.
 const STABLE_LIGHT_UPDATE_ELECTRON = '44.7.0'
 const STABLE_LIGHT_UPDATE_BASELINE = '3.1.0'
 const STABLE_LIGHT_UPDATES = Object.freeze({
   '3.1.1': Object.freeze({ fromVersion: '3.1.0', critical: false }),
-  '3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true })
+  '3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true }),
+  '3.1.3': Object.freeze({ fromVersion: '3.1.2', critical: true })
 })
 // The published 3.1.x host chain. The canonical release checkout hashes Windows
-// text as CRLF (0885); the measured LF equivalent is the only alternate 3.1.2
+// text as CRLF (0885); the measured LF equivalent is the only alternate 3.1.2+
 // may advertise. Both hashes are raw bytes, never normalized replacements.
-const STABLE_LIGHT_UPDATE_HOST = '088525b4932ea477358567032534dd4316301e3bd1953dc64c57733d78d795c4'
-const STABLE_LIGHT_UPDATE_LF_HOST = 'e2d0108ee1061218c65a2a9eb7c8fad855c915e5194ba64a475c6b9c13ff9cb2'
+const STABLE_LIGHT_UPDATE_HOST = LEGACY_HOST_BASELINE.fullSha256.crlf
+const STABLE_LIGHT_UPDATE_LF_HOST = LEGACY_HOST_BASELINE.fullSha256.lf
 const setupField = label => `[...document.querySelectorAll('.setup-field')].find(field =>
   field.querySelector('.setup-field-label')?.textContent.trim() === ${JSON.stringify(label)})`
 
@@ -122,12 +126,16 @@ function assertSameRawCompatibility(actual, expected, message) {
 }
 
 /**
- * 3.1.2 keeps the canonical raw host as its primary fingerprint and must also
- * advertise the measured LF equivalent. Published 3.1.0/3.1.1 updaters cannot
- * read the optional field, so predecessor comparisons stay on the raw fields.
+ * 3.1.2 and later keep the canonical raw host as their primary fingerprint and
+ * must also advertise the measured LF equivalent. Published 3.1.0/3.1.1
+ * updaters cannot read the optional field, so those comparisons stay on the
+ * raw fields.
  */
 function assertLightUpdateHostAlternates(compatibility, version, canonicalHostSha256, lfHostSha256) {
-  if (version !== '3.1.2') return
+  // The published 3.1.0/3.1.1 updaters predate the optional newline alternate.
+  // Every later stable light update is built by afterPack, which must keep the
+  // published canonical primary and advertise the measured LF equivalent.
+  if (version === '3.1.0' || version === '3.1.1') return
   assert.equal(compatibility.hostSha256, canonicalHostSha256,
     version + ' 更新清单必须保留规范宿主原始指纹')
   assert.ok(Array.isArray(compatibility.hostSha256Alternates),

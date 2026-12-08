@@ -79,6 +79,69 @@ test('3.1.2 acceptance pins published v3.1.1 and retains 3.1.1/3.1.0 handling', 
   expect(freshBlock).not.toContain('verifyPublishedOverlay')
 })
 
+test('3.1.3 stable acceptance pins published v3.1.2 and its exact critical policy', async () => {
+  const source = await readVerifier()
+  // The historical patches stay listed, and the new critical patch is pinned
+  // to exactly one published predecessor on the same verified host pair.
+  expect(source).toContain("const STABLE_LIGHT_UPDATE_ELECTRON = '44.7.0'")
+  expect(source).toContain("const STABLE_LIGHT_UPDATE_BASELINE = '3.1.0'")
+  expect(source).toContain("'3.1.1': Object.freeze({ fromVersion: '3.1.0', critical: false })")
+  expect(source).toContain("'3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true })")
+  expect(source).toContain("'3.1.3': Object.freeze({ fromVersion: '3.1.2', critical: true })")
+  expect(source).toContain(
+    'const lightUpdateSpec = !beta ? STABLE_LIGHT_UPDATES[source.version] ?? null : null'
+  )
+  expect(source).toContain("? 'v' + lightUpdateSpec.fromVersion")
+  expect(source).toContain("assert.equal(candidateManifest.critical, lightUpdateSpec.critical")
+  expect(source).toContain("assert.equal(previousInstaller.manifest.version, lightUpdateSpec.fromVersion")
+  expect(source).toContain('assertLightUpdateHostAlternates(candidateManifest.compatibility, source.version')
+  expect(source).toContain('assertLightUpdateCompatibility({')
+  expect(source).toContain(
+    'assertLightUpdatePolicy(files, version, label, STABLE_LIGHT_UPDATES[version]?.critical === true)'
+  )
+
+  const expected = loadCheck(source, 'expectedLightUpdateMigration')
+  const checkMigration = loadCheck(source, 'assertLightUpdateMigration', {
+    assert,
+    expectedLightUpdateMigration: expected
+  })
+  const checkPolicy = loadCheck(source, 'assertLightUpdatePolicy', { assert })
+  const recipe = {
+    schema: 3,
+    version: '3.1.3',
+    baseline: '3.1.0',
+    operations: ['repair-game-icons']
+  }
+
+  expect(expected('3.1.3')).toEqual(recipe)
+  expect(() => checkMigration(recipe, '3.1.3', '3.1.3 应用包')).not.toThrow()
+  for (const changed of [
+    { ...recipe, schema: 2 },
+    { ...recipe, version: '3.1.2' },
+    { ...recipe, baseline: '3.1.1' },
+    { ...recipe, operations: [] },
+    { ...recipe, operations: ['repair-game-icons', 'appearance'] }
+  ]) {
+    expect(() => checkMigration(changed, '3.1.3', '3.1.3 应用包')).toThrow()
+  }
+
+  const files = (policy: unknown) => ({
+    'theme-policy.json': Buffer.from(JSON.stringify(policy))
+  })
+  expect(() => checkPolicy(
+    files({ version: '3.1.3', critical: true }), '3.1.3', '3.1.3 应用包', true
+  )).not.toThrow()
+  for (const invalid of [
+    files({ version: '3.1.2', critical: true }),
+    files({ version: '3.1.3', critical: false }),
+    {}
+  ]) {
+    expect(() => checkPolicy(invalid, '3.1.3', '3.1.3 应用包', true)).toThrow()
+  }
+  // The retained 3.1.1 path is non-critical and needs no release policy marker.
+  expect(() => checkPolicy({}, '3.1.1', '3.1.1 应用包', false)).not.toThrow()
+})
+
 test('3.1.2 gate reads the parsed candidate and compares published with installed resources', async () => {
   const source = await readVerifier()
   expect(source).toContain('parseUpdateManifest(await readFile(join(dir, \'update-manifest.json\'), \'utf8\'), source.version)')
@@ -89,10 +152,10 @@ test('3.1.2 gate reads the parsed candidate and compares published with installe
   expect(source).toContain('installedTarget: installedTargetCompatibility')
   expect(source).toContain('electron: STABLE_LIGHT_UPDATE_ELECTRON')
   expect(source).toContain(
-    "const STABLE_LIGHT_UPDATE_HOST = '088525b4932ea477358567032534dd4316301e3bd1953dc64c57733d78d795c4'"
+    'const STABLE_LIGHT_UPDATE_HOST = LEGACY_HOST_BASELINE.fullSha256.crlf'
   )
   expect(source).toContain(
-    "const STABLE_LIGHT_UPDATE_LF_HOST = 'e2d0108ee1061218c65a2a9eb7c8fad855c915e5194ba64a475c6b9c13ff9cb2'"
+    'const STABLE_LIGHT_UPDATE_LF_HOST = LEGACY_HOST_BASELINE.fullSha256.lf'
   )
   expect(source).toContain('assertLightUpdateHostAlternates(candidateManifest.compatibility, source.version')
   expect(source).toContain(
@@ -250,7 +313,7 @@ test('predecessor comparison keeps raw host and protocols exact but ignores alte
   }
 })
 
-test('3.1.2 host metadata retains the canonical primary and covers the measured LF host', async () => {
+test('3.1.2+ host metadata retains the canonical primary and covers the measured LF host', async () => {
   const check = loadCheck(await readVerifier(), 'assertLightUpdateHostAlternates', { assert })
   const canonical = '088525b4932ea477358567032534dd4316301e3bd1953dc64c57733d78d795c4'
   const measuredLf = 'e2d0108ee1061218c65a2a9eb7c8fad855c915e5194ba64a475c6b9c13ff9cb2'
@@ -266,13 +329,17 @@ test('3.1.2 host metadata retains the canonical primary and covers the measured 
   expect(() => check(ancient, '3.1.0', canonical, measuredLf)).not.toThrow()
   expect(() => check(ancient, '3.1.1', canonical, measuredLf)).not.toThrow()
   expect(() => check(fresh, '3.1.2', canonical, measuredLf)).not.toThrow()
+  // Later app-only patches keep the same host chain and must carry it too.
+  expect(() => check(fresh, '3.1.3', canonical, measuredLf)).not.toThrow()
 
-  expect(() => check(ancient, '3.1.2', canonical, measuredLf)).toThrow()
-  expect(() => check({ ...fresh, hostSha256Alternates: [] }, '3.1.2', canonical, measuredLf)).toThrow()
-  expect(() => check({ ...fresh, hostSha256Alternates: ['b'.repeat(64)] },
-    '3.1.2', canonical, measuredLf)).toThrow()
-  expect(() => check({ ...fresh, hostSha256: 'b'.repeat(64) },
-    '3.1.2', canonical, measuredLf)).toThrow()
+  for (const version of ['3.1.2', '3.1.3']) {
+    expect(() => check(ancient, version, canonical, measuredLf)).toThrow()
+    expect(() => check({ ...fresh, hostSha256Alternates: [] }, version, canonical, measuredLf)).toThrow()
+    expect(() => check({ ...fresh, hostSha256Alternates: ['b'.repeat(64)] },
+      version, canonical, measuredLf)).toThrow()
+    expect(() => check({ ...fresh, hostSha256: 'b'.repeat(64) },
+      version, canonical, measuredLf)).toThrow()
+  }
 })
 
 test('3.1.2 package carries the exact inherited migration recipe and critical policy', async () => {

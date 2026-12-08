@@ -343,6 +343,18 @@ describe('actual game icon extraction', () => {
 })
 
 describe('legacy auto-imported tracking and icon repair', () => {
+  it('is a no-op on a clean profile with no historical entry', async () => {
+    await writeConfig([])
+
+    const { repairLegacyDiscoveredGameIcons } = await import('../src/main/services/discoveredGameIcons')
+    await expect(repairLegacyDiscoveredGameIcons()).resolves.toBe(0)
+
+    expect(scan).not.toHaveBeenCalled()
+    expect(host.runPowerShell).not.toHaveBeenCalled()
+    expect(host.fileIcon).not.toHaveBeenCalled()
+    await expect(readConfig()).resolves.toEqual({ version: 14, apps: [] })
+  })
+
   it('repairs missing Identity V tracking from one quick scan without touching a custom icon', async () => {
     const { root: launcher, target } = await makeLauncher()
     const game = await makeIdentityVGame()

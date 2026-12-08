@@ -62,6 +62,24 @@ export interface NteFileEntry {
   source: NteFileSource
 }
 
+/** Content identity of one complete game file or patch resource. */
+export interface NteContentIdentity {
+  md5: string
+  size: number
+}
+
+/**
+ * One authenticated lastdiff edge: applying `patch` (an HDiff payload) to
+ * `oldFile` yields `newFile`. `patch` is a direct content resource, not a game
+ * file. Its synthetic path is diagnostics-only; download it from the official
+ * Res endpoint by md5/size and verify its signed block map.
+ */
+export interface NtePatchRecord {
+  oldFile: NteContentIdentity
+  newFile: NteContentIdentity
+  patch: NteFileEntry
+}
+
 export interface NteManifest {
   version: string
   tag: string | null
@@ -92,6 +110,11 @@ export interface NteTarget {
   manifestXml: string
   resourceRoots: string[]
   manifest: NteManifest
+  /**
+   * Authenticated lastdiff edges for this target. Optional for compatibility
+   * with existing fixtures/callers; fetchNteTarget always sets it.
+   */
+  patches?: readonly NtePatchRecord[]
 }
 
 export interface NteFetchOptions {
@@ -780,48 +803,96 @@ export function parseNteResList(xml: string, expectedVersion: string): NteManife
   }
 }
 
-/** Validate the decoded lastdiff XML. Patches are authenticated but not applied. */
-export function parseNtePatchList(xml: string): void {
+const PATCH_RESOURCE_PATH_PREFIX = '__nte_patch__/'
+
+function parsePatchIdentity(value: string | undefined, name: string): NteContentIdentity {
+  if (!value) fail(`官方差分清单缺少 ${name}`)
+  const separator = value.lastIndexOf('.')
+  if (separator !== 32) fail('官方差分清单身份无效')
+  const md5 = value.slice(0, separator).toLowerCase()
+  const rawSize = value.slice(separator + 1)
+  if (!isNteMd5(md5) || !/^\d+$/.test(rawSize)) fail('官方差分清单身份无效')
+  const size = Number(rawSize)
+  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_TOTAL_BYTES) {
+    fail('官方差分清单身份无效')
+  }
+  return { md5, size }
+}
+
+function parsePatchBlocks(node: XmlElement, patchSize: number): NteBlock[] {
+  const blocks: NteBlock[] = []
+  let covered = 0
+  for (const block of node.children) {
+    if (block.name !== 'Block' || block.children.length > 0) {
+      fail('官方差分清单包含未知资源块')
+    }
+    const start = parseSafeLong(xmlAttribute(block, 'start'), '差分块起点')
+    const size = parseSafeLong(xmlAttribute(block, 'size'), '差分块大小')
+    const md5 = xmlAttribute(block, 'md5')?.toLowerCase()
+    if (start !== covered || size <= 0 || size > patchSize - covered || !isNteMd5(md5)) {
+      fail('官方差分清单的资源块无效')
+    }
+    blocks.push({ index: blocks.length, start, size, md5 })
+    covered += size
+  }
+  if (blocks.length > 0 && covered !== patchSize) fail('官方差分清单资源块不完整')
+  return blocks
+}
+
+function addPatchRecord(records: NtePatchRecord[], node: XmlElement): void {
+  const oldFile = parsePatchIdentity(xmlAttribute(node, 'oldfile'), 'oldfile')
+  const newFile = parsePatchIdentity(xmlAttribute(node, 'newfile'), 'newfile')
+  const identity = parsePatchIdentity(xmlAttribute(node, 'patch'), 'patch')
+  records.push({
+    oldFile,
+    newFile,
+    patch: {
+      // Synthetic content-only name. The official diff list has no filename and
+      // the download URL is derived from md5/size, so this must never be used
+      // as a game path.
+      path: `${PATCH_RESOURCE_PATH_PREFIX}${identity.md5}.${identity.size}`,
+      size: identity.size,
+      md5: identity.md5,
+      source: { kind: 'resource', blocks: parsePatchBlocks(node, identity.size) }
+    }
+  })
+}
+
+/**
+ * Parse the authenticated official lastdiff XML into typed patch edges.
+ *
+ * `expectedDiffHash` is mandatory: the raw XML is hashed before parsing, so a
+ * corrupt or substituted diff list can never silently become "no patches".
+ * A genuinely empty, hash-verified <PatchList/> is valid and returns [].
+ * Callers must still require the archive to contain lastdiff.bin.
+ */
+export function parseNtePatchList(xml: string, expectedDiffHash: string): NtePatchRecord[] {
+  if (!isNteMd5(expectedDiffHash) ||
+      md5Bytes(Buffer.from(xml, 'utf8')) !== expectedDiffHash.toLowerCase()) {
+    fail('官方差分清单校验失败')
+  }
   const root = parseXml(xml, MAX_MANIFEST_XML_BYTES)
   if (root.name !== 'PatchList') fail('官方差分清单根节点未知')
-  let count = 0
-  const visit = (node: XmlElement): void => {
-    for (const child of node.children) {
-      if (child.name === 'Section') {
-        visit(child)
-        continue
-      }
-      if (child.name !== 'Patch') fail('官方差分清单包含未知节点')
-      const identity = (value: string | undefined, name: string): { md5: string; size: number } => {
-        if (!value) fail(`官方差分清单缺少 ${name}`)
-        const separator = value.lastIndexOf('.')
-        const md5 = value.slice(0, separator).toLowerCase()
-        const size = value.slice(separator + 1)
-        if (separator !== 32 || !isNteMd5(md5) || !/^\d+$/.test(size)) fail('官方差分清单身份无效')
-        const parsed = Number(size)
-        if (!Number.isSafeInteger(parsed) || parsed < 0) fail('官方差分清单身份无效')
-        return { md5, size: parsed }
-      }
-      identity(xmlAttribute(child, 'oldfile'), 'oldfile')
-      identity(xmlAttribute(child, 'newfile'), 'newfile')
-      const patch = identity(xmlAttribute(child, 'patch'), 'patch')
-      let covered = 0
-      for (const block of child.children) {
-        if (block.name !== 'Block') fail('官方差分清单包含未知资源块')
-        const start = parseSafeLong(xmlAttribute(block, 'start'), '差分块起点')
-        const size = parseSafeLong(xmlAttribute(block, 'size'), '差分块大小')
-        const md5 = xmlAttribute(block, 'md5')?.toLowerCase()
-        if (start !== covered || size <= 0 || size > patch.size - covered || !isNteMd5(md5)) {
-          fail('官方差分清单的资源块无效')
-        }
-        covered += size
-      }
-      if (covered !== 0 && covered !== patch.size) fail('官方差分清单资源块不完整')
-      count++
+  const records: NtePatchRecord[] = []
+  for (const node of root.children) {
+    if (node.name === 'Patch') {
+      addPatchRecord(records, node)
+      continue
     }
+    if (node.name === 'Section') {
+      // The official XPath accepts exactly /PatchList/Section/Patch. Deeper
+      // sections and unknown siblings are rejected instead of ignored. Current
+      // official lists also end with empty <Section resversion="..."/> markers;
+      // those are not containers and add no edges.
+      for (const child of node.children) {
+        if (child.name !== 'Patch') fail('官方差分清单包含未知节点')
+        addPatchRecord(records, child)
+      }
+      continue
+    }
+    fail('官方差分清单包含未知节点')
   }
-  visit(root)
-  if (count === 0) fail('官方差分清单为空')
+  return records
 }
 
 export function manifestFromNteXml(xml: string, version: string, listHash: string): NteManifest {
@@ -862,8 +933,9 @@ export async function fetchNteTarget(
       const xml = decodeNteResList(resList[1], NTE_APP_ID, listHash)
       const diffXml = decodeNteResList(diffList[1], NTE_APP_ID, diffHash)
       const manifestXml = xml.toString('utf8')
+      const diffText = diffXml.toString('utf8')
       const manifest = parseNteResList(manifestXml, version)
-      parseNtePatchList(diffXml.toString('utf8'))
+      const patches = parseNtePatchList(diffText, diffHash)
       return {
         branch,
         version,
@@ -872,7 +944,8 @@ export async function fetchNteTarget(
         releaseXml: release.releaseXml,
         manifestXml,
         resourceRoots: release.resourceRoots,
-        manifest
+        manifest,
+        patches
       }
     } catch (error) {
       if (signal.aborted) throw signal.reason ?? error

@@ -111,8 +111,12 @@ export interface KevinHudShellPort {
    * hook is preparation only and must not move, hide or restore the launcher.
    */
   waitForMainWindowCollapse(): Promise<void>
-  /** Bring the main window back after a natural HUD exit, if configured. */
-  restoreLauncher(): void | Promise<void>
+  /**
+   * Bring the main window back after a natural HUD exit. `auto` marks the
+   * afterLaunch=none fallback: the shell may only reuse a launcher it actually
+   * absorbed, while the historical opt-in restore keeps its behavior.
+   */
+  restoreLauncher(auto?: boolean): void | Promise<void>
 }
 
 export type KevinHudHotkeyRelease = () => void
@@ -162,6 +166,13 @@ export interface KevinHudLaunchInput {
    * not collapse/hide the launcher and no natural-exit restore is requested.
    */
   absorbLauncher?: boolean
+  /**
+   * Effective launcher `afterLaunch === 'none'` for this exact launch. When the
+   * launcher was absorbed, a healthy game exit then restores it even if the
+   * app's own `restoreLauncher` option is off. Live HUD settings never change
+   * this launch-time snapshot.
+   */
+  autoRestoreLauncher?: boolean
 }
 
 /** Unsaved settings preview. It never starts a game or writes persisted config. */
@@ -206,6 +217,8 @@ export interface KevinHudLifecycleState {
   appName: string | null
   hotkeyRegistered: boolean
   hotkeyFailed: boolean
+  /** The live HUD is manually hidden by its own hotkey, not by foreground loss. */
+  hotkeyHidden: boolean
   activeSessions: number
 }
 
@@ -225,6 +238,8 @@ interface Presentation {
   nativeBrand?:string|null
   appParams?: Record<string, ThemeParamValue>
   absorbLauncher: boolean
+  /** Launch-time afterLaunch=none fallback, independent of live HUD edits. */
+  autoRestoreLauncher: boolean
 }
 
 interface PreparedRequest {
@@ -341,6 +356,7 @@ function clonePresentation(
   appParams: unknown,
   runtimeKey: string | null,
   absorbLauncher: unknown,
+  autoRestoreLauncher: unknown,
   token: unknown = null
 ): Presentation | null {
   const normalizedAppName = optionalText(appName)
@@ -367,7 +383,8 @@ function clonePresentation(
     // explicit launch value (already validated by the controller) wins.
     absorbLauncher: typeof absorbLauncher === 'boolean'
       ? absorbLauncher
-      : normalized.absorbLauncher
+      : normalized.absorbLauncher,
+    autoRestoreLauncher: autoRestoreLauncher === true
   }
 }
 
@@ -418,10 +435,14 @@ export class KevinHudLifecycle {
   private pendingFinalizeEligible = false
   /** Whether the launcher was actually absorbed for that pending finalize. */
   private pendingFinalizeAbsorbed = false
+  /** afterLaunch=none snapshot paired with that pending finalize. */
+  private pendingFinalizeAutoRestore = false
   /** Last real HUD settings that actually reached the window (for deferred exits). */
   private lastShownRealConfig: KevinHudConfig | null = null
   /** Absorption state paired with `lastShownRealConfig`. */
   private lastShownAbsorbLauncher = false
+  /** Launch-time afterLaunch=none snapshot paired with `lastShownRealConfig`. */
+  private lastShownAutoRestore = false
   private locked = false
   private suspended = false
   private disposed = false
@@ -452,6 +473,7 @@ export class KevinHudLifecycle {
         input.appParams,
         runtimeKey,
         input.absorbLauncher,
+        input.autoRestoreLauncher,
         input.launchToken
       )
     } catch (error) {
@@ -490,6 +512,7 @@ export class KevinHudLifecycle {
     this.pendingFinalizeConfig = null
     this.pendingFinalizeEligible = false
     this.pendingFinalizeAbsorbed = false
+    this.pendingFinalizeAutoRestore = false
 
     const sequence = prepared.sequence
     const previousSameKey = [...this.sessions.values()].filter(
@@ -575,6 +598,7 @@ export class KevinHudLifecycle {
         input.appParams,
         null,
         true,
+        false,
         null
       )
     } catch (error) {
@@ -761,6 +785,7 @@ export class KevinHudLifecycle {
       appName: display?.presentation.appName ?? null,
       hotkeyRegistered: this.hotkeyOwner !== null,
       hotkeyFailed: this.current?.hotkeyFailed ?? false,
+      hotkeyHidden: this.preview ? false : this.current?.hiddenByHotkey === true,
       activeSessions: [...this.sessions.values()].filter((session) => !session.ended).length
     }
   }
@@ -780,9 +805,11 @@ export class KevinHudLifecycle {
     this.pendingFinalizeConfig = null
     this.pendingFinalizeEligible = false
     this.pendingFinalizeAbsorbed = false
+    this.pendingFinalizeAutoRestore = false
     this.pendingAbsorbPreparations.clear()
     this.lastShownRealConfig = null
     this.lastShownAbsorbLauncher = false
+    this.lastShownAutoRestore = false
     for (const session of this.sessions.values()) this.pausePresentation(session)
     this.sessions.clear()
     this.current = null
@@ -925,6 +952,7 @@ export class KevinHudLifecycle {
     session.everShown = true
     this.lastShownRealConfig = session.presentation.config
     this.lastShownAbsorbLauncher = session.presentation.absorbLauncher
+    this.lastShownAutoRestore = session.presentation.autoRestoreLauncher
   }
 
   private canPresent(session: HudSession, epoch: number): boolean {
@@ -1134,7 +1162,12 @@ export class KevinHudLifecycle {
     this.endSession(session)
   }
 
-  private retireCurrent(session: HudSession): void {
+  /**
+   * Retire the current session. `naturalEnd` is true only for a Runtime-proven
+   * game/launch exit; disabling the HUD or ending a transient announcement must
+   * keep the automatic afterLaunch restore out of a still-running game.
+   */
+  private retireCurrent(session: HudSession, naturalEnd = false): void {
     if (this.current !== session) return
     const live = this.newestLiveSession()
     // When the user hid the overlay by hotkey and Runtime settles the game
@@ -1155,6 +1188,7 @@ export class KevinHudLifecycle {
       this.pendingFinalizeConfig = null
       this.pendingFinalizeEligible = false
       this.pendingFinalizeAbsorbed = false
+      this.pendingFinalizeAutoRestore = false
       if (!this.preview && this.isEnvironmentActive) this.updateView()
       return
     }
@@ -1168,6 +1202,8 @@ export class KevinHudLifecycle {
     this.pendingFinalizeAbsorbed = session.everShown
       ? session.presentation.absorbLauncher
       : false
+    this.pendingFinalizeAutoRestore =
+      naturalEnd && session.presentation.autoRestoreLauncher
     if (!session.everShown && session.presentation.absorbLauncher) {
       // The controller may still be collapsing the launcher for this launch.
       // `flushPendingFinalize` waits for that preparation before restoring, so
@@ -1287,15 +1323,23 @@ export class KevinHudLifecycle {
     const config = this.pendingFinalizeConfig
     const eligible = this.pendingFinalizeEligible
     const absorbed = this.pendingFinalizeAbsorbed
+    const autoRestore = this.pendingFinalizeAutoRestore
     this.pendingFinalize = false
     this.pendingFinalizeConfig = null
     this.pendingFinalizeEligible = false
     this.pendingFinalizeAbsorbed = false
+    this.pendingFinalizeAutoRestore = false
     this.lastShownRealConfig = null
     this.lastShownAbsorbLauncher = false
+    this.lastShownAutoRestore = false
     // A non-absorbing HUD never moved the launcher, so its natural exit must
     // not bring the window back or move focus, even when restoreLauncher=true.
-    if (eligible && absorbed && config?.restoreLauncher) this.restoreLauncher()
+    // With afterLaunch=none, a healthy exit of an absorbed launch restores the
+    // launcher even when the app's own restoreLauncher option is off. The shell
+    // still verifies that this controller actually absorbed it.
+    if (eligible && absorbed && (config?.restoreLauncher || autoRestore)) {
+      this.restoreLauncher(!config?.restoreLauncher && autoRestore)
+    }
   }
 
   private abortFinalExit(): void {
@@ -1463,7 +1507,7 @@ export class KevinHudLifecycle {
         starting: previous ? previous.starting || identity.starting !== false : identity.starting !== false
       })
     }
-    const ended: HudSession[] = []
+    const ended: { session: HudSession; naturalEnd: boolean }[] = []
     for (const session of this.sessions.values()) {
       const key = session.presentation.runtimeKey
       if (key === null) continue
@@ -1475,7 +1519,10 @@ export class KevinHudLifecycle {
         if (!session.observed && session.launchToken === null) continue
         this.sessions.delete(session.id)
         session.ended = true
-        ended.push(session)
+        // Only a launch that actually reached a verified game process is a
+        // healthy exit. An unconfirmed launch that vanished is a failed/stale
+        // start and must not foreground the launcher.
+        ended.push({ session, naturalEnd: session.confirmed })
         continue
       }
       // A newer launch of the same app owns this key now. This old session
@@ -1484,7 +1531,7 @@ export class KevinHudLifecycle {
           runtime.token !== session.launchToken) {
         this.sessions.delete(session.id)
         session.ended = true
-        ended.push(session)
+        ended.push({ session, naturalEnd: false })
         continue
       }
       session.observed = true
@@ -1501,10 +1548,13 @@ export class KevinHudLifecycle {
       if (session.confirmed || runtime.starting) continue
       this.sessions.delete(session.id)
       session.ended = true
-      ended.push(session)
+      ended.push({ session, naturalEnd: false })
     }
-    for (const session of ended) {
-      if (this.current === session) this.retireCurrent(session)
+    for (const entry of ended) {
+      // A Runtime-removed, verified launch is the healthy natural exit that may
+      // auto-restore the absorbed launcher. Replacement and failed starts pass
+      // false so they keep the opt-in restore behavior only.
+      if (this.current === entry.session) this.retireCurrent(entry.session, entry.naturalEnd)
     }
     this.deferMissingFinalize()
     this.syncRuntimeSubscription()
@@ -1522,6 +1572,7 @@ export class KevinHudLifecycle {
     this.pendingFinalizeConfig = this.lastShownRealConfig
     this.pendingFinalizeEligible = true
     this.pendingFinalizeAbsorbed = this.lastShownAbsorbLauncher
+    this.pendingFinalizeAutoRestore = this.lastShownAutoRestore
     if (!this.preview && this.isEnvironmentActive) this.flushPendingFinalize()
   }
 
@@ -1738,10 +1789,10 @@ export class KevinHudLifecycle {
     }
   }
 
-  private restoreLauncher(): void {
+  private restoreLauncher(auto = false): void {
     if (this.disposed) return
     try {
-      const result = this.deps.shell.restoreLauncher()
+      const result = this.deps.shell.restoreLauncher(auto)
       void Promise.resolve(result).catch((error) => {
         this.report(`could not restore the launcher window (${this.errorText(error)})`)
       })

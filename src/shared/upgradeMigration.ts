@@ -328,7 +328,7 @@ function taskOutcome(value: unknown): value is UpgradeMigrationOutcome {
   return value === 'pending' || value === 'running' || value === 'done' || value === 'failed' || value === 'skipped'
 }
 
-function validTask(value: unknown): value is UpgradeMigrationTask {
+export function isUpgradeMigrationTask(value: unknown): value is UpgradeMigrationTask {
   if (!record(value)) return false
   return typeof value.id === 'string' && value.id.length > 0 && value.id.length <= 200 &&
     typeof value.appId === 'string' && value.appId.length > 0 && value.appId.length <= 200 &&
@@ -381,7 +381,7 @@ export function isUpgradeMigrationJournal(value: unknown): value is UpgradeMigra
   if (!Array.isArray(value.tasks) || value.tasks.length > 20_000) return false
   const ids = new Set<string>()
   for (const task of value.tasks) {
-    if (!validTask(task) || ids.has(task.id)) return false
+    if (!isUpgradeMigrationTask(task) || ids.has(task.id)) return false
     ids.add(task.id)
   }
   return true

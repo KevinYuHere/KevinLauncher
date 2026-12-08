@@ -7,7 +7,12 @@ import {
   type KevinHudConfig,
   type KevinHudFrame
 } from '@shared/kevinHud'
-import { DEFAULT_GLASS_APPEARANCE, type AppEntry, type LinkedLaunch } from '@shared/types'
+import {
+  DEFAULT_GLASS_APPEARANCE,
+  type AppEntry,
+  type LauncherSettings,
+  type LinkedLaunch
+} from '@shared/types'
 import {
   KEVIN_HUD_COMMIT_TTL_MS,
   KevinHudController,
@@ -20,6 +25,7 @@ import {
 } from '../src/main/services/kevinHudController'
 import type { KevinHudDisplayHint } from '../src/main/services/kevinHudPlacement'
 import type { KevinHudClock } from '../src/main/services/kevinHudLifecycle'
+import type { KevinHudWindowRect } from '../src/main/services/kevinHudMetrics'
 
 async function settle(): Promise<void> {
   for (let index = 0; index < 20; index += 1) await Promise.resolve()
@@ -142,6 +148,7 @@ class FakeHudWindow implements KevinHudWindowSink {
   readonly frames: KevinHudFrame[] = []
   readonly displayHints: (KevinHudDisplayHint | null)[] = []
   readonly topOrderAssertions: Array<boolean | undefined> = []
+  readonly foregroundStates: Array<boolean | null> = []
   closeCalls = 0
   sendCalls = 0
   measure?: (frame: KevinHudFrame) => { x: number; y: number; width: number; height: number }
@@ -163,6 +170,11 @@ class FakeHudWindow implements KevinHudWindowSink {
   assertTopOrder(repaint?: boolean): void {
     this.events.push('assertTopOrder')
     this.topOrderAssertions.push(repaint)
+  }
+
+  setGameForeground(foreground: boolean | null): void {
+    this.events.push('setGameForeground')
+    this.foregroundStates.push(foreground)
   }
 
   close(): void {
@@ -330,6 +342,7 @@ function harness(options: {
   metrics?: KevinHudMetricsBridge | null
   displaySnapshot?: KevinHudDisplaySnapshot
   departureGate?: Promise<void>
+  launcherSettings?: Partial<Pick<LauncherSettings, 'afterLaunch' | 'fontFamily'>>
 } = {}): Harness {
   const clock = new FakeClock()
   const runtime = new FakeRuntime()
@@ -350,7 +363,7 @@ function harness(options: {
     appSource: {
       listApps: async () => options.apps ?? [],
       listLinkedLaunches: async () => options.linked ?? [],
-      launcherSettings: async () => ({ fontFamily: null })
+      launcherSettings: async () => ({ fontFamily: null, ...options.launcherSettings })
     },
     shell: { showMainWindow },
     displays: () => options.displaySnapshot ?? displays(),
@@ -793,12 +806,12 @@ describe('Kevin HUD launch binder', () => {
     currentRect = { x: 3840, y: 0, width: 1920, height: 1080 }
     await test.clock.advance(1_000)
     await settle()
-    expect(targetWindowRect).toHaveBeenCalledTimes(2)
+    expect(targetWindowRect).toHaveBeenCalledTimes(3)
 
     test.controller.setSuspended(true)
     await test.clock.advance(3_000)
     await settle()
-    expect(targetWindowRect).toHaveBeenCalledTimes(2)
+    expect(targetWindowRect).toHaveBeenCalledTimes(3)
     await test.controller.dispose()
   })
 
@@ -1073,6 +1086,103 @@ describe('Kevin HUD launch binder', () => {
     await test.controller.dispose()
   })
 
+  it('auto-restores the absorbed launcher after a quick exit when afterLaunch is none', async () => {
+    const gate = deferred()
+    const resident = hudConfig(true, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['sessionTime'],
+      restoreLauncher: false
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { addonId: 'genshin' }, resident)],
+      departureGate: gate.promise,
+      launcherSettings: { afterLaunch: 'none' }
+    })
+    test.runtime.track('app-1', test.clock.now())
+
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+    expect(test.departure).toHaveBeenCalledOnce()
+
+    // The real process disappears while the absorbed departure is still
+    // running. The launcher must be restored after that collapse, even though
+    // the app's own restoreLauncher option is off.
+    test.runtime.remove('app-1')
+    await settle()
+    expect(test.showMainWindow).not.toHaveBeenCalled()
+    gate.resolve()
+    await settle()
+    expect(test.main.isVisible()).toBe(false)
+    expect(test.showMainWindow).toHaveBeenCalledOnce()
+    await test.controller.dispose()
+  })
+
+  it('does not auto-restore without absorption or for another afterLaunch action', async () => {
+    const nonAbsorbing = hudConfig(false, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['sessionTime'],
+      restoreLauncher: false
+    })
+    const first = harness({
+      apps: [appEntry('app-1', {}, nonAbsorbing)],
+      launcherSettings: { afterLaunch: 'none' }
+    })
+    first.runtime.track('app-1', first.clock.now())
+    expect(await prepareApp(first)).toBe(true)
+    expect(first.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+    await first.clock.advance(2_000)
+    await settle()
+    expect(first.main.isVisible()).toBe(true)
+    first.runtime.remove('app-1')
+    await settle()
+    await first.clock.advance(10)
+    await settle()
+    expect(first.showMainWindow).not.toHaveBeenCalled()
+    await first.controller.dispose()
+
+    const otherAction = hudConfig(true, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['sessionTime'],
+      restoreLauncher: false
+    })
+    const second = harness({
+      apps: [appEntry('app-2', {}, otherAction)],
+      launcherSettings: { afterLaunch: 'tray' }
+    })
+    second.runtime.track('app-2', second.clock.now())
+    expect(await prepareApp(second, 'app-2')).toBe(true)
+    expect(second.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-2',
+      reducedMotion: false
+    })).toBe(true)
+    await settle()
+    await second.clock.advance(2_000)
+    await settle()
+    second.runtime.remove('app-2')
+    await settle()
+    await second.clock.advance(10)
+    await settle()
+    expect(second.showMainWindow).not.toHaveBeenCalled()
+    await second.controller.dispose()
+  })
+
   it('rejects a stale ticket and a launch that ended before HUD started', async () => {
     const test = harness({ apps: [appEntry('app-1')] })
     const entry = test.runtime.track('app-1', test.clock.now(), [123], 0, {
@@ -1185,6 +1295,259 @@ describe('Kevin HUD launch binder', () => {
     // The announcement host is the same 60-DIP height as the settled plate, so
     // the preset top inset 16 leaves the native host at y=16.
     expect(target).toEqual({ x: 860, y: 16, width: 200, height: 60 })
+    await test.controller.dispose()
+  })
+})
+
+describe('Kevin HUD foreground ownership', () => {
+  function foregroundMetrics(initial: KevinHudWindowRect & { foreground: boolean }) {
+    let probe: { rect: KevinHudWindowRect; foreground: boolean } = {
+      rect: {
+        x: initial.x,
+        y: initial.y,
+        width: initial.width,
+        height: initial.height
+      },
+      foreground: initial.foreground
+    }
+    const targetWindowProbe = vi.fn(async () => ({
+      rect: { ...probe.rect },
+      foreground: probe.foreground
+    }))
+    const metrics: KevinHudMetricsBridge = {
+      sync: vi.fn(),
+      start: vi.fn(),
+      sample: vi.fn(async () => ({ fps: '60' })),
+      values: () => ({}),
+      targetWindowRect: vi.fn(async () => ({ ...probe.rect })),
+      targetWindowProbe,
+      stop: vi.fn(async () => undefined)
+    }
+    return {
+      metrics,
+      targetWindowProbe,
+      set(next: { rect?: KevinHudWindowRect; foreground: boolean }) {
+        probe = { rect: next.rect ?? probe.rect, foreground: next.foreground }
+      }
+    }
+  }
+
+  async function enterMonitor(test: Harness): Promise<void> {
+    await settle()
+    await test.clock.advance(2_000)
+    await test.clock.advance(1_000)
+    await settle()
+  }
+
+  it('keeps the Genshin HUD open for another foreground app and re-arms on the same rectangle', async () => {
+    const rect = { x: 0, y: 0, width: 1920, height: 1080 }
+    const foreground = foregroundMetrics({ ...rect, foreground: true })
+    const resident = hudConfig(true, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['fps']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { addonId: 'genshin' }, resident)],
+      metrics: foreground.metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await enterMonitor(test)
+
+    expect(foreground.targetWindowProbe).toHaveBeenCalledTimes(1)
+    expect(test.window.foregroundStates.at(-1)).toBe(true)
+    const displays = test.window.events.filter((event) => event === 'display').length
+    const closeCalls = test.window.closeCalls
+    const probeCalls = foreground.targetWindowProbe.mock.calls.length
+
+    // The user switched away from the game. Ownership loss only arms the next
+    // recovery: the already-open HUD keeps its ordinary visibility, nothing is
+    // re-laid-out, hidden or closed, and the same rectangle keeps reporting.
+    foreground.set({ foreground: false })
+    await test.clock.advance(1_000)
+    await settle()
+    expect(test.window.foregroundStates.at(-1)).toBe(false)
+    expect(test.window.closeCalls).toBe(closeCalls)
+    expect(test.window.isOpen()).toBe(true)
+    expect(test.window.events.filter((event) => event === 'display')).toHaveLength(displays)
+    expect(foreground.targetWindowProbe.mock.calls.length).toBeGreaterThan(probeCalls)
+
+    // Returning to the same fullscreen surface is a foreground transition even
+    // though the rect did not change; it re-arms the Genshin recovery only.
+    foreground.set({ foreground: true })
+    await test.clock.advance(1_000)
+    await settle()
+    expect(test.window.foregroundStates.at(-1)).toBe(true)
+    expect(test.window.closeCalls).toBe(closeCalls)
+    expect(test.window.isOpen()).toBe(true)
+    expect(test.window.events.filter((event) => event === 'display')).toHaveLength(displays)
+    await test.controller.dispose()
+  })
+
+  it('does not gate the HUD before Runtime has ever seen the game foreground', async () => {
+    const rect = { x: 0, y: 0, width: 1920, height: 1080 }
+    const foreground = foregroundMetrics({ ...rect, foreground: false })
+    const resident = hudConfig(true, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['fps']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { addonId: 'genshin' }, resident)],
+      metrics: foreground.metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await enterMonitor(test)
+
+    // Runtime's PID set can lag the game's first foreground/fullscreen
+    // transition. A false reading before any true one is not ownership loss.
+    expect(test.window.foregroundStates).not.toContain(false)
+    expect(test.window.isOpen()).toBe(true)
+
+    foreground.set({ foreground: true })
+    await test.clock.advance(1_000)
+    await settle()
+    expect(test.window.foregroundStates.at(-1)).toBe(true)
+    expect(test.window.isOpen()).toBe(true)
+
+    // Only after a proven gain does a loss reach the window, and it still keeps
+    // the ordinary surface open.
+    foreground.set({ foreground: false })
+    await test.clock.advance(1_000)
+    await settle()
+    expect(test.window.foregroundStates.at(-1)).toBe(false)
+    expect(test.window.isOpen()).toBe(true)
+    await test.controller.dispose()
+  })
+
+  it('leaves another game HUD visible when a non-game app takes the foreground', async () => {
+    const rect = { x: 0, y: 0, width: 1920, height: 1080 }
+    const foreground = foregroundMetrics({ ...rect, foreground: false })
+    const resident = hudConfig(true, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['fps']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { addonId: 'starrail' }, resident)],
+      metrics: foreground.metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await enterMonitor(test)
+
+    // Another game keeps its historical always-on-top behavior: no foreground
+    // gate at all, and the rectangle-only geometry cadence still runs.
+    expect(foreground.targetWindowProbe).not.toHaveBeenCalled()
+    expect(foreground.metrics.targetWindowRect).toHaveBeenCalled()
+    // Only the one-time "fresh view" clear is allowed; no explicit true/false
+    // ownership gate may reach a non-Genshin HUD.
+    expect(test.window.foregroundStates.filter((state) => state !== null)).toEqual([])
+
+    foreground.set({ foreground: false })
+    await test.clock.advance(1_000)
+    await settle()
+    foreground.set({ foreground: true })
+    await test.clock.advance(1_000)
+    await settle()
+    expect(test.window.foregroundStates.filter((state) => state !== null)).toEqual([])
+    expect(test.window.isOpen()).toBe(true)
+    await test.controller.dispose()
+  })
+
+  it('keeps the Genshin HUD visible when the old helper cannot report foreground', async () => {
+    const rect = { x: 0, y: 0, width: 1920, height: 1080 }
+    const foreground = foregroundMetrics({ ...rect, foreground: false })
+    const targetWindowProbe = vi.fn(async () => ({
+      rect: { ...rect },
+      foreground: null
+    }))
+    const metrics: KevinHudMetricsBridge = {
+      ...foreground.metrics,
+      targetWindowProbe
+    }
+    const resident = hudConfig(true, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['fps']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { addonId: 'genshin' }, resident)],
+      metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await enterMonitor(test)
+
+    expect(targetWindowProbe).toHaveBeenCalledTimes(1)
+    expect(test.window.foregroundStates.filter((state) => state !== null)).toEqual([])
+    expect(test.window.isOpen()).toBe(true)
+    await test.controller.dispose()
+  })
+
+  it('stops ownership recovery after the game closes', async () => {
+    const rect = { x: 0, y: 0, width: 1920, height: 1080 }
+    const foreground = foregroundMetrics({ ...rect, foreground: true })
+    const resident = hudConfig(true, {
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['fps']
+    })
+    const test = harness({
+      apps: [appEntry('app-1', { addonId: 'genshin' }, resident)],
+      metrics: foreground.metrics
+    })
+    test.runtime.track('app-1', test.clock.now())
+    expect(await prepareApp(test)).toBe(true)
+    expect(test.controller.commitLaunch({
+      senderId: 11,
+      windowId: 7,
+      runtimeKey: 'app-1',
+      reducedMotion: false
+    })).toBe(true)
+    await enterMonitor(test)
+
+    foreground.set({ foreground: false })
+    await test.clock.advance(1_000)
+    await settle()
+    expect(test.window.foregroundStates.at(-1)).toBe(false)
+    const calls = test.window.foregroundStates.length
+
+    test.runtime.remove('app-1')
+    await settle()
+    await test.clock.advance(10)
+    await settle()
+    expect(test.window.isOpen()).toBe(false)
+    foreground.set({ foreground: true })
+    await test.clock.advance(10_000)
+    await settle()
+    expect(test.window.foregroundStates).toHaveLength(calls)
     await test.controller.dispose()
   })
 })
@@ -1565,7 +1928,7 @@ describe('Kevin HUD preview and ready boundary', () => {
 
     await test.controller.preview('app-1', {}, sender.window)
     await settle()
-    expect(test.window.events).toEqual(['display'])
+    expect(test.window.events).toEqual(['setGameForeground', 'display'])
     unrelated.close()
     await settle()
     expect(test.window.closeCalls).toBe(0)

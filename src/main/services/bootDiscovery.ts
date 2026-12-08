@@ -202,11 +202,12 @@ async function runScan(boot: ActiveBoot, refresh: boolean): Promise<void> {
   }
 }
 
-function startScan(boot: ActiveBoot, refresh = false): void {
-  if (scanning) return
+function startScan(boot: ActiveBoot, refresh = false): Promise<void> {
+  if (scanning) return scanning
   scanning = runScan(boot, refresh)
     .catch(error => log('firstUseDiscovery: could not start the scan: ' + messageOf(error)))
     .finally(() => { scanning = undefined })
+  return scanning
 }
 
 function createJournal(version: string): BootJournal {
@@ -346,5 +347,109 @@ export async function bootDiscoverySkip(): Promise<BootDiscoveryState> {
     boot.journal.message = '已跳过首次使用查找，可稍后在欢迎页手动添加游戏。'
     await writeJournal(boot)
     return inactive()
+  })
+}
+
+/**
+ * The one-time introduction and the fresh-profile welcome card share exactly
+ * one discovery scan and one review decision. The migration adopts this
+ * service's durable receipt instead of starting a parallel lookup.
+ */
+export type DiscoveryAdoption =
+  | { kind: 'result'; result: GameDiscoveryResult; reviewed: boolean }
+  /** The receipt belongs to an already-reviewed/skipped lookup. */
+  | { kind: 'reviewed' }
+  | { kind: 'failed'; error: string }
+
+type AdoptionSetup =
+  | { reviewed: true }
+  | { boot: ActiveBoot; resumed: boolean }
+
+/**
+ * Return the one durable quick-lookup result for this profile.
+ *
+ * If no receipt exists yet (a returning profile whose first eligible
+ * introduction starts now), one is created and scanned here. `markFirstUseEligibility`
+ * has already persisted the fresh-profile receipt before the appearance session
+ * could create config.json, so a genuine clean install reuses that receipt.
+ */
+export async function adoptDiscoveryForMigration(): Promise<DiscoveryAdoption> {
+  if (!app.isPackaged) throw new Error('当前环境不支持游戏查找')
+  const dataDir = app.getPath('userData')
+  const setup = await serial(async (): Promise<AdoptionSetup> => {
+    if (active && active.dataDir !== dataDir) active = null
+    if (active) return { boot: active, resumed: true }
+    const receipt = await readReceipt(dataDir)
+    if (receipt.status === 'blocked') {
+      throw new Error('无法读取首次使用查找记录，请重试')
+    }
+    if (receipt.status === 'ok') {
+      const journal = receipt.journal
+      if (!pending(journal)) return { reviewed: true }
+      active = { dataDir, version: currentAppVersion(), journal }
+      return { boot: active, resumed: true }
+    }
+    const journal = createJournal(currentAppVersion())
+    const boot: ActiveBoot = { dataDir, version: currentAppVersion(), journal }
+    // Persist the pending lookup before scanning so a crash resumes the same
+    // receipt instead of creating a second automatic scan.
+    await writeReceipt(dataDir, journal)
+    active = boot
+    return { boot, resumed: false }
+  })
+  if ('reviewed' in setup) return { kind: 'reviewed' }
+  const boot = setup.boot
+  let refresh = setup.resumed
+  if (boot.journal.phase === 'failed') {
+    await serial(async () => {
+      if (active !== boot || !pending(boot.journal)) return
+      boot.journal.phase = 'scanning'
+      boot.journal.error = null
+      boot.journal.message = '正在重试快速查找…'
+      await writeJournal(boot)
+    })
+    refresh = true
+  }
+  if (boot.journal.phase === 'scanning') {
+    const running = startScan(boot, refresh)
+    await running
+  }
+  if (boot.journal.phase === 'ready' && boot.journal.result) {
+    return { kind: 'result', result: boot.journal.result, reviewed: boot.journal.reviewed }
+  }
+  if (boot.journal.phase === 'failed') {
+    return { kind: 'failed', error: boot.journal.error ?? '快速查找失败' }
+  }
+  if (!pending(boot.journal)) return { kind: 'reviewed' }
+  throw new Error('首次使用查找未能完成')
+}
+
+/**
+ * Settle the shared lookup after the migration review/skip (or after the
+ * migration proved the introduction's discovery was already completed).
+ * Works even when the welcome card was never this process's active screen.
+ */
+export async function settleDiscoveryFromMigration(
+  reviewed = true,
+  message?: string
+): Promise<void> {
+  if (!app.isPackaged) return
+  const dataDir = app.getPath('userData')
+  await serial(async () => {
+    let boot = active && active.dataDir === dataDir ? active : null
+    if (!boot) {
+      const receipt = await readReceipt(dataDir)
+      if (receipt.status !== 'ok' || !pending(receipt.journal)) return
+      boot = { dataDir, version: currentAppVersion(), journal: receipt.journal }
+      active = boot
+    }
+    if (!pending(boot.journal)) return
+    boot.journal.reviewed = true
+    boot.journal.phase = reviewed ? 'done' : 'skipped'
+    boot.journal.message = message ?? (reviewed
+      ? '升级时的游戏查找已完成，未勾选的游戏不会自动添加。'
+      : '已跳过升级时的游戏查找。')
+    await writeJournal(boot)
+    if (active === boot) active = null
   })
 }

@@ -80,7 +80,8 @@ export default function UpdateView({
       // visible check verified. It is not used while a task is running (the
       // same button resumes/cancels it) and it carries no path or URL.
       const installerRef = mode === 'update' &&
-        status.phase !== 'downloading' && status.phase !== 'extracting' && status.phase !== 'paused' &&
+        status.phase !== 'checking' && status.phase !== 'downloading' &&
+        status.phase !== 'extracting' && status.phase !== 'paused' &&
         isIdentityVApp(entry) && info?.installerReady === true
         ? info.installerRef
         : undefined
@@ -102,7 +103,8 @@ export default function UpdateView({
     [entry, info, onToast, status.phase]
   )
 
-  const running = status.phase === 'downloading' || status.phase === 'extracting'
+  const checking = status.phase === 'checking'
+  const running = checking || status.phase === 'downloading' || status.phase === 'extracting'
   const extracting = status.phase === 'extracting'
   const paused = status.phase === 'paused'
   const failed = status.phase === 'error'
@@ -305,8 +307,10 @@ export default function UpdateView({
                       onClick={() => void window.api.updateCancel(entry.id)}
                     >
                       {identityV
-                        ? extracting ? '正在准备安装包…' : '暂停下载安装包'
-                        : '暂停更新'}
+                        ? checking
+                          ? '暂停检查'
+                          : extracting ? '正在准备安装包…' : '暂停下载安装包'
+                        : checking ? '暂停检查' : '暂停更新'}
                     </button>
                   ) : (
                     <button className="btn primary" onClick={() => void start('update')}>
@@ -329,15 +333,27 @@ export default function UpdateView({
                       <div className="dl-row-percent">{running ? `${percent}%` : '已暂停'}</div>
                       <div className="dl-row-sub">
                         {running
-                          ? extracting
-                            ? (status.message ?? (identityV ? '正在准备安装包…' : '正在应用更新…'))
-                            : formatSpeed(speed)
-                          : '已暂停，可点上方按钮继续'}{' '}
-                        · {formatBytes(status.downloadedBytes)} / {formatBytes(status.totalBytes)}
+                          ? checking
+                            ? (status.message ?? '正在检查本地游戏文件…')
+                            : extracting
+                              ? (status.message ?? (identityV ? '正在准备安装包…' : '正在应用更新…'))
+                              : formatSpeed(speed)
+                          : '已暂停，可点上方按钮继续'}
+                        {!checking && (
+                          <>
+                            {' '}· {formatBytes(status.downloadedBytes)} / {formatBytes(status.totalBytes)}
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="dl-row-eta">
-                      {running ? (extracting ? (identityV ? '正在准备安装' : '正在安装') : formatEta(remaining)) : ''}
+                      {running
+                        ? checking
+                          ? ''
+                          : extracting
+                            ? (identityV ? '正在准备安装' : '正在安装')
+                            : formatEta(remaining)
+                        : ''}
                     </div>
                   </div>
                   <div className="progress" role="progressbar" aria-label="更新任务进度"
@@ -346,11 +362,13 @@ export default function UpdateView({
                   </div>
                   <div className="update-progress-meta">
                     <span>
-                      {extracting
-                        ? (identityV
-                          ? '正在准备并打开安装程序，请勿关闭启动器。'
-                          : '正在写入游戏文件，请勿关闭启动器。')
-                        : status.message}
+                      {checking
+                        ? '本地检查不统计下载速度与预计时间。'
+                        : extracting
+                          ? (identityV
+                            ? '正在准备并打开安装程序，请勿关闭启动器。'
+                            : '正在写入游戏文件，请勿关闭启动器。')
+                          : status.message}
                     </span>
                   </div>
                 </div>

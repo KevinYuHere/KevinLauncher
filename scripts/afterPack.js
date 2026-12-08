@@ -83,7 +83,7 @@ module.exports = async function afterPack(context) {
       path.join(projectDir, 'src/shared/windowsLayout.json'), path.join(__dirname, 'windows-executable.js'))
   }
   const { kevinHudHelperSourceFiles } = await import('./kevin-hud/build.mjs')
-  const { computeHostCompatibility } = await import('./host-fingerprint.mjs')
+  const { computeHostCompatibility, LEGACY_HOST_BASELINE } = await import('./host-fingerprint.mjs')
   // Only these audited text inputs participate in newline equivalents. Runtime
   // and icon binaries stay byte-identical; the wallpaper model binaries are
   // measured once by getWallpaperHostInventory and never re-converted.
@@ -102,18 +102,39 @@ module.exports = async function afterPack(context) {
   ]
   const hostInputs = hostFiles.map(({ file }) => fs.readFileSync(file))
   const hostText = new Set(hostFiles.flatMap(({ text }, index) => text ? [index] : []))
+  // The HUD helper sources build application-owned payload, not the shared
+  // host. They are allowed to differ from the released v3.1.2 bytes; every
+  // other host input must still prove the published shared subset.
+  const hudSourceIndexes = kevinHudHelperSourceFiles.map(file => {
+    const index = hostFiles.findIndex(entry => entry.file === file)
+    if (index < 0) throw new Error(`afterPack: 宿主清单缺少 HUD 辅助程序源码 ${file}`)
+    return index
+  })
+  if (new Set(hudSourceIndexes).size !== hudSourceIndexes.length) {
+    throw new Error('afterPack: HUD 辅助程序源码在宿主清单中重复')
+  }
+  const hudSourceRelative = hudSourceIndexes.map(index =>
+    path.relative(projectDir, hostFiles[index].file).split(path.sep).join('/'))
+  if (hudSourceRelative.some(relative => !relative.startsWith('scripts/kevin-hud/')) ||
+      LEGACY_HOST_BASELINE.appOwnedFiles.some(relative => !hudSourceRelative.includes(relative))) {
+    throw new Error('afterPack: HUD 辅助程序源码边界已变化，拒绝沿用旧宿主指纹')
+  }
   const protocols = JSON.parse(fs.readFileSync(path.join(projectDir, 'scripts/release-compatibility.json'), 'utf8'))
   const { assertNoWallpaperHostInPayload, copyWallpaperHost, getWallpaperHostInventory,
     wallpaperInventoryJson } = await import('./verify-wallpaper-host.mjs')
   assertNoWallpaperHostInPayload(fs.readdirSync(versionedOut, { recursive: true }))
   await copyWallpaperHost(projectDir, resources)
   const wallpaper = await getWallpaperHostInventory(resources)
-  const { hostSha256, hostSha256Alternates } = computeHostCompatibility({
+  const { hostSha256, hostSha256Alternates, legacyProjection } = computeHostCompatibility({
     files: hostInputs,
     textIndexes: hostText,
     inventory: wallpaper.inventory,
-    inventoryForEnding: ending => wallpaperInventoryJson(wallpaper, ending)
+    inventoryForEnding: ending => wallpaperInventoryJson(wallpaper, ending),
+    legacy: { excludedIndexes: hudSourceIndexes, baseline: LEGACY_HOST_BASELINE }
   })
+  if (legacyProjection) {
+    console.log(`afterPack: 共享宿主与已发布 v${legacyProjection} 一致，沿用其宿主指纹（HUD 辅助程序源码除外）`)
+  }
   const compatibilityValue = { ...protocols, hostSha256 }
   if (hostSha256Alternates.length) compatibilityValue.hostSha256Alternates = hostSha256Alternates
   const compatibility = JSON.stringify(compatibilityValue)

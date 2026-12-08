@@ -27,7 +27,7 @@ const SWEEP_DIRECTIONS = new Set(['left', 'right', 'up', 'down'])
 const THEME_ID = /^(?:[a-z][a-z0-9-]{0,31}\.)+[a-z][a-z0-9-]{0,31}$/
 const RECIPE_DIRECTORY = path.join('resources', 'release-migrations')
 /** Patch releases that must layer onto the exact 3.1.0 introduction. */
-const BASELINE_PATCH_CORES = new Set(['3.1.1', '3.1.2'])
+const BASELINE_PATCH_CORES = new Set(['3.1.1', '3.1.2', '3.1.3'])
 const recipeLabel = name => `${RECIPE_DIRECTORY.split(path.sep).join('/')}/${name}`
 
 function fail(file, detail) {

@@ -193,7 +193,9 @@ export class UpdateManager {
     }
     if (this.stopping) throw new Error('启动器正在退出')
     existing = this.jobs.get(appId)
-    if (existing && (existing.status.phase === 'downloading' || existing.status.phase === 'extracting')) {
+    if (existing && (existing.status.phase === 'checking' ||
+        existing.status.phase === 'downloading' ||
+        existing.status.phase === 'extracting')) {
       throw new Error('已有更新任务在进行中')
     }
 
@@ -378,9 +380,18 @@ export class UpdateManager {
   ): Promise<void> {
     const apply = (partial: Partial<UpdateStatus>): void => {
       if (!partial || typeof partial !== 'object') return
+      // A local scan is a real, visible task phase. Adapters may not publish
+      // `done`: only this manager finalizes the task, so an early `done` (for
+      // example after resuming a commit) cannot hide the download/extract work
+      // that follows. Ignore such a partial completely so its progress/message
+      // cannot overwrite a still-running phase.
+      const nextPhase = partial.phase
+      if (nextPhase === 'done') return
       const previousPhase = status.phase
       const previousMessage = status.message
-      if (partial.phase === 'downloading' || partial.phase === 'extracting') status.phase = partial.phase
+      if (nextPhase === 'checking' || nextPhase === 'downloading' || nextPhase === 'extracting') {
+        status.phase = nextPhase
+      }
       if (typeof partial.progress === 'number' && Number.isFinite(partial.progress)) {
         status.progress = Math.min(1, Math.max(0, partial.progress))
       }

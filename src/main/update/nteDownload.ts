@@ -9,6 +9,7 @@ import { downloadFile } from '../services/downloader'
 import { md5File } from '../services/hash'
 import {
   ensureNteDirectory,
+  markNteCacheVerified,
   nteCachePath,
   NTE_CACHE_DIR,
   type NteCacheStatus
@@ -435,6 +436,9 @@ export async function downloadNteEntry(
     }
   })()
   if (status.complete) {
+    // This path has just hashed the exact-size cache; record that measured pass
+    // so the formal commit can consume it without a second full read.
+    await markNteCacheVerified(root, entry, signal)
     onProgress?.(entry.size, entry.size)
     return
   }
@@ -455,6 +459,8 @@ export async function downloadNteEntry(
       } else {
         await downloadNteWhole(url, cache, entry.size, entry.md5, { signal, onProgress })
       }
+      await markNteCacheVerified(root, entry, signal)
+      onProgress?.(entry.size, entry.size)
       return
     } catch (error) {
       if (signal.aborted) throw signal.reason ?? error
@@ -478,10 +484,20 @@ export async function downloadNteManifestFiles(
   onProgress?: (progress: NteDownloadProgress) => void
 ): Promise<void> {
   await ensureNteDirectory(root, NTE_CACHE_DIR)
-  const total = entries.reduce((sum, entry) => sum + entry.size, 0)
+  // Manifests can point several paths at the same content. The cache and the
+  // network transfer are per (MD5,size), so count and verify it once.
+  const unique: NteFileEntry[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const identity = `${entry.md5.toLowerCase()}.${entry.size}`
+    if (seen.has(identity)) continue
+    seen.add(identity)
+    unique.push(entry)
+  }
+  const total = unique.reduce((sum, entry) => sum + entry.size, 0)
   let completed = 0
   onProgress?.({ completed, total })
-  for (const entry of entries) {
+  for (const entry of unique) {
     signal.throwIfAborted()
     const base = completed
     await downloadNteEntry(root, entry, resourceRoots, branch, signal, (done) => {

@@ -1,32 +1,51 @@
 import { app } from 'electron'
-import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { DEFAULT_KEVIN_HUD, selectHudSkin } from '@shared/kevinHud'
-import type { GameDiscoveryResult } from '@shared/gameDiscovery'
-import { isRetiredOfficialPack } from '@shared/officialExtensions'
 import {
-  isUpgradeMigrationJournal,
-  isStableMigrationVersion,
+  isGameDiscoveryCandidateAlreadyAdded,
+  type GameDiscoveryResult
+} from '@shared/gameDiscovery'
+import { DEFAULT_KEVIN_HUD, selectHudSkin } from '@shared/kevinHud'
+import {
+  activeOneTimeTasks,
+  emptyOneTimeStore,
+  isOneTimeMigrationStore,
+  oneTimeBatch,
+  ONE_TIME_BATCHES,
+  oneTimeTaskSettled,
+  type OneTimeBatchDescriptor,
+  type OneTimeBatchRecord,
+  type OneTimeEligibilityContext,
+  type OneTimeMigrationStore,
+  type OneTimeTaskDescriptor,
+  type OneTimeTaskRecord
+} from '@shared/oneTimeMigrations'
+import { isRetiredOfficialPack } from '@shared/officialExtensions'
+import { themeParameterKey } from '@shared/themePack'
+import {
   isUpgradeMigrationSingleReason,
   normalizeUpgradeMigrationPolicy,
-  plannedOperations, releaseOperations, type ReleaseOperation, type ReleaseOperationId,
+  releaseOperations,
   UPGRADE_MIGRATION_MAX_ATTEMPTS,
-  UPGRADE_MIGRATION_SCHEMA,
+  type ReleaseOperation,
+  type ReleaseOperationId,
+  type ReleaseOperationPhase,
   type UpgradeMigrationCurrent,
-  type UpgradeMigrationJournal,
   type UpgradeMigrationPolicy,
   type UpgradeMigrationSingleReason,
   type UpgradeMigrationState,
   type UpgradeMigrationTask
 } from '@shared/upgradeMigration'
-import { acceptsMigrationVersion, compareVersions, isSemVerVersion, migrationRelease } from '@shared/version'
-import { themeParameterKey } from '@shared/themePack'
+import { compareVersions } from '@shared/version'
 import requiredMigration from '../../../resources/release-migrations/3.1.0.json'
-import { clearUpgradeSource, readUpgradeSource, recoverLegacyHotUpgrade, type UpgradeSource } from './appActivation'
+import {
+  clearUpgradeSource,
+  readUpgradeSource,
+  recoverLegacyHotUpgrade
+} from './appActivation'
 import { AppStore } from './appStore'
 import { currentAppVersion } from './appVersion'
 import { loadJsonSafe, writeFileAtomic } from './atomicFile'
-import { openJsonStore } from './jsonStore'
+import { adoptDiscoveryForMigration, settleDiscoveryFromMigration } from './bootDiscovery'
 import { log } from './logger'
 import {
   applyLocalWallpapers,
@@ -36,52 +55,69 @@ import {
   persistWallpaperSingle,
   reconcileWallpapers
 } from './upgradeWallpaperTasks'
-import { loadReleaseUpgradePolicy } from './themePolicy'
-import { scanInstalledGames } from './installedGameScan'
-import { knownPicturesDirectories } from './gameScreenshots'
-import { applyReleaseMigrationTheme } from './themeRegistry'
-import { repairLegacyNoSubjectWallpapers } from './wallpaperMigrationRepair'
 import { validateWallpaperPngLayers } from './wallpaperLayers'
-
-/** Exact recipe the 3.1.1 patch builds on; it is the only compiled baseline. */
-const BASELINE_MIGRATION_VERSION = '3.1.0'
-
-/** The two game modules the 3.1.0 introduction adds to a returning profile. */
-const BASELINE_GAME_ADDONS = ['identityv', 'petitplanet'] as const
+import { repairLegacyNoSubjectWallpapers } from './wallpaperMigrationRepair'
+import {
+  readLegacyMigrationEvidence,
+  type LegacyEvidence
+} from './oneTimeLegacyEvidence'
+import { applyReleaseMigrationTheme } from './themeRegistry'
+import { loadReleaseUpgradePolicy } from './themePolicy'
 
 /**
- * Admit a bundled plan only for an eligible build and a proven upgrade.
- * Persist each compiled operation before publishing its progress to the UI.
+ * Stable one-time migration service.
+ *
+ * Completion is stored by stable batch/task identity in
+ * `<userData>/one-time-migrations.json`, not by the running application
+ * version. The legacy `upgrade-migration-<version>.json` ledgers are read once
+ * as attributable evidence (completed coverage / partial checkpoints), but a
+ * build being installed is never treated as proof that a task ran.
+ *
+ * The public state and every renderer-facing queue call keep the previous
+ * `UpgradeMigrationState` / `UpgradeMigrationApi` contract.
  */
 
+const STORE_FILE = 'one-time-migrations.json'
 const MAX_ERRORS = 8
+const BASELINE_MIGRATION_VERSION = '3.1.0'
+const INTRODUCTION_OPERATIONS: readonly ReleaseOperationId[] =
+  ['discover-games', 'appearance', 'wallpapers']
+
+interface ActiveBatch {
+  descriptor: OneTimeBatchDescriptor
+  tasks: OneTimeTaskDescriptor[]
+}
 
 interface ActiveMigration {
   dataDir: string
-  /** The running application build. A resumed journal may target an older build. */
   appVersion: string
-  journal: UpgradeMigrationJournal
+  store: OneTimeMigrationStore
+  batches: ActiveBatch[]
+  from: string | null
   current: UpgradeMigrationCurrent | null
-  background: Map<ReleaseOperationId,AbortController>
+  background: Map<ReleaseOperationId, AbortController>
 }
 
 let active: ActiveMigration | null = null
 let preparation: Promise<UpgradeMigrationState> | undefined
 let queue = Promise.resolve()
 const listeners = new Set<(state: UpgradeMigrationState) => void>()
+
 export function stopUpgradeBackground(): void {
   for (const controller of active?.background.values() ?? []) controller.abort()
   active?.background.clear()
 }
-export function onUpgradeMigrationChanged(listener: (state: UpgradeMigrationState) => void) {
+export function onUpgradeMigrationChanged(
+  listener: (state: UpgradeMigrationState) => void
+): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
 
 function serial<T>(action: () => Promise<T>): Promise<T> {
   const next = queue.then(action).catch(error => {
-    // The disk journal and config are the recovery point after any failed
-    // write. Never report tentative in-memory mutations as completed work.
+    // The disk journal and store are the recovery point after any failed write.
+    // Never report tentative in-memory mutations as completed work.
     stopUpgradeBackground()
     active = null
     throw error
@@ -99,14 +135,6 @@ function now(): string {
 
 function messageOf(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 2000)
-}
-
-const JOURNAL_NAME = /^upgrade-migration-(.+)\.json$/
-
-function journalFile(dataDir: string, target: string): string {
-  // One exact-target ledger per batch. The file name is the operation target,
-  // which can be older than the running application after a continuation.
-  return join(dataDir, `upgrade-migration-${target}.json`)
 }
 
 function isInactive(): UpgradeMigrationState {
@@ -131,26 +159,65 @@ function isInactive(): UpgradeMigrationState {
   }
 }
 
+function introductionDiscoverySettled(store: OneTimeMigrationStore): boolean {
+  const record = store.batches['introduction-3.1']?.tasks['discover-games']
+  return record?.phase === 'done' || record?.phase === 'skipped'
+}
+
+function operationFromRecord(
+  id: ReleaseOperationId,
+  record: OneTimeTaskRecord | undefined,
+  batchComplete: boolean
+): ReleaseOperation {
+  const phase: ReleaseOperationPhase = batchComplete || record?.phase === 'skipped'
+    ? 'done'
+    : record?.phase ?? 'pending'
+  return {
+    id,
+    phase,
+    attempts: record?.attempts ?? 0,
+    message: record?.message ?? '',
+    ...(id === 'discover-games'
+      ? {
+          reviewed: record?.reviewed === true,
+          ...(record?.result ? { result: record.result } : {})
+        }
+      : {}),
+    ...(id === 'wallpapers' ? { initialized: record?.initialized === true } : {})
+  }
+}
+
 function publicState(migration: ActiveMigration): UpgradeMigrationState {
-  const journal = migration.journal
-  const total = journal.tasks.length
-  const done = journal.tasks.filter((task) => task.outcome === 'done').length
-  const failed = journal.tasks.filter((task) => task.outcome === 'failed').length
-  const skipped = journal.tasks.filter((task) => task.outcome === 'skipped').length
-  const queued = journal.tasks.filter((task) => task.outcome === 'pending').length
-  const running = journal.tasks.filter((task) => task.outcome === 'running').length
-  const pending = queued + running
-  const complete = journal.phase === 'complete'
-  const operations = journal.operations ?? []
-  const operation = operations.find(op => !releaseOperations[op.id].background && op.phase !== 'done')
-  const activeNow = !!operation || !!journal.fatalError
+  const operations: ReleaseOperation[] = []
+  let tasks: UpgradeMigrationTask[] = []
+  for (const batch of migration.batches) {
+    const batchRecord = migration.store.batches[batch.descriptor.id]
+    const complete = !!batchRecord?.completedAt
+    for (const task of batch.tasks) {
+      const record = batchRecord?.tasks[task.operation]
+      operations.push(operationFromRecord(task.operation, record, complete))
+      if (task.operation === 'wallpapers' && record?.tasks) tasks = record.tasks
+    }
+  }
+  const total = tasks.length
+  const done = tasks.filter(task => task.outcome === 'done').length
+  const failed = tasks.filter(task => task.outcome === 'failed').length
+  const skipped = tasks.filter(task => task.outcome === 'skipped').length
+  const pendingTasks = tasks.filter(
+    task => task.outcome === 'pending' || task.outcome === 'running'
+  ).length
+  const pending = pendingTasks
+  const complete = operations.length > 0 && operations.every(op => op.phase === 'done')
+  const fatalError = migration.store.fatalError ?? null
+  const operation = operations.find(op => op.phase !== 'done')
+  const activeNow = !complete && (!!operation || !!fatalError)
   const percent = total ? Math.min(100, Math.round(((done + skipped) / total) * 100)) : 0
   const errors = [
-    ...(journal.fatalError ? [journal.fatalError] : []),
-    ...journal.tasks.map((task) => task.error).filter((error): error is string => !!error)
+    ...(fatalError ? [fatalError] : []),
+    ...tasks.map(task => task.error).filter((error): error is string => !!error)
   ].filter((error, index, all) => all.indexOf(error) === index).slice(0, MAX_ERRORS)
-  const waiting = journal.tasks.find(
-    (task) => (task.outcome === 'pending' || task.outcome === 'running') && !task.local
+  const waiting = tasks.find(
+    task => (task.outcome === 'pending' || task.outcome === 'running') && !task.local
   )
   const current = complete
     ? null
@@ -161,13 +228,14 @@ function publicState(migration: ActiveMigration): UpgradeMigrationState {
 
   let message: string
   if (complete) {
-    if (journal.fatalError) message = '升级未完成：' + journal.fatalError
+    if (fatalError) message = '升级未完成：' + fatalError
     else if (skipped > 0) message = `升级完成，${skipped} 张壁纸未能处理`
     else message = '升级完成'
-  } else if (journal.fatalError) {
-    message = '升级未完成：' + journal.fatalError
-  } else if (operation && (operation.phase === 'pending' || operation.id !== 'wallpapers')) {
-    message = operation.message || releaseOperations[operation.id].name
+  } else if (fatalError) {
+    message = '升级未完成：' + fatalError
+  } else if (operation && operation.id !== 'wallpapers') {
+    const record = taskRecord(migration, operation.id)
+    message = record?.message || operation.message || releaseOperations[operation.id].name
   } else if (pending > 0) {
     message = '正在迁移壁纸…'
   } else if (failed > 0) {
@@ -179,9 +247,8 @@ function publicState(migration: ActiveMigration): UpgradeMigrationState {
   return {
     active: activeNow,
     phase: complete ? 'complete' : 'running',
-    // The UI reports the batch target, not the build that happens to continue it.
-    target: journal.target,
-    from: journal.from,
+    target: migration.appVersion,
+    from: migration.from,
     total,
     done,
     failed,
@@ -190,172 +257,239 @@ function publicState(migration: ActiveMigration): UpgradeMigrationState {
     percent,
     current: operation?.id === 'wallpapers' ? current : null,
     operation: operation?.id,
-    operations: structuredClone(operations),
+    operations,
     message,
     errors,
-    fatalError: journal.fatalError,
-    canRetry: !complete && (failed > 0 || journal.fatalError !== null),
-    canFinish: !complete && pending === 0 && failed > 0 && !journal.fatalError,
-    updatedAt: journal.updatedAt
+    fatalError,
+    canRetry: !complete && (failed > 0 || fatalError !== null),
+    canFinish: !complete && pending === 0 && failed > 0 && fatalError === null,
+    updatedAt: migration.store.updatedAt ?? null
   }
 }
 
-async function writeJournal(migration: ActiveMigration): Promise<void> {
-  migration.journal.updatedAt = now()
-  await writeFileAtomic(journalFile(migration.dataDir, migration.journal.target), JSON.stringify(migration.journal, null, 2))
+function taskRecord(
+  migration: ActiveMigration,
+  id: ReleaseOperationId
+): OneTimeTaskRecord | undefined {
+  for (const batch of migration.batches) {
+    if (!batch.tasks.some(task => task.operation === id)) continue
+    return migration.store.batches[batch.descriptor.id]?.tasks[id]
+  }
+  return undefined
+}
+
+function batchRecord(
+  migration: ActiveMigration,
+  id: ReleaseOperationId
+): { batch: ActiveBatch; record: OneTimeBatchRecord } | null {
+  for (const batch of migration.batches) {
+    if (!batch.tasks.some(task => task.operation === id)) continue
+    const record = migration.store.batches[batch.descriptor.id]
+    return record ? { batch, record } : null
+  }
+  return null
+}
+
+async function persist(migration: ActiveMigration): Promise<void> {
+  migration.store.updatedAt = now()
+  await writeFileAtomic(
+    join(migration.dataDir, STORE_FILE),
+    JSON.stringify(migration.store, null, 2)
+  )
   if (listeners.size) {
     const state = publicState(migration)
     for (const listener of listeners) listener(state)
   }
 }
 
-/**
- * Preserve unreadable and unknown journal formats in place.
- */
-async function readJournal(dataDir: string, version: string): Promise<
-  { status: 'ok'; journal: UpgradeMigrationJournal } |
-  { status: 'none' } |
-  { status: 'unreadable' }
-> {
-  const file = journalFile(dataDir, version)
-  const result = await openJsonStore<unknown>(file, () => null, '升级迁移记录')
-  if (!result.writable) return { status: 'unreadable' }
-  if (result.status === 'ok') {
-    if (isUpgradeMigrationJournal(result.data)) return { status: 'ok', journal: result.data }
-    log('upgradeMigration: unsupported progress format retained at ' + file)
-    return { status: 'unreadable' }
+async function readStore(dataDir: string): Promise<OneTimeMigrationStore> {
+  const file = join(dataDir, STORE_FILE)
+  const result = await loadJsonSafe<unknown>(file)
+  if (result.status === 'missing') return emptyOneTimeStore()
+  if (result.status !== 'ok') {
+    // Preserve the file. Treating a read/parse failure as an empty store could
+    // replay the introduction over a profile whose checkpoints are only here.
+    throw new Error('无法读取一次性迁移记录，请重试')
   }
-  return { status: 'none' }
+  if (!isOneTimeMigrationStore(result.value)) {
+    throw new Error('一次性迁移记录格式未知，已保留原文件')
+  }
+  return result.value
+}
+
+function ensureBatchMeta(
+  store: OneTimeMigrationStore,
+  descriptor: OneTimeBatchDescriptor,
+  appVersion: string,
+  startedBy = appVersion
+): OneTimeBatchRecord {
+  const existing = store.batches[descriptor.id]
+  if (existing) return existing
+  const at = now()
+  const batch: OneTimeBatchRecord = {
+    startedBy,
+    startedAt: at,
+    completedBy: null,
+    completedAt: null,
+    tasks: {}
+  }
+  store.batches[descriptor.id] = batch
+  return batch
+}
+
+function ensureTaskRecord(
+  batch: OneTimeBatchRecord,
+  id: ReleaseOperationId
+): OneTimeTaskRecord {
+  const existing = batch.tasks[id]
+  if (existing) return existing
+  const record: OneTimeTaskRecord = {
+    phase: 'pending',
+    attempts: 0,
+    message: '',
+    completedAt: null
+  }
+  batch.tasks[id] = record
+  return record
+}
+
+function allSettled(records: readonly (OneTimeTaskRecord | undefined)[]): boolean {
+  return records.length > 0 && records.every(record =>
+    record?.phase === 'done' || record?.phase === 'skipped')
+}
+
+function allWallpapersSettled(tasks: readonly UpgradeMigrationTask[]): boolean {
+  // An empty profile has no wallpaper work; that is a settled introduction.
+  return tasks.every(task => task.outcome === 'done' || task.outcome === 'skipped')
+}
+
+/** Batch completion always requires every task this registry currently owns. */
+function settledTasks(
+  descriptor: OneTimeBatchDescriptor,
+  batch: OneTimeBatchRecord
+): boolean {
+  return allSettled(descriptor.tasks.map(task => batch.tasks[task.operation]))
+}
+
+function markBatchComplete(
+  descriptor: OneTimeBatchDescriptor,
+  batch: OneTimeBatchRecord,
+  appVersion: string,
+  at = now()
+): boolean {
+  if (!settledTasks(descriptor, batch)) return false
+  if (batch.completedAt) return false
+  batch.completedAt = at
+  batch.completedBy = appVersion
+  return true
 }
 
 /**
- * A journal may outlive the build that started it. Continue the newest valid
- * ledger from the same release only while it is still incomplete; a newer
- * complete ledger is authoritative history and suppresses older leftovers.
- * The file name must equal its declared target, and only regular files are
- * read, so a stray/corrupt/renamed JSON file can never be adopted.
+ * Apply attributable legacy evidence. Completed ledgers are coverage; partial
+ * ledgers seed checkpoints only when the stable store has no record for that
+ * batch yet (a store record is newer and owns the live queue).
  */
-async function readNewestPriorJournal(
-  dataDir: string,
+function applyEvidence(
+  store: OneTimeMigrationStore,
+  evidence: LegacyEvidence,
   appVersion: string
-): Promise<UpgradeMigrationJournal | null> {
-  const release = migrationRelease(appVersion)
-  if (!release) return null
-  let names: string[]
-  try {
-    names = await fs.readdir(dataDir)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
+): boolean {
+  let changed = false
+  for (const descriptor of ONE_TIME_BATCHES) {
+    const completed = evidence.completed.get(descriptor.id)
+    const partial = evidence.partial.get(descriptor.id)
+    if (!completed?.size && !partial?.size) continue
+    const hadBatch = Object.hasOwn(store.batches, descriptor.id)
+    const batch = ensureBatchMeta(
+      store,
+      descriptor,
+      appVersion,
+      evidence.startedBy.get(descriptor.id) ?? appVersion
+    )
+    if (!hadBatch) changed = true
+    for (const id of completed ?? []) {
+      if (!descriptor.tasks.some(task => task.operation === id)) continue
+      const record = ensureTaskRecord(batch, id)
+      if (record.phase !== 'done' && record.phase !== 'skipped') {
+        record.phase = 'done'
+        record.attempts = Math.max(1, record.attempts)
+        record.message = '已由历史升级记录完成'
+        record.completedAt = evidence.completedAt.get(descriptor.id) ?? now()
+        if (id === 'discover-games') record.reviewed = true
+        if (id === 'wallpapers') record.initialized = true
+        changed = true
+      }
+    }
+    if (!hadBatch && partial) {
+      for (const [id, item] of partial) {
+        if (!descriptor.tasks.some(task => task.operation === id)) continue
+        const record = ensureTaskRecord(batch, id)
+        if (record.phase === 'done' || record.phase === 'skipped') continue
+        Object.assign(record, item.record)
+        changed = true
+      }
+    }
+    if (markBatchComplete(
+      descriptor,
+      batch,
+      appVersion,
+      evidence.completedAt.get(descriptor.id) ?? now()
+    )) changed = true
   }
-  let newest: string | null = null
-  for (const name of names) {
-    const match = JOURNAL_NAME.exec(name)
-    if (!match) continue
-    const target = match[1]
-    if (!isSemVerVersion(target) || compareVersions(target, appVersion) >= 0 ||
-        migrationRelease(target) !== release) continue
-    if (!newest || compareVersions(target, newest) > 0) newest = target
-  }
-  if (!newest) return null
-  const file = journalFile(dataDir, newest)
-  try {
-    if (!(await fs.lstat(file)).isFile()) return null
-  } catch {
-    return null
-  }
-  const result = await loadJsonSafe<unknown>(file)
-  if (result.status !== 'ok' || !isUpgradeMigrationJournal(result.value) ||
-      result.value.target !== newest) return null
-  return result.value
+  return changed
 }
 
-/**
- * Find the newest valid ledger from the current patch lineage that is older
- * than the running build and no newer than the actual upgrade source. This
- * deliberately spans releases: while 3.1.2 runs, a 3.1.1 or 3.1.1-beta.2
- * ledger is the only durable evidence that an earlier one-time batch actually
- * completed. The exact 3.1.0 baseline is included as well, so a single lookup
- * can decide whether to resume unfinished work or only reuse finished work.
- */
-async function readNewestPriorBatchJournal(
+function completedSnapshot(
   dataDir: string,
   appVersion: string,
-  floor: string,
-  ceiling: string
-): Promise<UpgradeMigrationJournal | null> {
-  let names: string[]
-  try {
-    names = await fs.readdir(dataDir)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
+  store: OneTimeMigrationStore
+): UpgradeMigrationState | null {
+  const run = store.lastRun
+  if (!run || run.version !== appVersion) return null
+  const batches: ActiveBatch[] = []
+  for (const id of run.batches) {
+    const descriptor = oneTimeBatch(id)
+    const record = store.batches[id]
+    if (!descriptor || !record?.completedAt) continue
+    // Only record tasks with a durable row. A descriptor task that was never
+    // owed must not appear as a forever-pending step in the snapshot.
+    const tasks = descriptor.tasks.filter(task => !!record.tasks[task.operation])
+    if (tasks.length) batches.push({ descriptor, tasks })
   }
-  let newest: string | null = null
-  for (const name of names) {
-    const match = JOURNAL_NAME.exec(name)
-    if (!match) continue
-    const target = match[1]
-    if (!isSemVerVersion(target) || compareVersions(target, appVersion) >= 0 ||
-        compareVersions(target, floor) < 0 ||
-        compareVersions(target, ceiling) > 0) continue
-    if (!newest || compareVersions(target, newest) > 0) newest = target
-  }
-  if (!newest) return null
-  const file = journalFile(dataDir, newest)
-  try {
-    if (!(await fs.lstat(file)).isFile()) return null
-  } catch {
-    return null
-  }
-  const result = await loadJsonSafe<unknown>(file)
-  if (result.status !== 'ok' || !isUpgradeMigrationJournal(result.value) ||
-      result.value.target !== newest) return null
-  return result.value
+  if (!batches.length) return null
+  return publicState({
+    dataDir,
+    appVersion,
+    store,
+    batches,
+    from: run.from,
+    current: null,
+    background: new Map()
+  })
 }
 
-async function findContinuableJournal(
-  dataDir: string,
-  appVersion: string,
-  source: UpgradeSource | null
-): Promise<UpgradeMigrationJournal | null> {
-  // A stable release starts its own exact ledger even when the previous Beta
-  // left a completed or partially running one. Beta per-item decisions are not
-  // evidence for the stable batch; only the exact stable ledger may resume.
-  if (isStableMigrationVersion(appVersion)) return null
-  // A receipt for another target means a rollback/failed update; never revive
-  // leftover work against a build it does not belong to.
-  if (source && source.to !== appVersion) return null
-  const prior = await readNewestPriorJournal(dataDir, appVersion)
-  if (!prior || prior.phase !== 'running') return null
-  let policy: UpgradeMigrationPolicy | null = null
+async function retireReceipt(migration: ActiveMigration): Promise<void> {
+  // A release introduction has its own visible-window acknowledgement. Leave
+  // its receipt in place across restarts until the renderer actually shows it.
   try {
-    policy = await loadPolicy(appVersion)
+    const source = await readUpgradeSource(migration.dataDir)
+    if (source?.to !== migration.appVersion) return
+    const policy = await loadReleaseUpgradePolicy(migration.appVersion)
+    if (policy.status === 'none') await clearUpgradeSource(migration.dataDir)
   } catch (error) {
-    // A broken current policy only matters when a real upgrade receipt exists.
-    if (source) throw error
-    log('upgradeMigration: could not inspect the current policy for continuation: ' + messageOf(error))
+    log('upgradeMigration: could not retire the upgrade receipt: ' + messageOf(error))
   }
-  // Older than the shared recipe's coverage boundary is history, not work.
-  if (policy?.schema === 2 && policy.replayFrom &&
-      compareVersions(prior.target, policy.replayFrom) < 0) return null
-  // A ledger from a build newer than the version we actually upgraded from
-  // belongs to a rolled-back/tampered install and must not run here.
-  if (source?.to === appVersion && compareVersions(prior.target, source.from) > 0) {
-    log(`upgradeMigration: ${prior.target} batch is newer than upgrade source ${source.from}; not continued`)
-    return null
-  }
-  return prior
 }
 
 let compiledBaseline: UpgradeMigrationPolicy | undefined
 
-/** The statically imported 3.1.0 recipe is the only baseline dependency. */
+/** The bundled 3.1.0 recipe remains the compiled introduction definition. */
 function compiledBaselinePolicy(): UpgradeMigrationPolicy {
   if (!compiledBaseline) {
     const policy = normalizeUpgradeMigrationPolicy(requiredMigration)
     if (!policy || policy.version !== BASELINE_MIGRATION_VERSION ||
-        !policy.appearance || !policy.wallpapers) {
+        !policy.appearance || !policy.wallpapers ||
+        !INTRODUCTION_OPERATIONS.every(id => policy.operations?.includes(id))) {
       throw new Error('内置 3.1.0 升级迁移策略无效')
     }
     compiledBaseline = policy
@@ -363,175 +497,12 @@ function compiledBaselinePolicy(): UpgradeMigrationPolicy {
   return compiledBaseline
 }
 
-/**
- * Resolve a patch recipe against its exact baseline. Only the signed 3.1.0
- * introduction is inherited; the patch manifest itself stays small and never
- * repeats the theme or depth definitions.
- */
-function resolvePolicyBaseline(policy: UpgradeMigrationPolicy): UpgradeMigrationPolicy {
-  if (!policy.baseline) return policy
-  const baseline = compiledBaselinePolicy()
-  if (policy.baseline !== baseline.version) {
-    throw new Error(`升级迁移策略依赖的 ${policy.baseline} 不是内置 3.1.0 批次`)
-  }
-  const inherited = plannedOperations(baseline)
-  const local = policy.operations ?? []
-  return {
-    ...policy,
-    appearance: policy.appearance ?? baseline.appearance,
-    wallpapers: policy.wallpapers ?? baseline.wallpapers,
-    operations: [...inherited, ...local.filter(id => !inherited.includes(id))]
-  }
-}
-
-/**
- * Read the exact baseline ledger by name. A journal next to a real 3.1.x
- * receipt is either unfinished work to resume or completed evidence; a ledger
- * newer than the actual upgrade source is never trusted.
- */
-async function readBaselineJournal(
-  dataDir: string,
-  policy: UpgradeMigrationPolicy,
-  source: UpgradeSource
-): Promise<UpgradeMigrationJournal | null> {
-  const target = policy.baseline
-  if (!target) return null
-  const stored = await readJournal(dataDir, target)
-  if (stored.status === 'unreadable') throw new Error('无法读取升级进度，请重试')
-  if (stored.status !== 'ok' || stored.journal.target !== target) return null
-  if (compareVersions(stored.journal.target, source.from) > 0) {
-    log(`upgradeMigration: ${target} baseline is newer than upgrade source ${source.from}; ignored`)
-    return null
-  }
-  return stored.journal
-}
-
-/** Operations that an older ledger actually recorded as finished. */
-function provenOperations(
-  journals: readonly (UpgradeMigrationJournal | null)[]
-): Set<ReleaseOperationId> {
-  const done = new Set<ReleaseOperationId>()
-  for (const journal of journals) {
-    for (const operation of journal?.operations ?? []) {
-      if (operation.phase === 'done') done.add(operation.id)
-    }
-  }
-  return done
-}
-
-/**
- * Decide which inherited baseline operations a patch batch must not replay.
- *
- * A completed exact baseline journal is authoritative. Otherwise only an
- * operation that an older ledger actually recorded as `done` is covered; a
- * greater Beta number alone never proves the introduction ran. A stable 3.1.x
- * source keeps the established one-time-choice behaviour, so appearance/depth
- * preferences are not forced again, and discovery still uses its explicit
- * evidence (a reviewed prior ledger or both introduced games).
- */
-async function baselineCatchUp(
-  journal: UpgradeMigrationJournal,
-  baseline: UpgradeMigrationJournal | null,
-  evidence: readonly (UpgradeMigrationJournal | null)[] = []
-): Promise<OperationCatchUp | undefined> {
-  const inherited = plannedOperations(compiledBaselinePolicy())
-  if (!journal.policy.baseline) return undefined
-  const done = new Set<ReleaseOperationId>()
-  if (baseline?.phase === 'complete') {
-    for (const id of inherited) done.add(id)
-  } else {
-    for (const id of provenOperations([baseline, ...evidence])) {
-      if (inherited.includes(id)) done.add(id)
-    }
-    // A stable source keeps the existing one-time-choice behaviour: the
-    // introduction already had its chance, so appearance and depth are not
-    // forced again. Beta sources must prove this with ledger evidence.
-    if (isStableMigrationVersion(journal.from) &&
-        compareVersions(journal.from, BASELINE_MIGRATION_VERSION) >= 0) {
-      done.add('appearance')
-      done.add('wallpapers')
-    }
-    // Discovery is owed once per profile. A completed earlier batch already
-    // ran and reviewed it; otherwise only an explicit import of both introduced
-    // games proves it. Unrelated entries never suppress it, and the shared scan
-    // filters out entries that are already present. A genuine pre-3.1.0 source
-    // keeps its full one-time introduction.
-    if (!done.has('discover-games') &&
-        compareVersions(journal.from, BASELINE_MIGRATION_VERSION) >= 0) {
-      const addons = new Set((await AppStore.load()).apps.map(entry => entry.addonId))
-      if (BASELINE_GAME_ADDONS.every(addonId => addons.has(addonId))) done.add('discover-games')
-    }
-  }
-  if (!done.size) return undefined
-  log(`upgradeMigration: ${journal.target} baseline already covered ${[...done].join(', ')}`)
-  return { done: [...done], discoveryReviewed: done.has('discover-games') }
-}
-
-async function loadPolicy(version: string): Promise<UpgradeMigrationPolicy | null> {
-  const file = join(process.resourcesPath, `app-${version}`, 'upgrade-migration.json')
-  let raw: string
-  try {
-    raw = await fs.readFile(file, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw new Error(`无法读取升级迁移策略（${messageOf(error)}）`)
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch (error) {
-    throw new Error(`升级迁移策略不是有效 JSON（${messageOf(error)}）`)
-  }
-  const policy = normalizeUpgradeMigrationPolicy(parsed)
-  if (!policy) throw new Error('升级迁移策略内容无效')
-  // The stable 3.1.0 introduction is one exact three-operation batch. A stale
-  // shared/schema-2 file or a partly rewritten recipe must be repaired, never
-  // allowed to silently skip discovery, appearance or wallpaper depth.
-  if (version === '3.1.0' &&
-      (policy.schema !== 3 || policy.version !== version || policy.baseline ||
-        !['discover-games', 'appearance', 'wallpapers'].every(id =>
-          policy.operations?.includes(id as ReleaseOperationId)))) {
-    throw new Error('3.1.0 升级迁移策略必须是独立三项完整批次')
-  }
-  // An exact schema-3 policy belongs to one batch. The legacy schema-2 shared
-  // revision is admitted only for its stable core and Betas from firstBeta on.
-  // A stale file from another core still never applies.
-  const shared = policy.schema === 2 && acceptsMigrationVersion(version, policy.version, policy.firstBeta)
-  if (policy.version !== version && !shared) {
-    log(`upgradeMigration: policy targets ${policy.version}; running ${version} — ignored`)
-    return null
-  }
-  return resolvePolicyBaseline(policy)
-}
-
-function createJournal(
-  version: string,
-  source: { from: string; source: 'hot' | 'install' },
-  policy: UpgradeMigrationPolicy
-): UpgradeMigrationJournal {
-  const at = now()
-  return {
-    schema: UPGRADE_MIGRATION_SCHEMA,
-    target: version,
-    from: source.from,
-    source: source.source,
-    createdAt: at,
-    updatedAt: at,
-    phase: 'running',
-    appearanceDone: false,
-    fatalError: null,
-    policy,
-    tasks: []
-  }
-}
-
-async function applyAppearance(migration: ActiveMigration): Promise<void> {
-  const appearance = migration.journal.policy.appearance
+async function applyAppearance(record: OneTimeTaskRecord): Promise<void> {
+  const appearance = compiledBaselinePolicy().appearance
   if (!appearance || isRetiredOfficialPack(appearance.themeId)) {
-    // A legacy beta.4/beta.5 journal may still name the retired pack. Retiring
-    // it must not install or force any replacement theme; the saved choice is
+    // A retired pack must not be installed or replaced; the saved choice is
     // sanitized separately to the user's next valid selection.
-    migration.journal.appearanceDone = true
+    record.completedAt = now()
     return
   }
   await applyReleaseMigrationTheme(
@@ -551,9 +522,6 @@ async function applyAppearance(migration: ActiveMigration): Promise<void> {
     draft.launcher = next
     const at = now()
     for (const entry of draft.apps) {
-      // The launcher-wide click/hold and scene selection supersede the old
-      // per-app theme pointers. User materials, colours, legacy pointers and
-      // all other preferences stay exactly as they were.
       entry.launchWork = appearance.launchWork
       entry.launchEffect = 'none'
       if (launchDirectionKey) {
@@ -568,255 +536,292 @@ async function applyAppearance(migration: ActiveMigration): Promise<void> {
       entry.updatedAt = at
     }
   })
-  migration.journal.appearanceDone = true
+  record.completedAt = now()
 }
 
-interface OperationCatchUp {
-  /** Inherited baseline work that is already covered for this profile. */
-  done: readonly ReleaseOperationId[]
-  /** The reused discovery ledger already produced and reviewed its result. */
-  discoveryReviewed?: boolean
+function wallpaperItems(record: OneTimeTaskRecord): UpgradeMigrationTask[] {
+  return record.tasks ?? []
 }
 
-function coverOperations(
-  catchUp: OperationCatchUp | undefined,
-  ids: readonly ReleaseOperationId[]
-): OperationCatchUp | undefined {
-  if (!ids.length && catchUp) return catchUp
-  if (!ids.length) return undefined
-  const done = new Set(catchUp?.done ?? [])
-  for (const id of ids) done.add(id)
-  return {
-    done: [...done],
-    discoveryReviewed: catchUp?.discoveryReviewed === true || done.has('discover-games')
+/** Reconcile durable wallpaper work after a restart without reprocessing it. */
+async function resumeWallpapers(record: OneTimeTaskRecord): Promise<void> {
+  if (!record.initialized) return
+  const tasks = wallpaperItems(record)
+  for (const task of tasks) {
+    if (task.outcome === 'running' ||
+        task.outcome === 'failed' && task.attempts < UPGRADE_MIGRATION_MAX_ATTEMPTS) {
+      task.outcome = 'pending'
+      task.error = null
+    }
+  }
+  const config = await AppStore.load()
+  await applySingleDecisions(tasks)
+  await reconcileWallpapers(tasks, config)
+  await applyLocalWallpapers(tasks)
+  if (allWallpapersSettled(tasks)) {
+    record.phase = 'done'
+    record.completedAt = record.completedAt ?? now()
   }
 }
 
-/** A completed patch ledger proves its icon repair already ran. */
-function completedIconRepair(journal: UpgradeMigrationJournal | null): boolean {
-  return journal?.phase === 'complete' &&
-    journal.operations?.some(op => op.id === 'repair-game-icons' && op.phase === 'done') === true
+async function finalizeWallpapers(migration: ActiveMigration, record: OneTimeTaskRecord): Promise<void> {
+  const tasks = wallpaperItems(record)
+  if (!allWallpapersSettled(tasks)) return
+  if (record.phase !== 'done') {
+    record.phase = 'done'
+    record.completedAt = record.completedAt ?? now()
+  }
+  await persist(migration)
+  await converge(migration)
 }
 
-function initialOperations(
-  journal: UpgradeMigrationJournal,
-  legacy = false,
-  catchUp?: OperationCatchUp
-): ReleaseOperation[] {
-  const covered = new Set(catchUp?.done ?? [])
-  // The legacy checkpoint flag stays truthful even when the patch journal
-  // inherits a completed appearance instead of applying it itself.
-  if (covered.has('appearance')) journal.appearanceDone = true
-  return plannedOperations(journal.policy).map(id => {
-    const inherited = covered.has(id)
-    const finished = inherited || legacy && (id === 'appearance' && journal.appearanceDone ||
-      id === 'wallpapers' && journal.phase === 'complete')
-    return { id, phase: finished ? 'done' : 'pending', attempts: finished ? 1 : 0, message: '',
-      ...(id === 'discover-games' ? { reviewed: finished || catchUp?.discoveryReviewed === true } : {}),
-      ...(id === 'wallpapers' && (legacy || finished) ? { initialized: true } : {}) }
+async function settle(migration: ActiveMigration): Promise<void> {
+  const complete = migration.batches.every(batch => {
+    const record = migration.store.batches[batch.descriptor.id]
+    return !!record && settledTasks(batch.descriptor, record)
   })
-}
-
-type TaskExecution = 'done' | 'renderer' | {
-  /** `running` means the result is ready and the user must review it. */
-  phase: 'running' | 'done' | 'failed'
-  message: string
-  result: GameDiscoveryResult
-}
-interface ExecutionContext {
-  migration: ActiveMigration
-  operation: ReleaseOperation
-  signal: AbortSignal
-  report(message: string, partial?: GameDiscoveryResult): Promise<void>
-}
-
-// Release JSON can only select one of these compiled handlers. New operations
-// share the same admission, checkpoint, retry, progress and completion logic.
-const handlers: Record<ReleaseOperationId, (ctx: ExecutionContext) => Promise<TaskExecution>> = {
-  async appearance({migration}) {
-    await applyAppearance(migration)
-    return 'done'
-  },
-  async wallpapers({migration, operation}) {
-    const {journal} = migration
-    const config = await AppStore.load()
-    if (!operation.initialized) {
-      journal.tasks = await buildWallpaperTasks(config)
-      operation.initialized = true
-      await writeJournal(migration)
+  if (!complete) return
+  const at = now()
+  let changed = false
+  for (const batch of migration.batches) {
+    const record = migration.store.batches[batch.descriptor.id]
+    if (!record?.completedAt) {
+      record.completedAt = at
+      record.completedBy = migration.appVersion
+      changed = true
     }
-    // A crash after a one-layer config write but before its journal result is
-    // settled from the durable reason; never re-run subject detection for it.
-    await applySingleDecisions(journal.tasks)
-    await reconcileWallpapers(journal.tasks,config)
-    await applyLocalWallpapers(journal.tasks)
-    return journal.tasks.every(t => t.outcome === 'done' || t.outcome === 'skipped') ? 'done' : 'renderer'
-  },
-  async 'discover-games'({operation, signal, report}) {
-    const existingApps = (await AppStore.load()).apps
-    await report('正在核对系统安装记录和常见安装路径')
-    const result = await scanInstalledGames({
-      mode: 'quick', signal, existingApps, picturesDirectories: knownPicturesDirectories(),
-      // Retry bypasses a cached registry read; the normal pass may reuse it.
-      refresh: operation.attempts > 1
-    })
-    const available = result.candidates.filter(candidate => !candidate.alreadyAdded).length
-    if (!available) {
-      return {phase:'done', message:'快速查找完成，没有需要导入的游戏', result}
-    }
-    return {
-      phase: 'running',
-      message: `快速查找发现 ${available} 个可导入的游戏，请勾选后添加，或跳过本次导入`,
-      result
-    }
-  },
-  async 'repair-game-icons'({operation}) {
-    // Loaded lazily so unrelated migration paths (and their tests) never touch
-    // the icon assets. The service only repairs provable legacy defaults.
-    const { repairLegacyDiscoveredGameIcons } = await import('./discoveredGameIcons')
-    const repaired = await repairLegacyDiscoveredGameIcons()
-    operation.message = repaired > 0
-      ? `已修复 ${repaired} 个游戏图标或进程监控`
-      : '无需修复游戏图标或进程监控'
-    log(`upgradeMigration: ${operation.message}`)
-    return 'done'
   }
-}
-
-function isCurrent(migration: ActiveMigration) {
-  return active === migration && app.getPath('userData') === migration.dataDir &&
-    currentAppVersion() === migration.appVersion
-}
-
-async function retireReceipt(migration: ActiveMigration) {
-  // A release introduction has its own visible-window acknowledgement. Leave
-  // its receipt in place across restarts until the renderer actually shows it.
-  const source = await readUpgradeSource(migration.dataDir)
-  if (source?.to !== migration.appVersion) return
-  const policy = await loadReleaseUpgradePolicy(migration.appVersion)
-  if (policy.status === 'none') await clearUpgradeSource(migration.dataDir)
-}
-
-/**
- * Finishing an adopted older batch must not hide a brand-new exact recipe for
- * the running build. Start that independent batch before the upgrade receipt is
- * retired. A shared schema-2 recipe is already covered by the completed batch
- * and is never replayed this way.
- */
-async function startCurrentIndependentBatch(completed: ActiveMigration): Promise<boolean> {
-  const {dataDir, appVersion, journal} = completed
-  if (journal.target === appVersion) return false
-  const stored = await readJournal(dataDir, appVersion)
-  if (stored.status === 'unreadable') throw new Error('无法读取升级进度，请重试')
-  if (stored.status === 'ok') return false
-  const source = await readUpgradeSource(dataDir)
-  if (!source || source.to !== appVersion || compareVersions(source.from, appVersion) >= 0) return false
-  const policy = await loadPolicy(appVersion)
-  if (!policy || policy.schema !== 3) return false
-  const next = createJournal(appVersion, source, policy)
-  const baseline = policy.baseline && journal.target === policy.baseline ? journal : null
-  // The batch that just finished is itself evidence for inherited one-time work
-  // even when it was not the exact 3.1.0 baseline (for example a resumed
-  // 3.1.1-beta.2 ledger). Never replay work its operations already completed.
-  const inherited = await baselineCatchUp(next, baseline, [journal])
-  next.operations = initialOperations(next, false, coverOperations(
-    inherited,
-    completedIconRepair(journal) ? ['repair-game-icons'] : []
-  ))
-  const resumed: ActiveMigration = {
-    dataDir, appVersion, journal: next, current: null, background: new Map()
+  migration.store.fatalError = null
+  migration.store.lastRun = {
+    version: migration.appVersion,
+    from: migration.from,
+    completedAt: at,
+    batches: migration.batches.map(batch => batch.descriptor.id)
   }
-  active = resumed
-  await writeJournal(resumed)
-  await converge(resumed)
-  return true
-}
-
-async function settle(migration: ActiveMigration) {
-  const {journal} = migration
-  if (journal.phase === 'complete' || !journal.operations?.every(op => op.phase === 'done')) return
-  journal.phase = 'complete'
   migration.current = null
-  await writeJournal(migration)
-  if (await startCurrentIndependentBatch(migration)) return
+  if (changed || migration.store.updatedAt !== at) await persist(migration)
   await retireReceipt(migration)
 }
 
-function runBackground(migration: ActiveMigration, operation: ReleaseOperation) {
+type TaskExecution = 'done' | 'renderer' | {
+  phase: 'running' | 'done' | 'failed'
+  message: string
+  result?: GameDiscoveryResult
+}
+
+interface ExecutionContext {
+  migration: ActiveMigration
+  operation: ReleaseOperationId
+  record: OneTimeTaskRecord
+  signal: AbortSignal
+  report(message: string, result?: GameDiscoveryResult): Promise<void>
+}
+
+async function runDiscovery(
+  context: ExecutionContext
+): Promise<TaskExecution> {
+  const { signal, record, report } = context
+  await report('正在核对系统安装记录和常见安装路径')
+  const adoption = await adoptDiscoveryForMigration()
+  if (signal.aborted) return 'renderer'
+  if (adoption.kind === 'reviewed') {
+    record.reviewed = true
+    return { phase: 'done', message: '游戏查找已在此前完成' }
+  }
+  if (adoption.kind === 'result' && adoption.reviewed) {
+    record.reviewed = true
+    return { phase: 'done', message: '游戏查找结果已核对', result: adoption.result }
+  }
+  if (adoption.kind === 'failed') throw new Error(adoption.error)
+  const result = adoption.result
+  const existingApps = (await AppStore.load()).apps
+  // Use the same path/marker test as the review UI so the operation never
+  // auto-completes while a selectable candidate is still on screen.
+  const available = result.candidates.filter(candidate =>
+    !candidate.alreadyAdded &&
+    !isGameDiscoveryCandidateAlreadyAdded(candidate, existingApps)
+  ).length
+  if (!available) {
+    await settleDiscoveryFromMigration(true)
+    record.reviewed = true
+    return { phase: 'done', message: '快速查找完成，没有需要导入的游戏', result }
+  }
+  return {
+    phase: 'running',
+    message: `快速查找发现 ${available} 个可导入的游戏，请勾选后添加，或跳过本次导入`,
+    result
+  }
+}
+
+async function runWallpapers(
+  context: ExecutionContext
+): Promise<TaskExecution> {
+  const { migration, record } = context
+  if (!record.initialized) {
+    const config = await AppStore.load()
+    record.tasks = await buildWallpaperTasks(config)
+    record.initialized = true
+    await persist(migration)
+  }
+  // A crash after a one-layer config write but before its store result is
+  // settled from the durable reason; never re-run subject detection for it.
+  await resumeWallpapers(record)
+  await persist(migration)
+  const tasks = wallpaperItems(record)
+  return allWallpapersSettled(tasks) ? 'done' : 'renderer'
+}
+
+// Release JSON used to select one of these compiled handlers; the stable
+// registry now decides the batches, while these remain the only implementations.
+const handlers: Record<ReleaseOperationId, (ctx: ExecutionContext) => Promise<TaskExecution>> = {
+  async appearance({ record }) {
+    await applyAppearance(record)
+    return 'done'
+  },
+  async wallpapers(context) {
+    return runWallpapers(context)
+  },
+  async 'discover-games'(context) {
+    return runDiscovery(context)
+  },
+  async 'repair-game-icons'({ record }) {
+    const { repairLegacyDiscoveredGameIcons } = await import('./discoveredGameIcons')
+    const repaired = await repairLegacyDiscoveredGameIcons()
+    record.message = repaired > 0
+      ? `已修复 ${repaired} 个游戏图标或进程监控`
+      : '无需修复游戏图标或进程监控'
+    log(`upgradeMigration: ${record.message}`)
+    return 'done'
+  }
+}
+
+function isCurrent(migration: ActiveMigration): boolean {
+  return active === migration &&
+    app.getPath('userData') === migration.dataDir &&
+    currentAppVersion() === migration.appVersion
+}
+
+function applyOutcome(record: OneTimeTaskRecord, outcome: TaskExecution): void {
+  if (typeof outcome === 'object') {
+    record.phase = outcome.phase
+    record.message = outcome.message
+    if (outcome.result) record.result = outcome.result
+    if (outcome.phase === 'done') record.completedAt = now()
+    return
+  }
+  if (outcome === 'done') {
+    record.phase = 'done'
+    record.completedAt = now()
+  } else {
+    record.phase = 'running'
+  }
+}
+
+function runBackground(
+  migration: ActiveMigration,
+  operation: ReleaseOperationId,
+  record: OneTimeTaskRecord
+): void {
   const controller = new AbortController()
-  migration.background.set(operation.id,controller)
-  const allowed = () => !controller.signal.aborted && isCurrent(migration) && migration.background.get(operation.id) === controller
-  const report = (message: string, partial?: GameDiscoveryResult) => serial(async () => {
-    if (!allowed()) return
-    operation.message = message
-    if (partial) operation.result = partial
-    await writeJournal(migration)
-  })
-  void handlers[operation.id]({migration,operation,signal:controller.signal,report}).then(result =>
+  migration.background.set(operation, controller)
+  const allowed = () =>
+    !controller.signal.aborted && isCurrent(migration) &&
+    migration.background.get(operation) === controller
+  const report = (message: string, result?: GameDiscoveryResult) =>
     serial(async () => {
       if (!allowed()) return
-      if (typeof result === 'object') Object.assign(operation, result)
-      else operation.phase = result === 'done' ? 'done' : 'failed'
-      migration.background.delete(operation.id)
-      await writeJournal(migration)
-      await converge(migration)
-    }), error => serial(async () => {
-      if (!allowed()) return
-      operation.phase = 'failed'
-      operation.message = messageOf(error)
-      migration.background.delete(operation.id)
-      await writeJournal(migration)
-    })).catch(error => log('升级后台任务：' + messageOf(error)))
+      record.message = message
+      if (result) record.result = result
+      await persist(migration)
+    })
+  void handlers[operation]({
+    migration,
+    operation,
+    record,
+    signal: controller.signal,
+    report
+  }).then(outcome => serial(async () => {
+    if (!allowed()) return
+    if (typeof outcome === 'object' && outcome.phase === 'failed') {
+      record.phase = 'failed'
+      record.message = outcome.message
+      migration.store.fatalError = outcome.message
+    } else {
+      applyOutcome(record, outcome)
+    }
+    migration.background.delete(operation)
+    await persist(migration)
+    await converge(migration)
+  }), error => serial(async () => {
+    if (!allowed()) return
+    record.phase = 'failed'
+    record.message = messageOf(error)
+    migration.store.fatalError = record.message
+    migration.background.delete(operation)
+    await persist(migration)
+  })).catch(error => log('升级后台任务：' + messageOf(error)))
 }
 
 async function converge(migration: ActiveMigration, one = false): Promise<void> {
-  const {journal} = migration
-  if (journal.phase === 'complete') return
-  for (const op of journal.operations!) {
-    if (op.phase === 'done') continue
-    const background = releaseOperations[op.id].background
-    if (op.phase === 'deferred' || op.phase === 'failed' || op.phase === 'running' && background) {
-      if (!background) return
-      continue
+  if (migration.store.fatalError) return
+  for (const batch of migration.batches) {
+    const batchRecord = migration.store.batches[batch.descriptor.id]
+    if (!batchRecord || batchRecord.completedAt) continue
+    for (const task of batch.tasks) {
+      const record = batchRecord.tasks[task.operation] ?? ensureTaskRecord(batchRecord, task.operation)
+      if (record.phase === 'done' || record.phase === 'skipped') continue
+      const background = releaseOperations[task.operation].background
+      if (record.phase === 'deferred' || record.phase === 'failed') {
+        if (!background) return
+        continue
+      }
+      if (record.phase === 'running') {
+        // A running discovery with a result owns the manual review; a running
+        // wallpaper queue owns the renderer's per-item pump. An interrupted
+        // inline step was reset to pending during preparation.
+        return
+      }
+      record.phase = 'running'
+      record.attempts++
+      record.message = releaseOperations[task.operation].name
+      if (task.operation === 'discover-games') record.completedAt = null
+      await persist(migration)
+      if (background) {
+        runBackground(migration, task.operation, record)
+        continue
+      }
+      let outcome: TaskExecution
+      try {
+        outcome = await handlers[task.operation]({
+          migration,
+          operation: task.operation,
+          record,
+          signal: new AbortController().signal,
+          report: async (message, result) => {
+            record.message = message
+            if (result) record.result = result
+            await persist(migration)
+          }
+        })
+      } catch (error) {
+        record.phase = 'failed'
+        record.message = releaseOperations[task.operation].name + '失败：' + messageOf(error)
+        migration.store.fatalError = record.message
+        await persist(migration)
+        return
+      }
+      applyOutcome(record, outcome)
+      record.message = record.message || releaseOperations[task.operation].name
+      await persist(migration)
+      if (record.phase === 'running') break
+      if (one && migration.batches.some(batchItem =>
+        batchItem.tasks.some(taskItem => {
+          const next = migration.store.batches[batchItem.descriptor.id]?.tasks[taskItem.operation]
+          return next?.phase !== 'done' && next?.phase !== 'skipped'
+        }))) break
     }
-    if (op.phase === 'running') return // The renderer owns the outstanding items.
-    op.phase = 'running'
-    op.attempts++
-    op.message = releaseOperations[op.id].name
-    await writeJournal(migration)
-    if (background) {
-      runBackground(migration,op)
-      continue
-    }
-    let outcome: TaskExecution
-    try {
-      outcome = await handlers[op.id]({migration,operation:op,signal:new AbortController().signal,
-        report: async message => { op.message = message; await writeJournal(migration) }})
-    } catch (error) {
-      op.phase = 'failed'
-      op.message = releaseOperations[op.id].name + '失败：' + messageOf(error)
-      journal.fatalError = op.message
-      await writeJournal(migration)
-      return
-    }
-    if (typeof outcome === 'object') Object.assign(op, outcome)
-    else if (outcome === 'done') op.phase = 'done'
-    // 'renderer' keeps the operation running while the loading screen processes
-    // its queue; it is not a failure.
-    await writeJournal(migration)
-    if (typeof outcome === 'object' && outcome.phase === 'running') break
-    if (outcome === 'renderer' || one && journal.operations!.some(next =>
-      !releaseOperations[next.id].background && next.phase !== 'done')) break
   }
   await settle(migration)
-}
-
-async function finalize(migration: ActiveMigration) {
-  const op = migration.journal.operations?.find(entry => entry.id === 'wallpapers')
-  if (!op || op.phase !== 'running' || migration.journal.tasks.some(task => task.outcome !== 'done' && task.outcome !== 'skipped')) return
-  op.phase = 'done'
-  await writeJournal(migration)
-  await converge(migration)
 }
 
 async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationState> {
@@ -833,163 +838,185 @@ async function runPrepare(initializeOnly: boolean): Promise<UpgradeMigrationStat
   // one-layer depth; unrelated failures, later edits and other data stay put.
   try {
     const repaired = await repairLegacyNoSubjectWallpapers(dataDir, appVersion)
-    if (repaired) log(`upgradeMigration: repaired ${repaired} legacy no-subject wallpaper(s) as single-depth`)
+    if (repaired) {
+      log(`upgradeMigration: repaired ${repaired} legacy no-subject wallpaper(s) as single-depth`)
+    }
   } catch (error) {
     log('upgradeMigration: could not repair legacy no-subject wallpapers: ' + messageOf(error))
   }
-  const stored = await readJournal(dataDir, appVersion)
-  if (stored.status === 'unreadable') throw new Error('无法读取升级进度，请重试')
+
   const source = await readUpgradeSource(dataDir) ?? await recoverLegacyHotUpgrade(dataDir, appVersion)
-  // The running build's own ledger always wins, so an unfinished independent
-  // recipe is never skipped in favour of an older batch. Only when this build
-  // has no ledger do we continue the newest incomplete ledger from the same
-  // release (for example beta.4's 5/7 wallpapers while beta.5 runs).
-  let journal = stored.status === 'ok' && stored.journal.target === appVersion ? stored.journal : null
-  let resumedPrior = false
-  let dirty = false
-  let currentPolicy: UpgradeMigrationPolicy | null = null
-  let baselineJournal: UpgradeMigrationJournal | null = null
-  let priorBatch: UpgradeMigrationJournal | null = null
-  if (!journal) {
-    const prior = await findContinuableJournal(dataDir, appVersion, source)
-    if (prior) {
-      journal = prior
-      resumedPrior = true
-      log(`upgradeMigration: continuing unfinished ${prior.target} batch while running ${appVersion}`)
-    }
-  }
-  const eligible = !!source && source.to === appVersion && compareVersions(source.from, appVersion) < 0
-  if (!journal && eligible && source) {
-    // Load the running build's recipe before deciding whether this is a patch
-    // follow-up, so the signed 3.1.0 ledger can be resumed or reused.
-    currentPolicy = await loadPolicy(appVersion)
-    if (currentPolicy?.baseline) {
-      // A patch release may follow a prior patch whose target is not in the
-      // same `migrationRelease`: 3.1.2 can follow 3.1.1 or 3.1.1-beta.2. Only
-      // that exact lineage (at or after the inherited baseline and no newer
-      // than the actual upgrade source) may prove or resume the work.
-      priorBatch = await readNewestPriorBatchJournal(
-        dataDir, appVersion, currentPolicy.baseline, source.from
-      )
-      if (priorBatch?.phase === 'running') {
-        journal = priorBatch
-        resumedPrior = true
-        log(`upgradeMigration: continuing unfinished ${priorBatch.target} patch batch while running ${appVersion}`)
+  const receipt = source && source.to === appVersion && compareVersions(source.from, appVersion) < 0
+    ? source
+    : null
+  const context: OneTimeEligibilityContext = { appVersion, source: receipt }
+  const store = await readStore(dataDir)
+  const evidence = await readLegacyMigrationEvidence(dataDir, appVersion, receipt)
+  let changed = applyEvidence(store, evidence, appVersion)
+
+  const selected: ActiveBatch[] = []
+  for (const descriptor of ONE_TIME_BATCHES) {
+    const batchRecord = store.batches[descriptor.id]
+    if (batchRecord && settledTasks(descriptor, batchRecord)) {
+      if (!batchRecord.completedAt && markBatchComplete(descriptor, batchRecord, appVersion)) {
+        changed = true
       }
-      if (!journal) {
-        // Reuse the already-read exact baseline instead of loading it twice.
-        baselineJournal = priorBatch?.target === currentPolicy.baseline
-          ? priorBatch
-          : await readBaselineJournal(dataDir, currentPolicy, source)
-        // Resume the exact baseline only while it is still the newest batch. A
-        // completed later patch ledger is authoritative; a stale running
-        // baseline must not overtake it and replay one-time work.
-        if (baselineJournal?.phase === 'running' &&
-            (!priorBatch || priorBatch.target === baselineJournal.target)) {
-          journal = baselineJournal
-          resumedPrior = true
-          log(`upgradeMigration: resuming unfinished ${baselineJournal.target} baseline under ${appVersion}`)
+      continue
+    }
+    if (batchRecord?.completedAt) {
+      // A newer registry added an independently bounded task to a batch that
+      // was complete under its older descriptor. Settled rows stay settled;
+      // only the stale batch marker is cleared so the new task can be admitted
+      // at its own start instead of being treated as globally done.
+      batchRecord.completedAt = null
+      batchRecord.completedBy = null
+      changed = true
+    }
+    // Each task owns its window. A task that is not due yet is absent; a task
+    // that already started is resumed from its durable row even when a later
+    // build is outside that window. Settled rows never return.
+    const activeTasks = activeOneTimeTasks(descriptor, batchRecord?.tasks ?? {}, context)
+    if (!activeTasks.length) continue
+    const batch = ensureBatchMeta(store, descriptor, appVersion)
+    for (const task of activeTasks) {
+      const record = ensureTaskRecord(batch, task.operation)
+      if (!record.activatedAt) {
+        // Persist admission even before the first handler attempt, so a later
+        // build outside the activation window can still resume this task.
+        record.activatedAt = now()
+        changed = true
+      }
+    }
+    if (settledTasks(descriptor, batch)) {
+      if (markBatchComplete(descriptor, batch, appVersion)) changed = true
+      continue
+    }
+    // The progress screen lists the batch's already-settled rows together with
+    // the rows admitted now. Future rows are deliberately absent: they must not
+    // appear as pending work or be dispatched before their own start.
+    const activeIds = new Set(activeTasks.map(task => task.operation))
+    const tasks = descriptor.tasks.filter(task =>
+      activeIds.has(task.operation) || oneTimeTaskSettled(batch.tasks[task.operation]))
+    selected.push({ descriptor, tasks })
+  }
+
+  if (introductionDiscoverySettled(store)) {
+    // A fresh-profile receipt is written before the appearance session. When
+    // the stable store already proves discovery, settle that same receipt here
+    // so the welcome card cannot run a second lookup after the migration.
+    await settleDiscoveryFromMigration(true, '游戏查找已由一次性迁移记录覆盖')
+  }
+
+  if (!selected.length) {
+    if (changed) {
+      // The batch metadata/lastRun may not exist yet; persist the completion
+      // evidence so later builds do not rediscover it.
+      store.updatedAt = now()
+      await writeFileAtomic(join(dataDir, STORE_FILE), JSON.stringify(store, null, 2))
+    }
+    const snapshot = completedSnapshot(dataDir, appVersion, store)
+    if (snapshot) {
+      await retireReceipt({
+        dataDir,
+        appVersion,
+        store,
+        batches: [],
+        from: snapshot.from,
+        current: null,
+        background: new Map()
+      })
+      return snapshot
+    }
+    await retireReceipt({
+      dataDir,
+      appVersion,
+      store,
+      batches: [],
+      from: null,
+      current: null,
+      background: new Map()
+    })
+    return isInactive()
+  }
+
+  const migration: ActiveMigration = {
+    dataDir,
+    appVersion,
+    store,
+    batches: selected,
+    from: receipt?.from ?? null,
+    current: null,
+    background: new Map()
+  }
+
+  // Creating/refreshing the stable batch records is itself durable progress.
+  let dirty = changed || selected.length > 0
+  for (const batch of selected) {
+    const record = store.batches[batch.descriptor.id]
+    if (!record) continue
+    for (const task of batch.tasks) {
+      const item = record.tasks[task.operation]
+      if (!item) continue
+      if (item.phase === 'failed') {
+        // A restart retries a failed inline step; its message is historical.
+        item.phase = 'pending'
+        item.message = ''
+        dirty = true
+      } else if (item.phase === 'running') {
+        if (task.operation === 'discover-games') {
+          // A result already handed to the renderer must stay visible for
+          // confirmation. An interrupted scan is safe to retry.
+          if (!item.result) {
+            item.phase = 'pending'
+            item.message = ''
+            dirty = true
+          }
+        } else if (task.operation === 'wallpapers') {
+          await resumeWallpapers(item)
+          dirty = true
+        } else {
+          item.phase = 'pending'
+          item.message = ''
+          dirty = true
         }
       }
     }
-  }
-  if (!journal) {
-    if (!eligible || !source) return isInactive()
-    const policy = currentPolicy ?? await loadPolicy(appVersion)
-    if (!policy) {
-      if (appVersion === requiredMigration.version) {
-        throw new Error(`当前安装缺少 ${appVersion} 升级策略，请使用同版本完整安装包修复`)
-      }
-      return isInactive()
-    }
-    // A shared 3.1 revision may be carried by the stable release and later
-    // Betas for direct 2.x/3.0 jumps, but an upgrade already sourced from the
-    // exact batch (or a later build) must not replay it.
-    if (policy.schema === 2 && policy.replayFrom &&
-        compareVersions(source.from, policy.replayFrom) >= 0) {
-      log(`upgradeMigration: shared revision ${policy.version} already covered ${source.from}; not replayed`)
-      return isInactive()
-    }
-    journal = createJournal(appVersion,source,policy)
-    const inherited = await baselineCatchUp(
-      journal,
-      baselineJournal,
-      priorBatch ? [priorBatch] : []
-    )
-    journal.operations = initialOperations(journal, false, coverOperations(
-      inherited,
-      completedIconRepair(priorBatch) ? ['repair-game-icons'] : []
-    ))
-    dirty = true
-  } else if (!journal.operations) {
-    // A resumed ledger keeps its saved policy and progress. An exact current
-    // ledger may load this build's recipe as before.
-    if (resumedPrior) {
-      journal.operations = initialOperations(journal,true)
-    } else {
-      const plan = await loadPolicy(appVersion)
-      if (!plan) return isInactive()
-      journal.policy = plan
-      journal.operations = initialOperations(journal,true)
-    }
-    if (journal.operations.some(op => op.phase !== 'done')) journal.phase = 'running'
-    dirty = true
-  } else if (journal.phase === 'complete') {
-    active = {dataDir,appVersion,journal,current:null,background:new Map()}
-    await retireReceipt(active)
-    return publicState(active)
-  }
-  active = {dataDir,appVersion,journal,current:null,background:new Map()}
-  for (const op of journal.operations) {
-    const background = releaseOperations[op.id].background
-    if (op.phase === 'failed') {
-      op.phase = 'pending'
-      dirty = true
-    } else if (op.phase === 'running') {
-      // A scan result already handed to the renderer must stay visible for
-      // confirmation. An interrupted scan/inline step is safe to retry.
-      if (background || !op.result) {
-        op.phase = 'pending'
-        dirty = true
-      }
-    }
-  }
-  if (journal.fatalError !== null) {
-    journal.fatalError = null
-    dirty = true
-  }
-  for (const task of journal.tasks) {
-    if (task.outcome === 'running' || task.outcome === 'failed' && task.attempts < UPGRADE_MIGRATION_MAX_ATTEMPTS) {
-      task.outcome = 'pending'
-      task.error = null
+    if (settledTasks(batch.descriptor, record)) {
+      markBatchComplete(batch.descriptor, record, appVersion)
       dirty = true
     }
   }
-  // A durable no-cutout reason outlives a crash. Settle it before the loading
-  // screen can claim the item again; finish the operation if this was the last
-  // wallpaper so startup cannot sit on an empty running queue.
-  const wallpaperOperation = journal.operations.find((op) => op.id === 'wallpapers')
-  if (wallpaperOperation && wallpaperOperation.phase !== 'done' && await applySingleDecisions(journal.tasks)) {
+  if (store.fatalError) {
+    store.fatalError = null
     dirty = true
   }
-  // Resetting interrupted `running` work is one durable write. A repeated
-  // startup with nothing to recover does not rewrite the ledger.
-  if (dirty) await writeJournal(active)
-  if (wallpaperOperation?.phase === 'running' &&
-      journal.tasks.every((task) => task.outcome === 'done' || task.outcome === 'skipped')) {
-    await finalize(active)
-  }
-  if (!initializeOnly || !publicState(active).active) await converge(active)
-  return publicState(active)
+  active = migration
+  if (dirty) await persist(migration)
+  const state = publicState(migration)
+  // Headless startup preparation only admits and journals the work so the
+  // window can open quickly. Active work is advanced by the renderer, which
+  // owns the visible progress screen; HEAD used the same admission-only rule.
+  if (!initializeOnly || !state.active) await converge(migration)
+  return publicState(migration)
 }
 
-export function prepareUpgradeMigration(initializeOnly = false): Promise<UpgradeMigrationState> {
+export function prepareUpgradeMigration(
+  initializeOnly = false
+): Promise<UpgradeMigrationState> {
   if (preparation) return preparation
   preparation = serial(() => runPrepare(initializeOnly)).catch(error => {
     const message = '升级准备失败：' + messageOf(error)
     log(message)
-    return { ...isInactive(), active: true, phase: 'running' as const, target: currentAppVersion(),
-      fatalError: message, message, canRetry: true, errors: [message] }
+    return {
+      ...isInactive(),
+      active: true,
+      phase: 'running' as const,
+      target: currentAppVersion(),
+      fatalError: message,
+      message,
+      canRetry: true,
+      errors: [message]
+    }
   }).finally(() => { preparation = undefined })
   return preparation
 }
@@ -998,7 +1025,7 @@ export async function upgradeMigrationAdvance(): Promise<UpgradeMigrationState> 
   const migration = await ensureActive()
   if (!migration) return upgradeMigrationStatus()
   return serial(async () => {
-    await converge(migration,true)
+    await converge(migration, true)
     return publicState(migration)
   })
 }
@@ -1010,36 +1037,45 @@ export async function upgradeMigrationAction(
   const migration = await ensureActive()
   if (!migration) throw Error('没有进行中的升级任务')
   return serial(async () => {
-    const op = migration.journal.operations?.find(entry => entry.id === id)
-    if (!op) throw Error('升级任务不存在')
-    const background = releaseOperations[op.id].background
-    const reviewable = op.id === 'discover-games' &&
-      (op.phase === 'running' && !!op.result || op.phase === 'done')
-    if (command === 'reviewed' && (background && op.phase === 'done' || reviewable)) {
-      op.reviewed = true
-      op.phase = 'done'
-      op.message = op.id === 'discover-games'
+    const found = batchRecord(migration, id)
+    if (!found) throw Error('升级任务不存在')
+    const record = found.record.tasks[id]
+    if (!record) throw Error('升级任务不存在')
+    const background = releaseOperations[id].background
+    const reviewable = id === 'discover-games' &&
+      (record.phase === 'running' && !!record.result || record.phase === 'done')
+    if (command === 'reviewed' && (background && record.phase === 'done' || reviewable)) {
+      record.reviewed = true
+      record.phase = 'done'
+      record.completedAt = now()
+      record.message = id === 'discover-games'
         ? '游戏查找结果已核对，未勾选的游戏不会自动添加'
-        : op.message
-    } else if (command === 'skip' && op.id === 'discover-games' && op.phase !== 'done') {
-      op.reviewed = true
-      op.phase = 'done'
-      op.message = '已跳过本次游戏导入'
-    } else if (command === 'defer' && background && op.phase !== 'done') {
+        : record.message
+      await persist(migration)
+      if (id === 'discover-games') await settleDiscoveryFromMigration(true)
+    } else if (command === 'skip' && id === 'discover-games' && record.phase !== 'done') {
+      record.reviewed = true
+      record.phase = 'done'
+      record.completedAt = now()
+      record.message = '已跳过本次游戏导入'
+      await persist(migration)
+      await settleDiscoveryFromMigration(false)
+    } else if (command === 'defer' && background && record.phase !== 'done') {
       migration.background.get(id)?.abort()
       migration.background.delete(id)
-      op.phase = 'deferred'
-      op.message = releaseOperations[id].name + '已暂停，可在启动器设置中继续'
-    } else if (command === 'retry' && (op.phase === 'failed' || op.phase === 'deferred')) {
-      op.phase = 'pending'
-      op.message = ''
-      if (op.id === 'discover-games') op.result = undefined
-      migration.journal.fatalError = null
+      record.phase = 'deferred'
+      record.message = releaseOperations[id].name + '已暂停，可在启动器设置中继续'
+      await persist(migration)
+    } else if (command === 'retry' && (record.phase === 'failed' || record.phase === 'deferred')) {
+      record.phase = 'pending'
+      record.message = ''
+      if (id === 'discover-games') delete record.result
+      migration.store.fatalError = null
+      await persist(migration)
     } else throw Error('升级任务状态已改变')
     // A reviewed/skipped lookup resolves the failure that previously blocked
     // the loading screen. Do not leave a stale fatal banner behind.
-    if (command === 'reviewed' || command === 'skip') migration.journal.fatalError = null
-    await writeJournal(migration)
+    if (command === 'reviewed' || command === 'skip') migration.store.fatalError = null
     await converge(migration)
     return publicState(migration)
   })
@@ -1054,20 +1090,31 @@ export async function upgradeMigrationStatus(): Promise<UpgradeMigrationState> {
   return prepareUpgradeMigration()
 }
 
+function currentWallpaperRecord(migration: ActiveMigration): OneTimeTaskRecord | null {
+  for (const batch of migration.batches) {
+    const record = migration.store.batches[batch.descriptor.id]
+    const item = record?.tasks.wallpapers
+    if (item) return item
+  }
+  return null
+}
+
 export async function upgradeMigrationNext(): Promise<UpgradeMigrationTask | null> {
   const migration = await ensureActive()
   if (!migration) return null
   return serial(async () => {
-    if (!migration.journal.operations?.some(op => op.id === 'wallpapers' && op.phase === 'running')) return null
+    const record = currentWallpaperRecord(migration)
+    if (!record || record.phase !== 'running') return null
+    const tasks = wallpaperItems(record)
     // Exactly one wallpaper is in flight. A second caller must wait for the
     // current result instead of starting a parallel model/worker pass.
-    if (migration.journal.tasks.some((task) => task.outcome === 'running')) return null
-    for (const task of migration.journal.tasks) {
+    if (tasks.some(task => task.outcome === 'running')) return null
+    for (const task of tasks) {
       if (task.outcome !== 'pending' || task.local) continue
       if (task.attempts >= UPGRADE_MIGRATION_MAX_ATTEMPTS) {
         task.outcome = 'failed'
         task.error = '多次处理失败，已暂停重试'
-        await writeJournal(migration)
+        await persist(migration)
         continue
       }
       const previousAttempts = task.attempts
@@ -1077,7 +1124,7 @@ export async function upgradeMigrationNext(): Promise<UpgradeMigrationTask | nul
       task.error = null
       migration.current = { appName: task.appName, wallpaperName: task.wallpaperName, stage: '准备处理' }
       try {
-        await writeJournal(migration)
+        await persist(migration)
       } catch (error) {
         task.attempts = previousAttempts
         task.outcome = previousOutcome
@@ -1099,15 +1146,16 @@ export async function upgradeMigrationRelease(): Promise<UpgradeMigrationState> 
   const migration = await ensureActive()
   if (!migration) return isInactive()
   return serial(async () => {
-    if (migration.journal.phase === 'complete') return publicState(migration)
+    const record = currentWallpaperRecord(migration)
+    if (!record) return publicState(migration)
     let changed = false
-    for (const task of migration.journal.tasks) {
+    for (const task of wallpaperItems(record)) {
       if (task.outcome !== 'running') continue
       task.outcome = 'pending'
       changed = true
     }
     migration.current = null
-    if (changed) await writeJournal(migration)
+    if (changed) await persist(migration)
     return publicState(migration)
   })
 }
@@ -1122,7 +1170,9 @@ export async function upgradeMigrationComplete(
   const migration = await ensureActive()
   if (!migration) throw new Error('没有进行中的升级迁移')
   return serial(async () => {
-    const task = migration.journal.tasks.find((item) => item.id === taskId)
+    const record = currentWallpaperRecord(migration)
+    const task = wallpaperItems(record ?? { phase: 'pending', attempts: 0, message: '', completedAt: null })
+      .find(item => item.id === taskId)
     if (!task) throw new Error('升级壁纸任务不存在')
     if (task.outcome === 'done') return publicState(migration)
     if (task.outcome !== 'running') throw new Error('这个壁纸任务未在处理')
@@ -1132,8 +1182,8 @@ export async function upgradeMigrationComplete(
     task.error = null
     task.completedAt = now()
     migration.current = null
-    await writeJournal(migration)
-    await finalize(migration)
+    await persist(migration)
+    if (record) await finalizeWallpapers(migration, record)
     return publicState(migration)
   })
 }
@@ -1148,23 +1198,25 @@ export async function upgradeMigrationSingle(
   const migration = await ensureActive()
   if (!migration) throw new Error('没有进行中的升级迁移')
   return serial(async () => {
-    const task = migration.journal.tasks.find((item) => item.id === taskId)
+    const record = currentWallpaperRecord(migration)
+    const task = wallpaperItems(record ?? { phase: 'pending', attempts: 0, message: '', completedAt: null })
+      .find(item => item.id === taskId)
     if (!task) throw new Error('升级壁纸任务不存在')
     if (task.outcome === 'done') return publicState(migration)
     if (task.outcome !== 'running') throw new Error('这个壁纸任务未在处理')
     if (task.local || task.kind !== 'image') throw new Error('这个壁纸不需要单层主体结果')
     // Write the decision before the config. If the process dies between the
-    // two writes, startup settles the same item from this journal field.
+    // two writes, startup settles the same item from this store field.
     task.singleReason = reason
-    await writeJournal(migration)
+    await persist(migration)
     await persistWallpaperSingle(task)
     task.outcome = 'done'
     task.error = null
     task.completedAt = now()
     migration.current = null
-    await writeJournal(migration)
+    await persist(migration)
     log(`upgradeMigration: ${task.appName} / ${task.wallpaperName} has no cuttable subject (${reason}); using single-depth`)
-    await finalize(migration)
+    if (record) await finalizeWallpapers(migration, record)
     return publicState(migration)
   })
 }
@@ -1176,39 +1228,49 @@ export async function upgradeMigrationFailed(
   const migration = await ensureActive()
   if (!migration) return isInactive()
   return serial(async () => {
-    const task = migration.journal.tasks.find((item) => item.id === taskId)
+    const record = currentWallpaperRecord(migration)
+    const task = wallpaperItems(record ?? { phase: 'pending', attempts: 0, message: '', completedAt: null })
+      .find(item => item.id === taskId)
     if (!task || task.outcome === 'done') return publicState(migration)
     if (task.outcome === 'failed' || task.outcome === 'skipped') return publicState(migration)
     task.outcome = 'failed'
     task.error = (typeof error === 'string' && error.trim() ? error : '壁纸处理失败').slice(0, 2000)
     migration.current = null
-    await writeJournal(migration)
+    await persist(migration)
     log(`upgradeMigration: ${task.appName} / ${task.wallpaperName} failed: ${task.error}`)
     return publicState(migration)
   })
 }
 
 export async function upgradeMigrationRetry(): Promise<UpgradeMigrationState> {
-  if (!active) return prepareUpgradeMigration()
+  if (!active || !isCurrent(active)) return prepareUpgradeMigration()
   const migration = active
   return serial(async () => {
-    if (migration.journal.phase === 'complete') return publicState(migration)
-    for (const task of migration.journal.tasks) {
-      if (task.outcome !== 'failed') continue
-      task.outcome = 'pending'
-      task.attempts = 0
-      task.error = null
-      task.completedAt = null
+    for (const batch of migration.batches) {
+      const batchRecord = migration.store.batches[batch.descriptor.id]
+      if (!batchRecord) continue
+      for (const task of batch.tasks) {
+        const record = batchRecord.tasks[task.operation]
+        if (!record) continue
+        if (record.phase === 'failed' || record.phase === 'deferred') {
+          record.phase = 'pending'
+          record.message = ''
+          if (task.operation === 'discover-games') delete record.result
+        }
+      }
+      const wallpapers = batchRecord.tasks.wallpapers
+      for (const task of wallpaperItems(wallpapers ?? {
+        phase: 'pending', attempts: 0, message: '', completedAt: null
+      })) {
+        if (task.outcome !== 'failed') continue
+        task.outcome = 'pending'
+        task.attempts = 0
+        task.error = null
+        task.completedAt = null
+      }
     }
-    const op = migration.journal.operations?.find(entry =>
-      !releaseOperations[entry.id].background && (entry.phase === 'failed' || entry.phase === 'deferred'))
-    if (op) {
-      op.phase = 'pending'
-      op.message = ''
-      if (op.id === 'discover-games') op.result = undefined
-    }
-    migration.journal.fatalError = null
-    await writeJournal(migration)
+    migration.store.fatalError = null
+    await persist(migration)
     await converge(migration)
     return publicState(migration)
   })
@@ -1218,25 +1280,30 @@ export async function upgradeMigrationFinish(): Promise<UpgradeMigrationState> {
   const migration = await ensureActive()
   if (!migration) return isInactive()
   return serial(async () => {
-    if (migration.journal.phase === 'complete') return publicState(migration)
-    if (migration.journal.fatalError) throw new Error('升级设置尚未保存，请重试')
-    if (migration.journal.tasks.some(
-      (task) => task.outcome === 'pending' || task.outcome === 'running'
-    )) {
+    if (migration.store.fatalError) throw new Error('升级设置尚未保存，请重试')
+    const record = currentWallpaperRecord(migration)
+    if (!record) return publicState(migration)
+    const tasks = wallpaperItems(record)
+    if (tasks.some(task => task.outcome === 'pending' || task.outcome === 'running')) {
       throw new Error('仍有壁纸等待处理')
     }
     const at = now()
     let skipped = 0
-    for (const task of migration.journal.tasks) {
+    for (const task of tasks) {
       if (task.outcome !== 'failed') continue
       task.outcome = 'skipped'
       task.completedAt = at
       skipped++
     }
     migration.current = null
-    await writeJournal(migration)
-    await finalize(migration)
+    await persist(migration)
+    await finalizeWallpapers(migration, record)
     log(`upgradeMigration: finished with ${skipped} skipped wallpaper(s)`)
     return publicState(migration)
   })
+}
+
+/** Exported for tests/alternative descriptors without exposing the store file. */
+export function oneTimeStateFile(dataDir: string): string {
+  return join(dataDir, STORE_FILE)
 }

@@ -82,6 +82,7 @@ class FakeWindow extends EventEmitter {
   visible = false
   destroyed = false
   showInactiveCalls = 0
+  hideCalls = 0
   focusCalls = 0
   moveTopCalls = 0
 
@@ -110,6 +111,11 @@ class FakeWindow extends EventEmitter {
   showInactive(): void {
     this.showInactiveCalls += 1
     this.visible = true
+  }
+
+  hide(): void {
+    this.hideCalls += 1
+    this.visible = false
   }
 
   focus(): void {
@@ -428,6 +434,166 @@ describe('Kevin HUD window z-order recovery', () => {
     vi.advanceTimersByTime(5_000)
     expect(win.moveTopCalls).toBe(moves + 3)
     expect(vi.getTimerCount()).toBe(0)
+    expect(hud.isOpen()).toBe(true)
+    hud.close()
+  })
+
+  it('keeps ordinary visibility when another app takes the foreground and leaves unrelated recovery intact', () => {
+    const { hud, win } = openHud('monitor')
+    vi.advanceTimersByTime(100_000)
+    const shows = win.showInactiveCalls
+    const hides = win.hideCalls
+    const invalidates = win.webContents.invalidateCalls
+    const bounds = win.getBounds()
+
+    // First true acquisition: same visible surface, non-activating recovery.
+    hud.setGameForeground(true)
+    expect(win.visible).toBe(true)
+    expect(win.showInactiveCalls).toBe(shows)
+    expect(win.focusCalls).toBe(0)
+    vi.advanceTimersByTime(1_300)
+    const movesAfterGain = win.moveTopCalls
+
+    // A display-metrics recovery is already pending when ownership is lost. It
+    // does not belong to the foreground gate and must still run.
+    emitDisplayEvent('display-metrics-changed')
+    expect(vi.getTimerCount()).toBe(3)
+
+    hud.setGameForeground(false)
+    expect(win.visible).toBe(true)
+    expect(win.hideCalls).toBe(hides)
+    expect(win.showInactiveCalls).toBe(shows)
+    expect(win.getBounds()).toEqual(bounds)
+    expect(win.moveTopCalls).toBe(movesAfterGain)
+    expect(win.focusCalls).toBe(0)
+    // Only the two foreground-specific retries are gone; the debounced display
+    // restore still owns its own timer.
+    expect(vi.getTimerCount()).toBe(1)
+
+    const beforeRestore = win.moveTopCalls
+    vi.advanceTimersByTime(500)
+    expect(win.moveTopCalls).toBe(beforeRestore + 1)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // An on-demand raise and a new frame stay available while another app is
+    // focused: the HUD is not disabled or gated.
+    expect(hud.assertTopOrder()).toBe(true)
+    expect(win.webContents.invalidateCalls).toBe(invalidates + 3)
+    expect(hud.send(hudFrame('monitor'))).toBe(true)
+    expect(win.visible).toBe(true)
+    expect(win.options.focusable).toBe(false)
+    expect(win.ignoreMouseCalls).toEqual([true])
+    vi.advanceTimersByTime(5_000)
+    expect(win.focusCalls).toBe(0)
+    hud.close()
+  })
+
+  it('repairs a missing surface on the first Genshin gain and on a same-rectangle reacquisition', () => {
+    const { hud, win } = openHud('monitor')
+    vi.advanceTimersByTime(100_000)
+    win.hide()
+    const shows = win.showInactiveCalls
+    const moves = win.moveTopCalls
+    const invalidates = win.webContents.invalidateCalls
+
+    // First true acquisition with a genuinely missing overlay: re-present the
+    // same window without focus, then run the bounded recovery.
+    hud.setGameForeground(true)
+    expect(win.visible).toBe(true)
+    expect(win.showInactiveCalls).toBe(shows + 1)
+    expect(win.moveTopCalls).toBe(moves + 1)
+    expect(win.webContents.invalidateCalls).toBe(invalidates + 1)
+    expect(win.focusCalls).toBe(0)
+    expect(vi.getTimerCount()).toBe(4)
+
+    vi.advanceTimersByTime(10_000)
+    expect(win.moveTopCalls).toBe(moves + 5)
+    expect(win.showInactiveCalls).toBe(shows + 1)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Repeated true readings are idempotent; no replay on every poll.
+    const settledMoves = win.moveTopCalls
+    hud.setGameForeground(true)
+    expect(win.moveTopCalls).toBe(settledMoves)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Losing the foreground never hides or disables the ordinary surface.
+    hud.setGameForeground(false)
+    expect(win.visible).toBe(true)
+    expect(win.showInactiveCalls).toBe(shows + 1)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Reacquisition on the same rectangle re-arms the bounded recovery; the
+    // visible surface is re-ordered and repainted instead of being hidden.
+    hud.setGameForeground(true)
+    expect(win.visible).toBe(true)
+    expect(win.showInactiveCalls).toBe(shows + 1)
+    expect(win.moveTopCalls).toBe(settledMoves + 1)
+    expect(win.focusCalls).toBe(0)
+    expect(vi.getTimerCount()).toBe(4)
+    vi.advanceTimersByTime(10_000)
+    expect(win.moveTopCalls).toBe(settledMoves + 5)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Exit owns the surface and cancels the foreground recovery.
+    expect(hud.send(hudFrame('exit'))).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    const exitMoves = win.moveTopCalls
+    hud.setGameForeground(true)
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(30_000)
+    expect(win.moveTopCalls).toBe(exitMoves)
+    expect(win.focusCalls).toBe(0)
+    expect(hud.isOpen()).toBe(true)
+    hud.close()
+  })
+
+  it('cancels only a pending foreground burst on loss and never hides the HUD', () => {
+    const { hud, win } = openHud('monitor')
+    vi.advanceTimersByTime(100_000)
+    const shows = win.showInactiveCalls
+    const hides = win.hideCalls
+
+    hud.setGameForeground(true)
+    expect(vi.getTimerCount()).toBe(4)
+    const moves = win.moveTopCalls
+
+    hud.setGameForeground(false)
+    expect(win.visible).toBe(true)
+    expect(win.showInactiveCalls).toBe(shows)
+    expect(win.hideCalls).toBe(hides)
+    expect(vi.getTimerCount()).toBe(0)
+
+    vi.advanceTimersByTime(20_000)
+    expect(win.moveTopCalls).toBe(moves)
+    expect(win.visible).toBe(true)
+    expect(win.focusCalls).toBe(0)
+    hud.close()
+  })
+
+  it('clears foreground state for a deliberate preview and cancels the settle on exit', () => {
+    const { hud, win } = openHud('monitor')
+    vi.advanceTimersByTime(100_000)
+    hud.setGameForeground(true)
+    vi.advanceTimersByTime(1_300)
+    expect(vi.getTimerCount()).toBe(2)
+    expect(win.visible).toBe(true)
+
+    hud.setGameForeground(null)
+    expect(win.visible).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+
+    hud.display(hudFrame('monitor'))
+    expect(win.visible).toBe(true)
+    const shows = win.showInactiveCalls
+
+    hud.setGameForeground(true)
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    expect(hud.send(hudFrame('exit'))).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(30_000)
+    expect(win.focusCalls).toBe(0)
+    expect(win.showInactiveCalls).toBe(shows)
     expect(hud.isOpen()).toBe(true)
     hud.close()
   })

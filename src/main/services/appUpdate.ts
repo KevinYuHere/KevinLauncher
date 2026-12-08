@@ -71,6 +71,12 @@ const CRITICAL_AUTOSTART_DELAY = 0
 /** Critical updates retry automatically; after this many failures the UI waits. */
 const CRITICAL_MAX_RETRIES = 3
 const CRITICAL_RETRY_DELAY = 8_000
+/**
+ * Stable manifests consulted for an offered upgrade. Bounded so a long release
+ * history cannot turn one check into an unbounded burst of requests.
+ */
+const HISTORY_SCAN_CONCURRENCY = 4
+const HISTORY_SCAN_TIMEOUT = 30_000
 
 /** Human readable reason for a failed check (403 = GitHub rate limit). */
 function describeCheckError(error: unknown): string {
@@ -122,6 +128,10 @@ function safeUrls(value: unknown): string[] | undefined {
  * Cached / marker data is user-writable: never trust its version string.
  * Beta entries may be legacy installer-only metadata or the conventional
  * manifest + application ZIP; either verified form is accepted.
+ *
+ * A critical Beta is only ever the inherited stable-history result written by
+ * this module. The Beta manifest's own `critical` flag is discarded when the
+ * release is read (`infoFromManifest`), so it cannot become mandatory here.
  */
 function safeInfo(info: AppUpdateInfo | null | undefined, channel: Channel): AppUpdateInfo | null {
   if (!info || typeof info.version !== 'string' ||
@@ -136,9 +146,8 @@ function safeInfo(info: AppUpdateInfo | null | undefined, channel: Channel): App
   } else if (info.delta !== undefined || info.deltaUrls !== undefined) {
     clean = { ...info, delta: undefined, deltaUrls: undefined }
   }
-  if (isBetaVersion(clean.version)) {
-    if (!hasVerifiedInstaller(clean) && !hasVerifiedPayload(clean)) return null
-    if (clean.critical === true) clean = { ...clean, critical: false }
+  if (isBetaVersion(clean.version) && !hasVerifiedInstaller(clean) && !hasVerifiedPayload(clean)) {
+    return null
   }
   return clean
 }
@@ -187,26 +196,33 @@ function assetUrls(asset: { id?: number; browser_download_url?: string }): strin
 async function fetchVerified<T>(
   urls: string[],
   parse: (raw: string) => T,
-  failure: string
+  failure: string,
+  signal?: AbortSignal
 ): Promise<T> {
   let lastError: unknown
   for (const url of new Set(urls)) {
     try {
+      const timeout = AbortSignal.timeout(20_000)
       const response = await fetch(url, {
         headers: { accept: 'application/octet-stream', 'user-agent': USER_AGENT },
-        signal: AbortSignal.timeout(20_000)
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
       })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       return parse(await response.text())
     } catch (error) {
       lastError = error
+      if (signal?.aborted) break
     }
   }
   throw lastError ?? new Error(failure)
 }
 
-function fetchManifest(urls: string[], version?: string): Promise<UpdateManifest> {
-  return fetchVerified(urls, raw => parseUpdateManifest(raw, version), '无法获取更新清单')
+function fetchManifest(
+  urls: string[],
+  version?: string,
+  signal?: AbortSignal
+): Promise<UpdateManifest> {
+  return fetchVerified(urls, raw => parseUpdateManifest(raw, version), '无法获取更新清单', signal)
 }
 
 function fetchBetaVerification(urls: string[], version: string): Promise<BetaVerification> {
@@ -225,6 +241,110 @@ function releaseAssetUrls(release: GitHubRelease | undefined, version: string, n
 
 function releaseVersion(release: GitHubRelease): string {
   return String(release.tag_name ?? '').trim().replace(/^v/i, '')
+}
+
+function hasManifestAsset(release: GitHubRelease): boolean {
+  return release.assets?.some(asset => asset.name === 'update-manifest.json') === true
+}
+
+/**
+ * Manifest URLs for one already-listed release.
+ *
+ * The release list already names the asset, so the check uses the plain asset
+ * download URL and the canonical tag URL only. Calling the per-asset API here
+ * would add one rate-limited request for every skipped release.
+ */
+function historyManifestUrls(release: GitHubRelease, version: string): string[] {
+  const listed = release.assets?.find(asset => asset.name === 'update-manifest.json')
+    ?.browser_download_url?.trim()
+  return [...new Set([
+    ...(listed ? [listed] : []),
+    releaseAssetUrl(version, 'update-manifest.json')
+  ])]
+}
+
+interface CriticalRange {
+  critical: boolean
+  /** Every in-range stable manifest was read; false is therefore authoritative. */
+  complete: boolean
+}
+
+/**
+ * Is any released stable version in `(installed, target]` marked critical?
+ *
+ * Only stable manifests may declare the flag themselves (Beta builds force it
+ * off). The target's own validated flag is passed through `known` so a direct
+ * critical target is not fetched twice. Individual manifest failures make the
+ * result incomplete but never hide a valid target or a critical found elsewhere.
+ */
+async function stableCriticalInRange(
+  releases: GitHubRelease[],
+  installed: string,
+  target: string,
+  known: ReadonlyMap<string, boolean> = new Map()
+): Promise<CriticalRange> {
+  for (const [version, critical] of known) {
+    if (critical && isNewerVersion(version, installed) && !isNewerVersion(version, target)) {
+      return { critical: true, complete: true }
+    }
+  }
+
+  const candidates = new Map<string, GitHubRelease>()
+  for (const release of releases) {
+    if (release.draft === true || release.prerelease === true) continue
+    const version = releaseVersion(release)
+    if (!STABLE_VERSION.test(version) || !isNewerVersion(version, installed) ||
+        isNewerVersion(version, target) || known.has(version)) continue
+    const previous = candidates.get(version)
+    if (!previous || (!hasManifestAsset(previous) && hasManifestAsset(release))) {
+      candidates.set(version, release)
+    }
+  }
+  if (candidates.size === 0) return { critical: false, complete: true }
+
+  const queue = [...candidates.entries()]
+  const controller = new AbortController()
+  let foundCritical = false
+  let complete = true
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, HISTORY_SCAN_TIMEOUT)
+  timer.unref?.()
+  let index = 0
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const next = index++
+      if (next >= queue.length || foundCritical || controller.signal.aborted) return
+      const [version, release] = queue[next]
+      try {
+        const manifest = await fetchManifest(
+          historyManifestUrls(release, version), version, controller.signal
+        )
+        if (manifest.critical) {
+          foundCritical = true
+          controller.abort()
+          return
+        }
+      } catch (error) {
+        if (foundCritical) return
+        complete = false
+        if (!timedOut) {
+          log(`appUpdate: critical history for v${version} unavailable (${(error as Error).message})`)
+        }
+      }
+    }
+  }
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(HISTORY_SCAN_CONCURRENCY, queue.length) }, worker)
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+  if (foundCritical) return { critical: true, complete: true }
+  return { critical: false, complete: complete && !timedOut }
 }
 
 function infoFromManifest(
@@ -254,6 +374,8 @@ function infoFromManifest(
     installerUnpackedSize: manifest.installerUnpackedSize,
     installerSha256: manifest.installerSha256,
     publishedAt: release?.published_at ?? '',
+    // A Beta manifest's own flag is never a declaration channel; the caller
+    // may still apply a critical flag inherited from validated stable history.
     critical: beta ? false : manifest.critical
   }
 }
@@ -279,9 +401,13 @@ function infoFromBetaVerification(beta: BetaVerification, release?: GitHubReleas
   }
 }
 
-async function fetchReleaseViaLatestUrl(): Promise<AppUpdateInfo | null> {
+async function fetchReleaseViaLatestUrl(): Promise<LatestRelease | null> {
   const manifest = await fetchManifest([LATEST_MANIFEST_URL])
-  return STABLE_VERSION.test(manifest.version) ? infoFromManifest(manifest) : null
+  if (!STABLE_VERSION.test(manifest.version)) return null
+  const info = infoFromManifest(manifest)
+  // The release list is unavailable on this path, so only a direct positive
+  // flag is authoritative; the caller will retry an optional answer later.
+  return { info, rangeComplete: info.critical === true, criticalInherited: false }
 }
 
 /** API asset URLs for the selected version; the latest tag can change mid-update. */
@@ -342,7 +468,8 @@ async function infoFromRelease(release: GitHubRelease): Promise<AppUpdateInfo | 
  * `beta-verification.json` for runtimes that cannot hot-update, and so that
  * older clients can still consume the release). The conventional pair is
  * preferred; only releases that have no app ZIP fall back to the legacy
- * installer-only format. Betas are never critical.
+ * installer-only format. A Beta cannot declare itself critical; the in-range
+ * stable history decides whether the offered Beta inherits that status.
  */
 async function betaInfoFromRelease(release: GitHubRelease): Promise<AppUpdateInfo | null> {
   const version = releaseVersion(release)
@@ -465,11 +592,22 @@ async function fetchReleaseList(): Promise<GitHubRelease[] | null> {
   }
 }
 
+interface LatestRelease {
+  info: AppUpdateInfo
+  /** The mandatory flag was decided from a complete in-range stable history. */
+  rangeComplete: boolean
+  /**
+   * `critical` came from a stable version in `(installed, target]`, not from the
+   * target's own manifest. Such a proof is only valid for its lower bound.
+   */
+  criticalInherited: boolean
+}
+
 /**
  * Newest stable release **by version** (GitHub itself lists by publication
  * date, so a patch published last must not hide a newer minor).
  */
-async function latestStableFromList(): Promise<AppUpdateInfo | null> {
+async function latestStableFromList(): Promise<LatestRelease | null> {
   const list = await fetchReleaseList()
   if (!list) return null
   const pool = list
@@ -482,13 +620,26 @@ async function latestStableFromList(): Promise<AppUpdateInfo | null> {
     .filter(candidate => STABLE_VERSION.test(candidate.version))
   const best = pickNewestVersion(pool, true)
   if (!best) return null
+  let info: AppUpdateInfo | null
   try {
-    return await infoFromRelease(best.release)
+    info = await infoFromRelease(best.release)
   } catch (cause) {
     throw new ReleaseManifestError(
       `无法验证 ${best.version} 的更新清单: ${(cause as Error).message}`,
       { cause }
     )
+  }
+  if (!info) return null
+  const range = await stableCriticalInRange(
+    list,
+    currentAppVersion(),
+    info.version,
+    new Map([[info.version, info.critical === true]])
+  )
+  return {
+    info: range.critical ? { ...info, critical: true } : info,
+    rangeComplete: info.critical === true || range.complete,
+    criticalInherited: range.critical && info.critical !== true
   }
 }
 
@@ -518,7 +669,7 @@ function betaCandidates(list: GitHubRelease[]): ChannelCandidate[] {
 }
 
 /** Newest supported release for the Beta channel (stable or verified Beta). */
-async function latestBetaFromList(): Promise<AppUpdateInfo | null> {
+async function latestBetaFromList(): Promise<LatestRelease | null> {
   const list = await fetchReleaseList()
   if (!list) return null
   const current = currentAppVersion()
@@ -530,7 +681,20 @@ async function latestBetaFromList(): Promise<AppUpdateInfo | null> {
       const info = candidate.beta
         ? await betaInfoFromRelease(candidate.release)
         : await infoFromRelease(candidate.release)
-      if (info) return info
+      if (info) {
+        // A stable candidate already carries its own validated flag. A Beta's
+        // own flag is always false; the in-range stable manifests decide
+        // whether the offered Beta inherits a mandatory upgrade.
+        const known = candidate.beta
+          ? new Map<string, boolean>()
+          : new Map([[info.version, info.critical === true]])
+        const range = await stableCriticalInRange(list, current, info.version, known)
+        return {
+          info: range.critical ? { ...info, critical: true } : info,
+          rangeComplete: info.critical === true || range.complete,
+          criticalInherited: range.critical && info.critical !== true
+        }
+      }
       if (candidate.beta) {
         log(`appUpdate: skipping Beta ${candidate.version} without verified assets`)
       }
@@ -544,9 +708,12 @@ async function latestBetaFromList(): Promise<AppUpdateInfo | null> {
   return null
 }
 
-async function fetchLatestRelease(channel: Channel): Promise<AppUpdateInfo | null> {
+async function fetchLatestRelease(channel: Channel): Promise<LatestRelease | null> {
   if (channel === 'beta') {
     try {
+      // A successful Beta list is authoritative even when it has no eligible
+      // release: it already contains stable releases, so falling through would
+      // ask the same list again and then consult the latest-tag paths.
       return await latestBetaFromList()
     } catch (error) {
       if (error instanceof ReleaseManifestError) throw error
@@ -557,8 +724,8 @@ async function fetchLatestRelease(channel: Channel): Promise<AppUpdateInfo | nul
   // The list API gives the real "newest stable by version"; `releases/latest`
   // only means "newest published", which an out-of-order patch can distort.
   try {
-    const info = await latestStableFromList()
-    if (info) return info
+    const latest = await latestStableFromList()
+    if (latest) return latest
   } catch (error) {
     if (error instanceof ReleaseManifestError) throw error
     log(`appUpdate: release list unavailable (${(error as Error).message})`)
@@ -567,8 +734,8 @@ async function fetchLatestRelease(channel: Channel): Promise<AppUpdateInfo | nul
   // 1) Free path (no rate limit, no auth) — also works where api.github.com is
   //    unreachable but github.com is not.
   try {
-    const info = await fetchReleaseViaLatestUrl()
-    if (info) return info
+    const latest = await fetchReleaseViaLatestUrl()
+    if (latest) return latest
   } catch (error) {
     log(`appUpdate: latest/download path unavailable (${(error as Error).message})`)
   }
@@ -581,7 +748,10 @@ async function fetchLatestRelease(channel: Channel): Promise<AppUpdateInfo | nul
   })
   if (response.status === 404) return null
   if (!response.ok) throw new Error(`GitHub 返回 HTTP ${response.status}`)
-  return infoFromRelease((await response.json()) as GitHubRelease)
+  const info = await infoFromRelease((await response.json()) as GitHubRelease)
+  return info
+    ? { info, rangeComplete: info.critical === true, criticalInherited: false }
+    : null
 }
 async function isRegularFile(path: string): Promise<boolean> {
   try {
@@ -604,20 +774,37 @@ interface ChannelState {
   failedAt: number
   rateLimitedUntil: number
   info: AppUpdateInfo | null
+  /** The offered version's in-range mandatory flag is fully known. */
+  rangeComplete: boolean
+  /** The offer's `critical` flag was inherited from in-range stable history. */
+  criticalInherited: boolean
 }
 
 function emptyChannelState(): ChannelState {
-  return { auto: 0, manual: 0, failedAt: 0, rateLimitedUntil: 0, info: null }
+  return {
+    auto: 0, manual: 0, failedAt: 0, rateLimitedUntil: 0, info: null,
+    rangeComplete: true, criticalInherited: false
+  }
 }
 
 function normalizeChannelState(state: Partial<ChannelState> | undefined, channel: Channel): ChannelState {
+  const info = safeInfo(state?.info, channel)
   return {
     auto: typeof state?.auto === 'number' && Number.isFinite(state.auto) ? state.auto : 0,
     manual: typeof state?.manual === 'number' && Number.isFinite(state.manual) ? state.manual : 0,
     failedAt: typeof state?.failedAt === 'number' && Number.isFinite(state.failedAt) ? state.failedAt : 0,
     rateLimitedUntil: typeof state?.rateLimitedUntil === 'number' && Number.isFinite(state.rateLimitedUntil)
       ? state.rateLimitedUntil : 0,
-    info: safeInfo(state?.info, channel)
+    info,
+    // A cache written before range propagation (or before a complete scan)
+    // must not turn an unverified optional answer into a day-long negative.
+    rangeComplete: info ? info.critical === true || state?.rangeComplete === true : true,
+    // Caches written before the marker envelope cannot say whether the flag was
+    // direct or inherited. Treat a critical offer conservatively as inherited;
+    // the lower bound (this cache's own forVersion) is still checked on load.
+    criticalInherited: info?.critical === true
+      ? (typeof state?.criticalInherited === 'boolean' ? state.criticalInherited : true)
+      : false
   }
 }
 
@@ -693,6 +880,10 @@ export class AppUpdateChecker {
   private rateLimitedUntil = 0
   /** Channel the active fields and offer belong to. */
   private channel: Channel = 'stable'
+  /** Whether the active offer's in-range mandatory flag is fully known. */
+  private rangeComplete = true
+  /** The active offer's critical flag came from in-range stable history. */
+  private criticalInherited = false
   /** Per-channel cache/cooldowns; switching channels never discards them. */
   private saved: Record<Channel, ChannelState> = {
     stable: emptyChannelState(),
@@ -705,7 +896,9 @@ export class AppUpdateChecker {
       manual: this.lastManualCheck,
       failedAt: this.failedAt,
       rateLimitedUntil: this.rateLimitedUntil,
-      info: this.info
+      info: this.info,
+      rangeComplete: this.rangeComplete,
+      criticalInherited: this.criticalInherited
     }
   }
 
@@ -731,7 +924,18 @@ export class AppUpdateChecker {
     this.rateLimitedUntil = state.rateLimitedUntil
     const info = safeInfo(state.info, channel)
     this.info = info && isNewerVersion(info.version, this.current()) ? info : null
+    // With no live offer there is no range left to verify, even if a stale
+    // entry for the running version carried an incomplete policy.
+    this.rangeComplete = this.info ? state.rangeComplete : true
+    this.criticalInherited = this.info ? state.criticalInherited : false
     this.announced = this.info?.version ?? null
+    // A running update follows the active channel: moving back to stable clears
+    // a Beta inherited flag (and its non-pausing lock), moving back to Beta
+    // restores it while the verified offer still allows it.
+    const running = this.taskInfo?.version === this.state.version ? this.taskInfo
+      : this.info?.version === this.state.version ? this.info : undefined
+    const runningCritical = running ? this.criticalAllowed(running) : false
+    if (this.state.critical !== runningCritical) this.patch({ critical: runningCritical })
   }
 
   private switchChannel(channel: Channel): void {
@@ -828,6 +1032,8 @@ export class AppUpdateChecker {
     if (this.info && !isNewerVersion(this.info.version, this.current())) {
       this.info = null
       this.announced = null
+      this.rangeComplete = true
+      this.criticalInherited = false
     }
     return {
       current: this.current(),
@@ -860,13 +1066,21 @@ export class AppUpdateChecker {
   }
 
   /**
+   * A verified Beta may inherit a stable release's critical flag, but only
+   * while the Beta channel is selected. A direct stable critical is always
+   * mandatory.
+   */
+  private criticalAllowed(info: AppUpdateInfo): boolean {
+    return info.critical === true && (!isBetaVersion(info.version) || this.channel === 'beta')
+  }
+
+  /**
    * Publish a newly found release. A **critical** update also starts itself: the
    * user must not have to notice and click it. `autoStarted` keeps a repeated
    * check (e.g. after a failed manual refresh) from restarting it.
    */
   private announce(info: AppUpdateInfo): void {
-    // Beta releases are installer-only and never critical.
-    if (info.critical && !isBetaVersion(info.version) && this.autoStarted !== info.version) {
+    if (this.criticalAllowed(info) && this.autoStarted !== info.version) {
       this.autoStarted = info.version
       this.criticalRetries = 0
       // Persist before starting: if the app is closed mid-download (or crashes),
@@ -891,15 +1105,24 @@ export class AppUpdateChecker {
    * seen a dialog to click.
    */
   private resumeCriticalAutoStart(): void {
-    if (this.info?.critical && this.autoStarted !== this.info.version) this.announce(this.info)
+    if (this.info && this.criticalAllowed(this.info) && this.autoStarted !== this.info.version) {
+      this.announce(this.info)
+    }
   }
 
   /** Persist a real critical update (fake local specs are not resumed forever). */
   private async saveCriticalMarker(info: AppUpdateInfo): Promise<void> {
-    if (!info.critical || isBetaVersion(info.version) ||
+    if (!this.criticalAllowed(info) ||
         (info.payloadUrls.length === 0 && info.installerUrls.length === 0)) return
     try {
-      await writeFileAtomic(this.criticalMarkerFile(), JSON.stringify(info, null, 2))
+      // The installed version is the lower bound of an inherited proof. Keep it
+      // with the marker so a later manual install of an intermediate version
+      // (which moves that bound past the critical release) invalidates the flag.
+      await writeFileAtomic(this.criticalMarkerFile(), JSON.stringify({
+        forVersion: this.current(),
+        inherited: this.criticalInherited,
+        info
+      }, null, 2))
       log(`appUpdate: critical marker saved for ${info.version}`)
     } catch (error) {
       log(`appUpdate: cannot save critical marker: ${(error as Error).message}`)
@@ -913,16 +1136,36 @@ export class AppUpdateChecker {
   /** Resume a critical update saved by the previous session (before any check). */
   private async loadCriticalMarker(): Promise<void> {
     try {
+      const raw = JSON.parse(await fs.readFile(this.criticalMarkerFile(), 'utf8')) as unknown
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+      const record = raw as Record<string, unknown>
+      const envelope = record.info !== undefined && typeof record.forVersion === 'string'
       const info = safeInfo(
-        JSON.parse(await fs.readFile(this.criticalMarkerFile(), 'utf8')) as AppUpdateInfo,
-        'stable'
+        (envelope ? record.info : raw) as AppUpdateInfo,
+        this.channel
       )
-      if (!info?.critical || isBetaVersion(info.version) || !isNewerVersion(info.version, this.current())) {
+      if (!info || !this.criticalAllowed(info) ||
+          !isNewerVersion(info.version, this.current())) {
         await this.clearCriticalMarker()
         return
       }
-      if (!this.info || isNewerVersion(info.version, this.info.version)) {
+      // A Beta can never declare its own critical flag, so every critical Beta
+      // marker is inherited. A bare legacy stable marker is a direct one.
+      const inherited = isBetaVersion(info.version)
+        ? true
+        : envelope ? record.inherited === true : false
+      const proofVersion = envelope ? String(record.forVersion) : undefined
+      if (inherited && proofVersion !== this.current()) {
+        log(`appUpdate: critical marker for v${info.version} was computed for ` +
+          `${proofVersion ?? 'an unknown installed version'}, current is ${this.current()} - not inheriting`)
+        await this.clearCriticalMarker()
+        return
+      }
+      if (!this.info || isNewerVersion(info.version, this.info.version) ||
+          (info.version === this.info.version && this.info.critical !== true)) {
         this.info = info
+        this.rangeComplete = true
+        this.criticalInherited = inherited
         log(`appUpdate: resuming critical update ${info.version} from marker`)
       }
     } catch {
@@ -935,6 +1178,10 @@ export class AppUpdateChecker {
     if (trialBuild) return
     void (async (): Promise<void> => {
       await this.initializeCheck()
+      // Re-read before auto-starting from cache/marker so a just-selected
+      // stable channel cannot launch a stale prerelease.
+      const channel = await this.readChannel()
+      if (channel !== this.channel) this.switchChannel(channel)
       // A critical update cached by the previous session must still start by
       // itself (the 24h check below may legitimately be answered from cache).
       if (this.info?.critical) this.announce(this.info)
@@ -948,7 +1195,10 @@ export class AppUpdateChecker {
       this.rejectedVersion = await rejectedApplicationVersion().catch(() => undefined)
       await this.loadCache()
       await this.loadCriticalMarker()
-      if (this.info?.version === this.rejectedVersion) this.info = null
+      if (this.info?.version === this.rejectedVersion) {
+        this.info = null
+        this.rangeComplete = true
+      }
       if (this.rejectedVersion) this.error = `已回到可启动版本。版本 ${this.rejectedVersion} 的完整安装包可在发布页获取。`
     })()
     return this.initialCheck
@@ -956,6 +1206,10 @@ export class AppUpdateChecker {
 
   /** Result of the last checks, cached on disk for a day (per channel/kind). */
   private async loadCache(): Promise<void> {
+    // Read the channel even when the cache is missing or unreadable: a critical
+    // marker for an installed Beta must not be mistaken for a stable one (or
+    // discarded) just because the cache file was absent.
+    const channel = await this.readChannel()
     try {
       const raw = JSON.parse(await fs.readFile(this.cacheFile(), 'utf8')) as {
         forVersion?: string
@@ -967,10 +1221,13 @@ export class AppUpdateChecker {
         state?: ChannelState
         channels?: Partial<Record<Channel, ChannelState>>
       }
-      const channel = await this.readChannel()
       const current = this.current()
-      if (raw.forVersion && raw.forVersion !== current) {
-        log(`appUpdate: cache is for ${raw.forVersion}, current is ${current} - discarding`)
+      // The lower bound of the mandatory range is the installed version, so a
+      // cache from another installation can never decide this one's flags.
+      if (raw.forVersion !== current) {
+        if (raw.forVersion) {
+          log(`appUpdate: cache is for ${raw.forVersion}, current is ${current} - discarding`)
+        }
         this.applyChannel(channel)
         return
       }
@@ -994,7 +1251,8 @@ export class AppUpdateChecker {
       }
       this.applyChannel(channel)
     } catch {
-      /* no cache yet */
+      /* no cache yet: keep the persisted channel and an empty per-channel state */
+      this.applyChannel(channel)
     }
   }
 
@@ -1059,11 +1317,19 @@ export class AppUpdateChecker {
     kind: 'auto' | 'manual',
     now: number,
     info: AppUpdateInfo | null,
-    error: string | undefined
+    error: string | undefined,
+    rangeComplete: boolean,
+    criticalInherited: boolean
   ): void {
+    // A direct critical flag is already a definitive positive even if some
+    // intermediate manifest could not be read.
+    const complete = info ? info.critical === true || rangeComplete : true
     if (channel === this.channel) {
       this.error = error
       this.info = info
+      this.rangeComplete = complete
+      this.criticalInherited = info ? criticalInherited : false
+      if (!complete) this.failedAt = now
       if (kind === 'auto') this.lastAutoCheck = now
       else this.lastManualCheck = now
       return
@@ -1072,8 +1338,29 @@ export class AppUpdateChecker {
     this.saved[channel] = {
       ...state,
       ...(kind === 'auto' ? { auto: now } : { manual: now }),
-      info
+      info,
+      rangeComplete: complete,
+      criticalInherited: info ? criticalInherited : false,
+      ...(!complete ? { failedAt: now } : {})
     }
+  }
+
+  /**
+   * An already verified mandatory offer at or below `target` is proof for the
+   * target as well while the installed version (the range's lower bound) is
+   * unchanged. This keeps a temporarily unreadable intermediate manifest from
+   * silently turning a known mandatory upgrade into an optional one.
+   */
+  private hasMandatoryProof(channel: Channel, target: string): boolean {
+    const states = [
+      ...(channel === this.channel && this.info ? [this.info] : []),
+      ...(this.saved[channel]?.info ? [this.saved[channel].info!] : [])
+    ]
+    const installed = this.current()
+    return states.some(info => info.critical === true &&
+      (!isBetaVersion(info.version) || channel === 'beta') &&
+      isNewerVersion(info.version, installed) &&
+      !isNewerVersion(info.version, target))
   }
 
   private async checkNow(kind: 'auto' | 'manual', channel: Channel): Promise<AppUpdateStatus> {
@@ -1093,8 +1380,10 @@ export class AppUpdateChecker {
       return this.status()
     }
     const stamp = kind === 'auto' ? this.lastAutoCheck : this.lastManualCheck
-    // Fresh for this kind (≤ 24 h) → answer from the cached result.
-    if (stamp && now - stamp < CHECK_CACHE_TTL) {
+    // Fresh for this kind (≤ 24 h) → answer from the cached result. An offer
+    // whose in-range history was incomplete is retried instead of being treated
+    // as a definitive optional answer for a whole day.
+    if (stamp && now - stamp < CHECK_CACHE_TTL && this.rangeComplete) {
       this.resumeCriticalAutoStart()
       return this.status()
     }
@@ -1102,26 +1391,40 @@ export class AppUpdateChecker {
       this.resumeCriticalAutoStart()
       return this.status()
     }
-    // A failed attempt is retried after a while, not on every click.
-    if (this.failedAt && now - this.failedAt < FAILURE_RETRY) {
+    // A failed attempt is retried after a while, not on every click. An offer
+    // whose mandatory range is still incomplete has not produced a valid
+    // optional answer yet, so it keeps retrying instead of being cached.
+    if (this.failedAt && now - this.failedAt < FAILURE_RETRY && this.rangeComplete) {
       this.resumeCriticalAutoStart()
       return this.status()
     }
 
     try {
       const latest = await fetchLatestRelease(channel)
-      const rejected = !!latest?.version && latest.version === this.rejectedVersion
-      const info = latest && !rejected && isVersionForChannel(latest.version, channel) &&
-        isNewerVersion(latest.version, this.current()) ? latest : null
+      const candidate = latest?.info ?? null
+      const rejected = !!candidate?.version && candidate.version === this.rejectedVersion
+      let info = candidate && !rejected && isVersionForChannel(candidate.version, channel) &&
+        isNewerVersion(candidate.version, this.current()) ? candidate : null
       const error = rejected
-        ? `已回到可启动版本。版本 ${latest!.version} 的完整安装包可在发布页获取。` : undefined
-      this.commitCheck(channel, kind, now, info, error)
+        ? `已回到可启动版本。版本 ${candidate!.version} 的完整安装包可在发布页获取。` : undefined
+      const rangeComplete = info ? latest!.rangeComplete : true
+      // Incomplete history is not evidence against a proof already verified for
+      // this target (or a lower offered version still in range).
+      let criticalInherited = info ? latest!.criticalInherited : false
+      if (info && !latest!.rangeComplete && info.critical !== true &&
+          this.hasMandatoryProof(channel, info.version)) {
+        info = { ...info, critical: true }
+        criticalInherited = true
+      }
+      this.commitCheck(channel, kind, now, info, error, rangeComplete, criticalInherited)
       log(
         `appUpdate: ${kind} ${channel} check → ${
-          info ? `v${info.version} available` : 'up to date'
+          info ? `v${info.version} available${info.critical ? ' (critical)' : ''}` : 'up to date'
         } (current ${this.current()})`
       )
-      if (channel === this.channel && info && this.announced !== info.version) {
+      if (channel === this.channel && info &&
+          (this.announced !== info.version ||
+           (info.critical === true && this.autoStarted !== info.version))) {
         this.announced = info.version
         this.announce(info)
       }
@@ -1158,9 +1461,8 @@ export class AppUpdateChecker {
       return
     }
     if (!info || this.running || info.version === this.rejectedVersion || !SAFE_VERSION.test(info.version) ||
-        !isNewerVersion(info.version, this.current())) return
-    // Beta releases are always the installer-only path and never critical.
-    if (isBetaVersion(info.version) && info.critical) info = { ...info, critical: false }
+        !isNewerVersion(info.version, this.current()) ||
+        !isVersionForChannel(info.version, this.channel)) return
     if (trialBuild) {
       this.simulateFake(info)
       return
@@ -1181,7 +1483,7 @@ export class AppUpdateChecker {
     if (!retry && this.state.phase === 'error') this.criticalRetries = 0
     this.patch({
       version: info.version,
-      critical: info.critical === true,
+      critical: this.criticalAllowed(info),
       retry: this.criticalRetries
     })
     if (info.payloadUrls.length === 0 && info.installerUrls.length === 0) return
@@ -1207,7 +1509,9 @@ export class AppUpdateChecker {
    */
   toggle(): void {
     // 重要更新不可暂停：the only way forward is to let it finish (or retry).
-    if (this.state.critical) return
+    // An inherited Beta flag stops being mandatory once the channel is stable.
+    if (this.state.critical && (this.state.version === null ||
+        !isBetaVersion(this.state.version) || this.channel === 'beta')) return
     const phase = this.state.phase
     if (phase === 'downloading') {
       this.controller?.abort()
@@ -1296,7 +1600,14 @@ export class AppUpdateChecker {
       let useInstaller = completeHost || await needsFullInstaller(info)
       if (!hasVerifiedMetadata(info, useInstaller)) {
         const fresh = await refreshManifest(info.version)
-        info = { ...fresh, critical: beta ? false : info.critical || fresh.critical }
+        // `fresh` never trusts a Beta's own flag; keep an inherited stable
+        // history flag for the verified Beta. A direct stable critical from the
+        // refreshed manifest still wins.
+        info = {
+          ...fresh,
+          critical: (info.critical === true || fresh.critical === true) &&
+            (!beta || this.channel === 'beta')
+        }
         useInstaller = completeHost || await needsFullInstaller(info)
         if (!hasVerifiedMetadata(info, useInstaller)) {
           throw new Error(beta
@@ -1360,7 +1671,7 @@ export class AppUpdateChecker {
         phase: 'done',
         installPercent: 100,
         message: '更新完成，正在重启…',
-        critical: info.critical === true
+        critical: this.criticalAllowed(info)
       })
       app.relaunch({ execPath: launcherEntryPath() })
       app.exit(0)
@@ -1377,11 +1688,11 @@ export class AppUpdateChecker {
           phase: 'error',
           message: '更新文件已准备好，保存失败。请保存后重试。',
           error: message,
-          critical: info.critical === true
+          critical: this.criticalAllowed(info)
         })
         return
       }
-      if (!isBetaVersion(info.version) && info.critical && this.criticalRetries < CRITICAL_MAX_RETRIES) {
+      if (this.criticalAllowed(info) && this.criticalRetries < CRITICAL_MAX_RETRIES) {
         this.criticalRetries += 1
         const attempt = this.criticalRetries
         this.patch({
@@ -1400,9 +1711,9 @@ export class AppUpdateChecker {
       }
       this.patch({
         phase: 'error',
-        message: info.critical ? '重要更新失败，请重试' : '更新失败',
+        message: this.criticalAllowed(info) ? '重要更新失败，请重试' : '更新失败',
         error: message,
-        critical: info.critical === true
+        critical: this.criticalAllowed(info)
       })
     }
   }

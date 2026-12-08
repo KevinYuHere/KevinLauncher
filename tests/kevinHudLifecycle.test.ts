@@ -222,7 +222,11 @@ function launch(
   runtimeKey: string,
   appName: string,
   hudConfig: KevinHudConfig,
-  options: { absorbLauncher?: boolean; launchToken?: number } = {}
+  options: {
+    absorbLauncher?: boolean
+    autoRestoreLauncher?: boolean
+    launchToken?: number
+  } = {}
 ): void {
   const request = test.lifecycle.prepareLaunch({
     runtimeKey,
@@ -232,6 +236,7 @@ function launch(
     fontFamily: `${appName} Sans`,
     appGlass: DEFAULT_GLASS_APPEARANCE,
     absorbLauncher: options.absorbLauncher,
+    autoRestoreLauncher: options.autoRestoreLauncher,
     launchToken: options.launchToken
   })
   expect(request).not.toBeNull()
@@ -331,6 +336,172 @@ describe('KEVIN HUD lifecycle', () => {
     expect(test.window.hideCount).toBe(1)
     expect(test.shell.restoreLauncher).not.toHaveBeenCalled()
     expect(test.lifecycle.getState()).toMatchObject({ phase: 'idle', visible: false })
+    test.lifecycle.dispose()
+  })
+
+  it('auto-restores an absorbed launcher when afterLaunch is none and the real game ends', async () => {
+    const test = harness()
+    test.runtime.set([{ key: 'app-a', confirmed: true, token: 1 }])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: true, launchToken: 1 })
+    await enterPersistentMonitor(test)
+    expect(test.window.visible).toBe(true)
+    expect(test.shell.restoreLauncher).not.toHaveBeenCalled()
+
+    // Runtime removing the verified launch is the healthy game exit.
+    test.runtime.set([])
+    await settle()
+    await test.clock.advance(1)
+    await settle()
+    expect(test.shell.restoreLauncher).toHaveBeenCalledOnce()
+    expect(test.shell.restoreLauncher).toHaveBeenCalledWith(true)
+    test.lifecycle.dispose()
+  })
+
+  it('does not auto-restore a non-absorbing HUD or another afterLaunch action', async () => {
+    const nonAbsorbing = harness()
+    nonAbsorbing.runtime.set([{ key: 'app-a', confirmed: true, token: 1 }])
+    launch(nonAbsorbing, 'app-a', 'Game A', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: false, autoRestoreLauncher: true, launchToken: 1 })
+    await enterPersistentMonitor(nonAbsorbing)
+    nonAbsorbing.runtime.set([])
+    await settle()
+    await nonAbsorbing.clock.advance(1)
+    await settle()
+    expect(nonAbsorbing.shell.restoreLauncher).not.toHaveBeenCalled()
+    nonAbsorbing.lifecycle.dispose()
+
+    const otherAction = harness()
+    otherAction.runtime.set([{ key: 'app-b', confirmed: true, token: 1 }])
+    launch(otherAction, 'app-b', 'Game B', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: false, launchToken: 1 })
+    await enterPersistentMonitor(otherAction)
+    otherAction.runtime.set([])
+    await settle()
+    await otherAction.clock.advance(1)
+    await settle()
+    expect(otherAction.shell.restoreLauncher).not.toHaveBeenCalled()
+    otherAction.lifecycle.dispose()
+
+    const failed = harness()
+    failed.runtime.set([{ key: 'app-c', confirmed: false, starting: true, token: 1 }])
+    launch(failed, 'app-c', 'Game C', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: true, launchToken: 1 })
+    await enterPersistentMonitor(failed)
+    // The unconfirmed wrapper vanished before any real game process existed:
+    // this is a failed launch, not a healthy game exit.
+    failed.runtime.set([{ key: 'app-c', confirmed: false, starting: false, token: 1 }])
+    await settle()
+    await failed.clock.advance(1)
+    await settle()
+    expect(failed.shell.restoreLauncher).not.toHaveBeenCalled()
+    failed.lifecycle.dispose()
+  })
+
+  it('does not auto-restore when the HUD is disabled while the game is still running', async () => {
+    const test = harness()
+    test.runtime.set([{ key: 'app-a', confirmed: true, token: 1 }])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: true, launchToken: 1 })
+    await enterPersistentMonitor(test)
+
+    expect(test.lifecycle.updateLive('app-a', config({
+      enabled: false,
+      restoreLauncher: false
+    }))).toBe(true)
+    await settle()
+    await test.clock.advance(1)
+    await settle()
+    expect(test.shell.restoreLauncher).not.toHaveBeenCalled()
+    test.lifecycle.dispose()
+  })
+
+  it('does not carry an older launch auto-restore into a replacement session', async () => {
+    const test = harness()
+    test.runtime.set([{ key: 'app-a', confirmed: true, token: null }])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: true })
+    await enterPersistentMonitor(test)
+
+    // A newer session of the same app replaces the older one. The replacement
+    // did not capture afterLaunch=none, so it must never inherit the old
+    // session's automatic restore or move focus when it ends.
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: false })
+    await enterPersistentMonitor(test)
+    expect(test.shell.restoreLauncher).not.toHaveBeenCalled()
+
+    test.runtime.set([])
+    await settle()
+    await test.clock.advance(1)
+    await settle()
+    expect(test.shell.restoreLauncher).not.toHaveBeenCalled()
+    test.lifecycle.dispose()
+  })
+
+  it('defers auto restore while a replacement session owns the HUD', async () => {
+    const test = harness()
+    test.runtime.set([
+      { key: 'app-a', confirmed: true, token: 1 },
+      { key: 'app-b', confirmed: true, token: 2 }
+    ])
+    launch(test, 'app-a', 'Game A', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: true, launchToken: 1 })
+    await enterPersistentMonitor(test)
+    launch(test, 'app-b', 'Game B', config({
+      alwaysVisible: true,
+      sampleSeconds: 1,
+      metrics: ['clock'],
+      restoreLauncher: false
+    }), { absorbLauncher: true, autoRestoreLauncher: true, launchToken: 2 })
+    await enterPersistentMonitor(test)
+
+    // The older session ends while the replacement still owns the HUD; it must
+    // not steal focus from the running game.
+    test.runtime.set([{ key: 'app-b', confirmed: true, token: 2 }])
+    await settle()
+    await test.clock.advance(1)
+    await settle()
+    expect(test.shell.restoreLauncher).not.toHaveBeenCalled()
+
+    // The replacement's own healthy exit restores once.
+    test.runtime.set([])
+    await settle()
+    await test.clock.advance(1)
+    await settle()
+    expect(test.shell.restoreLauncher).toHaveBeenCalledOnce()
     test.lifecycle.dispose()
   })
 

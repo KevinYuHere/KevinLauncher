@@ -17,6 +17,7 @@ import {
   resolveLauncherFonts
 } from '@shared/launcherFonts'
 import type {
+  AddonId,
   AppEntry,
   GlassAppearance,
   LauncherFontSelection,
@@ -26,6 +27,7 @@ import type {
 import {
   buildKevinHudValues,
   type KevinHudSessionInfo,
+  type KevinHudWindowProbe,
   type KevinHudWindowRect
 } from './kevinHudMetrics'
 import {
@@ -82,6 +84,19 @@ export const KEVIN_HUD_EXIT_MS = KEVIN_HUD_CLOSE_DELAY_MS
 const GAME_RECT_TIMEOUT_MS = 900
 /** Refresh the game-screen hint at most this often while monitoring. */
 const GAME_HINT_REFRESH_MS = 3_000
+/**
+ * A resident helper already serves FPS/GPU/network samples, so one extra rect
+ * command per second is cheap. Faster ownership sampling makes an alt-tab away
+ * from the game and a return to its fullscreen surface feel immediate instead
+ * of leaving a stale topmost overlay for several seconds.
+ */
+const GAME_HINT_REFRESH_FAST_MS = 1_000
+const HELPER_METRICS: ReadonlySet<KevinHudMetric> = new Set([
+  'fps',
+  'gpu',
+  'download',
+  'upload'
+])
 const MAX_LABEL_LENGTH = 200
 const MAX_RUNTIME_KEY_LENGTH = 180
 const APP_ID = /^[\w-]+$/
@@ -126,7 +141,7 @@ export interface KevinHudAppSource {
    * working; the controller resolves missing per-script fields.
    */
   launcherSettings(): Promise<
-    Partial<Pick<LauncherSettings, 'fontFamily' | 'fontFamilyEn' | 'fontFamilyZh'>>
+    Partial<Pick<LauncherSettings, 'fontFamily' | 'fontFamilyEn' | 'fontFamilyZh' | 'afterLaunch'>>
   >
 }
 
@@ -172,6 +187,15 @@ export interface KevinHudWindowSink {
    * changes its rectangle. It must never create, show, focus or move the HUD.
    */
   assertTopOrder?(repaint?: boolean): void
+  /**
+   * Apply Genshin foreground ownership to the existing native window without
+   * creating, focusing or closing it. `true` repairs a missing surface and
+   * requests bounded top-order recovery; `false` only arms the next recovery
+   * and cancels foreground-specific retries, leaving ordinary visibility and
+   * every other timer untouched. `null` clears a previous state before a fresh
+   * announcement or preview. Other games never request a true/false gate.
+   */
+  setGameForeground?(foreground: boolean | null): void
 }
 
 /** A thin adapter over KevinHudMetricsService. */
@@ -182,6 +206,12 @@ export interface KevinHudMetricsBridge {
   sample?(): Promise<Partial<Record<KevinHudMetric, string | null>>>
   values(): Partial<Record<KevinHudMetric, string | null>>
   targetWindowRect(): Promise<KevinHudWindowRect | null>
+  /**
+   * Geometry plus foreground ownership. Optional so lightweight embedders and
+   * older test bridges keep working; absent means ownership is unknown and the
+   * historical always-on-top behavior is preserved.
+   */
+  targetWindowProbe?(): Promise<KevinHudWindowProbe>
   stop(): Promise<void>
 }
 
@@ -247,9 +277,16 @@ export interface KevinHudPreparedTicket {
   windowId: number
   appId: string
   appName: string
+  /** Explicit game binding; only a bound Genshin HUD follows foreground. */
+  addonId: AddonId | null
   config: KevinHudConfig
   /** Snapshot of the normalized per-app absorption switch. */
   absorbLauncher: boolean
+  /**
+   * Snapshot of the effective launcher `afterLaunch` choice. It is captured
+   * with the committed launch and is never changed by live HUD settings.
+   */
+  autoRestoreLauncher: boolean
   iconUrl: string | null
   fontFamily: string | null
   launcherFonts: LauncherFontSelection
@@ -268,6 +305,12 @@ export interface KevinHudPreparedTicket {
 interface LiveHudSession {
   ticket: KevinHudPreparedTicket
   sequence: number
+  /**
+   * Runtime may not have discovered the real game PID yet when the game first
+   * takes the foreground. Until ownership has been observed once, a false
+   * reading is not evidence that the user switched to another application.
+   */
+  foregroundSeen: boolean
 }
 
 function positiveInt(value: unknown): value is number {
@@ -532,9 +575,12 @@ export class KevinHudController {
       },
       shell: {
         waitForMainWindowCollapse: () => this.prepareInitialView(),
-        restoreLauncher: () => {
-          // Lifecycle only asks for this for an absorbed session with
-          // restoreLauncher enabled. Clear the ownership marker before showing.
+        restoreLauncher: (auto) => {
+          // The automatic afterLaunch=none path may only bring back a launcher
+          // that this controller actually absorbed. The opt-in restore option
+          // keeps its historical behavior even when the launcher was already
+          // hidden before the game started.
+          if (auto && !this.launcherAbsorbed) return
           this.launcherAbsorbed = false
           this.options.shell.showMainWindow()
         }
@@ -579,6 +625,7 @@ export class KevinHudController {
       runtimeKey: appId,
       appId,
       appName: app.name,
+      addonId: app.addonId ?? null,
       config: app.kevinHud,
       iconFile: app.iconFile,
       glass: app.glass,
@@ -634,6 +681,7 @@ export class KevinHudController {
       runtimeKey,
       appId: owner.id,
       appName: linked.name || owner.name,
+      addonId: owner.addonId ?? null,
       config: owner.kevinHud,
       iconFile: owner.iconFile,
       glass: owner.glass,
@@ -878,6 +926,9 @@ export class KevinHudController {
           : null
         const hintKey = displayHintKey(hint)
         try {
+          // A fresh announcement or settings preview owns the surface again;
+          // any previous game-foreground gate must not keep a new view hidden.
+          this.options.windowSink.setGameForeground?.(null)
           const result = await this.options.windowSink.display(enriched, hint)
           if (
             result === null &&
@@ -1113,6 +1164,9 @@ export class KevinHudController {
     if (this.disposed || !this.live.has(runtimeKey)) return false
     const state = this.lifecycle.getState()
     if (state.preview || state.locked || state.suspended || !state.visible) return false
+    // A hotkey-hidden HUD belongs to the user; foreground recovery and geometry
+    // recovery must not bring it back while the game is still running.
+    if (state.hotkeyHidden) return false
     if (state.phase !== 'monitor' || state.runtimeKey !== runtimeKey) return false
     if (this.options.windowSink.isOpen && !this.options.windowSink.isOpen()) return false
     return true
@@ -1127,6 +1181,42 @@ export class KevinHudController {
     }
   }
 
+  /**
+   * Only the explicitly bound Genshin app follows foreground ownership. Other
+   * games keep their historical always-on-top behavior, geometry cadence and
+   * foreground visibility, so switching applications never hides their HUD.
+   */
+  private isGenshinSession(session: LiveHudSession): boolean {
+    return session.ticket.addonId === 'genshin'
+  }
+
+  private gameHintRefreshMs(session: LiveHudSession): number {
+    // A resident helper already samples these metrics once a second; reusing it
+    // for ownership costs one short rect command. Local-only metrics avoid a
+    // per-second transient helper process and keep the slower geometry cadence.
+    // The cadence is shared with every game; only the foreground recovery above
+    // is scoped to Genshin.
+    return session.ticket.config.metrics.some((metric) => HELPER_METRICS.has(metric))
+      ? GAME_HINT_REFRESH_FAST_MS
+      : GAME_HINT_REFRESH_MS
+  }
+
+  /**
+   * Apply the native helper's foreground ownership fact for the bound Genshin
+   * HUD. `true` repairs a genuinely missing overlay without activation and asks
+   * for a bounded top-order/compositor recovery; `false` only arms the next
+   * recovery and cancels foreground-specific retries, so the HUD keeps the same
+   * ordinary visibility it has while another application is focused. Unknown
+   * ownership (old helper) keeps the historical always-on-top behavior.
+   */
+  private applyGameForeground(gameForeground: boolean): void {
+    try {
+      this.options.windowSink.setGameForeground?.(gameForeground)
+    } catch (error) {
+      this.report(`could not apply HUD foreground ownership (${this.errorText(error)})`)
+    }
+  }
+
   private async refreshGameHint(
     runtimeKey: string,
     session: LiveHudSession
@@ -1135,21 +1225,43 @@ export class KevinHudController {
     const metrics = this.metrics
     const now = this.clock.now()
     const last = this.hintRefreshAt.get(runtimeKey)
-    if (last !== undefined && now - last < GAME_HINT_REFRESH_MS) return
+    if (last !== undefined && now - last < this.gameHintRefreshMs(session)) return
     this.hintRefreshAt.set(runtimeKey, now)
 
-    let measured: KevinHudWindowRect | null = null
+    const genshin = this.isGenshinSession(session)
+    let probe: KevinHudWindowProbe = { rect: null, foreground: null }
     try {
-      measured = await metrics.targetWindowRect()
+      if (genshin && metrics.targetWindowProbe) {
+        probe = await metrics.targetWindowProbe()
+      } else {
+        // Other games keep their rectangle-only probe and never receive a
+        // foreground gate. A bridge without the combined probe (old helper or
+        // lightweight embedder) also falls back to unknown ownership.
+        probe = { rect: await metrics.targetWindowRect(), foreground: null }
+      }
     } catch (error) {
       this.report(`could not refresh the game window rect (${this.errorText(error)})`)
       return
     }
     if (!this.canRefreshGameWindow(runtimeKey, session)) return
-    const rect = measuredGameRect(measured)
+    const rect = measuredGameRect(probe.rect)
     const key = gameWindowKey(rect)
     const previous = this.gameWindowKeys.get(runtimeKey)
     this.gameWindowKeys.set(runtimeKey, key)
+
+    // Foreground ownership is independent of geometry: a minimized or covered
+    // game may report no visible rect while another app owns the screen. Apply
+    // it before the placement early-returns, and only for the bound Genshin HUD.
+    // A loss reaches the window only after a gain was observed; it never hides
+    // or disables the surface, it only arms the next reacquisition.
+    if (genshin) {
+      if (probe.foreground === true) {
+        session.foregroundSeen = true
+        this.applyGameForeground(true)
+      } else if (probe.foreground === false && session.foregroundSeen) {
+        this.applyGameForeground(false)
+      }
+    }
 
     // The game-screen placement follows a real rectangle. A minimized/hidden
     // window keeps the last known hint (and the normal primary fallback).
@@ -1173,6 +1285,7 @@ export class KevinHudController {
     runtimeKey: string
     appId: string
     appName: string
+    addonId: AddonId | null
     config: unknown
     iconFile: unknown
     glass: unknown
@@ -1191,6 +1304,11 @@ export class KevinHudController {
     const absorbLauncher = config.absorbLauncher
     const settings = await this.options.appSource.launcherSettings().catch(() => null)
     const launcherFonts = resolveLauncherFonts(settings ?? {})
+    // `afterLaunch` is a launcher-wide setting. Snapshot it with this launch so
+    // a later live HUD edit or a settings change at game exit cannot alter the
+    // restore decision. Missing (lightweight embedders) keeps the opt-in path.
+    const autoRestoreLauncher =
+      absorbLauncher && settings?.afterLaunch === 'none'
     const request = this.lifecycle.prepareLaunch({
       runtimeKey: input.runtimeKey,
       appName: cleanLabel(input.appName, '应用'),
@@ -1202,7 +1320,8 @@ export class KevinHudController {
       nativeBrand:input.nativeBrand,
       appParams:input.appParams,
       launchToken:input.launchToken,
-      absorbLauncher
+      absorbLauncher,
+      autoRestoreLauncher
     })
     if (!request) return null
     const createdAt = this.clock.now()
@@ -1213,8 +1332,10 @@ export class KevinHudController {
       windowId: input.windowId,
       appId: input.appId,
       appName: request.appName,
+      addonId: input.addonId,
       config,
       absorbLauncher,
+      autoRestoreLauncher,
       iconUrl: iconUrlForFile(input.iconFile),
       fontFamily: normalizeLauncherFontFamily(settings?.fontFamily),
       launcherFonts,
@@ -1277,7 +1398,11 @@ export class KevinHudController {
     this.hintRefreshAt.delete(ticket.runtimeKey)
     this.gameWindowKeys.delete(ticket.runtimeKey)
     this.runtimePidKeys.set(ticket.runtimeKey, runtimePidKey(runtimeEntry))
-    const session: LiveHudSession = { ticket, sequence: ++this.nextSequence }
+    const session: LiveHudSession = {
+      ticket,
+      sequence: ++this.nextSequence,
+      foregroundSeen: false
+    }
     this.live.set(ticket.runtimeKey, session)
     this.reducedMotion.set(ticket.runtimeKey, reducedMotion)
     this.watchMainWindow(ticket.mainWindow)
@@ -1749,6 +1874,7 @@ export async function createKevinHudController(
     sample: () => metricsService.sampleOnce(),
     values: () => metricsService.frame('monitor').values,
     targetWindowRect: () => metricsService.getTargetWindowRect(),
+    targetWindowProbe: () => metricsService.getTargetWindowProbe(),
     stop: () => metricsService.stop()
   }
   const appSource: KevinHudAppSource = {

@@ -112,6 +112,17 @@ describe('read-only discovery on arbitrary mounted roots', () => {
     expect(result.candidates.map(c=>c.game).sort()).toEqual([...ADDON_IDS,'genshin','starrail','endfield'].sort())
     expect(result.candidates.find(c=>c.installDirectory === tool)).toMatchObject({suggestedGameDirectory:game})
     expect(result.candidates.find(c=>c.installDirectory === endfield)).toMatchObject({edition:'官服',launch:{targetPath:join(hyper,'Launcher.exe')}})
+    const nteBin = join(nte, 'Client', 'WindowsNoEditor', 'HT', 'Binaries', 'Win64')
+    expect(result.candidates.find(c=>c.game === 'nte')).toMatchObject({
+      installDirectory: nte,
+      launch: {
+        targetPath: join(nteBin, 'HTGame.exe'),
+        arguments: '',
+        workingDirectory: nteBin,
+        runAsAdmin: true
+      },
+      monitorProcessNames: ['HTGame.exe']
+    })
     const standalone = result.candidates.find(c=>c.installDirectory === bili)!
     expect(standalone.edition).toBe('B 服')
     expect(discoveredGameToNewApp(standalone).launchMethods[0].targetPath).toBe('')

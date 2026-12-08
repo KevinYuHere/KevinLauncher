@@ -3009,7 +3009,7 @@ export default function KevinHudSettings({
             name="退出后恢复启动器"
             desc={
               draft.absorbLauncher
-                ? 'HUD 关闭或游戏退出后，把收起的启动器窗口找回来'
+                ? 'HUD 关闭或游戏退出后，把收起的启动器窗口找回来；启动器「启动应用后」为「无操作」时，游戏退出会始终自动恢复'
                 : '已关闭「吸入启动器」，启动器会留在窗口，无需恢复'
             }
             checked={draft.restoreLauncher}

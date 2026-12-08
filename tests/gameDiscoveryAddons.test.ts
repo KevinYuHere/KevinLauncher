@@ -99,20 +99,24 @@ describe('new game layouts', () => {
     })
 
     const nteCandidate = result.candidates[2]
+    const nteGame = join(nte, 'Client', 'WindowsNoEditor', 'HT', 'Binaries', 'Win64')
     expect(nteCandidate).toMatchObject({
       installDirectory: nte,
-      executablePath: join(nte, 'Client', 'WindowsNoEditor', 'HT', 'Binaries', 'Win64', 'HTGame.exe'),
+      executablePath: join(nteGame, 'HTGame.exe'),
       marker: 'NTELauncher.exe + HTGame.exe',
-      launchName: '异环启动器',
       launch: {
-        targetPath: join(nte, 'NTELauncher.exe'),
+        targetPath: join(nteGame, 'HTGame.exe'),
         arguments: '',
-        workingDirectory: nte,
+        workingDirectory: nteGame,
         runAsAdmin: true
       },
       monitorProcessNames: ['HTGame.exe'],
       suggestedScreenshotDirectory: join(profile, 'Pictures', 'NevernessToEverness')
     })
+    // The launcher is still the required detection/registration marker, but it
+    // must never be offered as the default launch target or launcher label.
+    expect(nteCandidate.launchName).toBeUndefined()
+    expect(nteCandidate.launch?.targetPath).not.toBe(join(nte, 'NTELauncher.exe'))
 
     expect(discoveredGameToNewApp(endfieldCandidate)).toMatchObject({
       name: '明日方舟：终末地',
@@ -127,15 +131,19 @@ describe('new game layouts', () => {
       }],
       monitorProcessNames: ['Endfield.exe']
     })
-    expect(discoveredGameToNewApp(nteCandidate)).toMatchObject({
+    const nteApp = discoveredGameToNewApp(nteCandidate)
+    expect(nteApp).toMatchObject({
       addonId: 'nte',
       gameDirectory: nte,
       launchMethods: [{
-        name: '异环启动器',
-        targetPath: join(nte, 'NTELauncher.exe')
+        targetPath: join(nteGame, 'HTGame.exe'),
+        arguments: '',
+        workingDirectory: nteGame,
+        runAsAdmin: true
       }],
       monitorProcessNames: ['HTGame.exe']
     })
+    expect(nteApp.launchMethods[0]).not.toHaveProperty('name')
     // Discovery may suggest a screenshot folder, but the add payload must not
     // carry an unauthorised directory into config.
     expect(discoveredGameToNewApp(endfieldCandidate)).not.toHaveProperty('screenshotDirectory')

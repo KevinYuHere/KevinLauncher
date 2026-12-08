@@ -17,15 +17,58 @@ import {
   type NteFileEntry,
   type NteTarget
 } from '../src/main/update/nteProtocol'
-import { nteCachePath } from '../src/main/update/nteInstall'
+import { nteCachePath, loadNteState, NTE_SDK_DIR } from '../src/main/update/nteInstall'
 import {
   createNteCommit,
   finishNteCommit,
   readNteCommitJournal
 } from '../src/main/update/nteCommit'
-import { getNteUpdateInfo } from '../src/main/update/nteUpdate'
+import { getNteUpdateInfo, runNteUpdate } from '../src/main/update/nteUpdate'
 import { downloadNteBlocks, downloadNteRange } from '../src/main/update/nteDownload'
 import { parseXml } from '../src/main/update/nteXml'
+import { ProcessTree } from '../src/main/services/processTree'
+import type { NativeGameUpdateContext } from '../src/main/update/nativeGameUpdate'
+import type { AppEntry, UpdateStatus } from '../src/shared/types'
+
+/**
+ * Test-only network seam at the shared NTE downloader boundary. Metadata still
+ * goes through the real `fetch` stub and every cache byte is hashed by the real
+ * transfer executor; only the HTTP transfer into the cache is supplied by the
+ * fixture. This lets the update entrypoint run without touching official hosts.
+ */
+const transferNetwork = vi.hoisted(() => ({
+  entries: new Map<string, Buffer>(),
+  calls: [] as string[],
+  fail: false
+}))
+
+vi.mock('../src/main/update/nteDownload', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/main/update/nteDownload')>()
+  return {
+    ...actual,
+    downloadNteEntry: async (
+      root: string,
+      entry: { md5: string; size: number },
+      _roots: readonly string[],
+      _branch: string,
+      signal: AbortSignal
+    ) => {
+      signal.throwIfAborted()
+      const md5 = entry.md5.toLowerCase()
+      transferNetwork.calls.push(md5)
+      if (transferNetwork.fail) throw new Error(`test network disabled for ${md5}.${entry.size}`)
+      const data = transferNetwork.entries.get(md5)
+      if (!data || data.length !== entry.size) throw new Error('没有测试下载数据：' + md5)
+      const { promises: fsp } = await import('node:fs')
+      const { dirname, join } = await import('node:path')
+      const dest = join(root, '.kl-nte', 'cache', `${md5}.${entry.size}`)
+      await fsp.mkdir(dirname(dest), { recursive: true })
+      const part = dest + '.part'
+      await fsp.writeFile(part, data)
+      await fsp.rename(part, dest)
+    }
+  }
+})
 
 const tempRoots: string[] = []
 const servers: Server[] = []
@@ -37,6 +80,9 @@ async function tempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  transferNetwork.entries.clear()
+  transferNetwork.calls.length = 0
+  transferNetwork.fail = false
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))))
@@ -54,6 +100,56 @@ function crc32(data: Buffer): number {
     for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
   }
   return (value ^ 0xffffffff) >>> 0
+}
+
+/**
+ * HDiff's packed integer is big-endian: the first group has (7 - tagBits)
+ * significant bits, every following group has 7. The high bit of each
+ * non-final byte (bit 7 - tagBits of the first byte) continues the value.
+ */
+function hdiffTagged(value: number, tag: number, bits: number): number[] {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error('invalid HDIFF integer')
+  const lowBits = 7 - bits
+  const lowMask = (1 << lowBits) - 1
+  const tail: number[] = []
+  let remaining = value
+  while (remaining > lowMask) {
+    tail.unshift(remaining & 0x7f)
+    remaining = Math.floor(remaining / 128)
+  }
+  const out = [remaining, ...tail]
+  for (let index = 0; index < out.length - 1; index++) out[index] |= 1 << lowBits
+  out[0] |= tag << (8 - bits)
+  return out
+}
+
+function hdiffVarint(value: number): number[] {
+  return hdiffTagged(value, 0, 0)
+}
+
+/**
+ * Minimal uncompressed HDIFF13 fixture: one cover copies the entire old file,
+ * then a literal tail is appended. hpatchz accepts this format and the fixture
+ * stays small enough that tests do not need a real game asset.
+ */
+function makeHdiff(oldData: Buffer, tail: Buffer): Buffer {
+  if (oldData.length === 0 || tail.length === 0) throw new Error('empty HDIFF fixture')
+  const targetSize = oldData.length + tail.length
+  const covers = Buffer.from([
+    ...hdiffTagged(0, 0, 1), // old position delta from 0
+    ...hdiffVarint(0), // literal bytes before the cover
+    ...hdiffVarint(oldData.length) // bytes copied from the old file
+  ])
+  const controls = Buffer.from([
+    ...hdiffTagged(oldData.length - 1, 0, 2), // add zero to the copied bytes
+    ...hdiffTagged(tail.length - 1, 0, 2) // skip the literal tail
+  ])
+  const header: number[] = [...Buffer.from('HDIFF13&\0', 'binary')]
+  for (const value of [targetSize, oldData.length, 1]) header.push(...hdiffVarint(value))
+  for (const size of [covers.length, controls.length, 0, tail.length]) {
+    header.push(...hdiffVarint(size), 0)
+  }
+  return Buffer.concat([Buffer.from(header), covers, controls, tail])
 }
 
 /** Minimal stored ZIP writer used only by the offline fixtures. */
@@ -150,6 +246,8 @@ interface Fixture {
   manifestXml: string
   releaseXml: string
   target: Buffer
+  preManifestXml?: string
+  preTarget?: Buffer
   urls: Map<string, Buffer>
 }
 
@@ -223,6 +321,8 @@ async function fixture(options: { pre?: boolean } = {}): Promise<Fixture> {
     patcherZip()
   )
   const base = addBaseUrls(urls, '1.5.14')
+  let preManifestXml: string | undefined
+  let preTarget: Buffer | undefined
   if (options.pre) {
     const preVersion = '1.6.0'
     const preData = Buffer.from('preload content', 'utf8')
@@ -230,6 +330,8 @@ async function fixture(options: { pre?: boolean } = {}): Promise<Fixture> {
       path: 'Client/WindowsNoEditor/HT/Content/Test/pre.bin',
       data: preData
     }])
+    preManifestXml = preManifest
+    preTarget = preData
     const preDiff = patchListXml()
     const preListHash = md5(Buffer.from(preManifest, 'utf8'))
     const preDiffHash = md5(Buffer.from(preDiff, 'utf8'))
@@ -254,7 +356,120 @@ async function fixture(options: { pre?: boolean } = {}): Promise<Fixture> {
     manifestXml: base.manifestXml,
     releaseXml: urls.get('https://yhcdn1.wmupd.com/clientRes/PC_150/Version/Windows/config.xml')!.toString('utf8'),
     target: base.targetData,
+    preManifestXml,
+    preTarget,
     urls
+  }
+}
+
+interface DiffFixtureFile {
+  path: string
+  oldData: Buffer
+  targetData: Buffer
+  patchData: Buffer
+}
+
+interface DiffFixture {
+  root: string
+  files: DiffFixtureFile[]
+  urls: Map<string, Buffer>
+  listHash: string
+  diffHash: string
+  switchToFormal: () => void
+}
+
+/**
+ * Current installation 1.5.13 -> advertised pre-download 1.6.0 backed by an
+ * authenticated lastdiff edge for every changed file. The same 1.6.0 manifest
+ * later becomes the formal release, so a completed preload can be applied
+ * without downloading a second time.
+ */
+async function diffFixture(fileCount = 1, options: { invalidPatch?: boolean } = {}): Promise<DiffFixture> {
+  const root = await tempDir()
+  await makeGame(root, '1.5.13')
+  const files: DiffFixtureFile[] = []
+  for (let index = 0; index < fileCount; index++) {
+    const path = `Client/WindowsNoEditor/HT/Content/Test/diff-${index}.bin`
+    const seed = 17 + index * 23
+    const oldData = Buffer.from(Array.from({ length: 480 + index * 64 }, (_, position) => (position * seed + 3) % 256))
+    const tail = Buffer.from(`official authenticated tail ${index} `.repeat(7), 'utf8')
+    const targetData = Buffer.concat([oldData, tail])
+    const patchData = options.invalidPatch
+      // Its official md5/size are still authenticated by lastdiff, but hpatchz
+      // will reject the payload. The executor must then use the full target.
+      ? Buffer.from(`not a valid HDIFF13 payload ${index} `.repeat(5), 'utf8')
+      : makeHdiff(oldData, tail)
+    files.push({ path, oldData, targetData, patchData })
+    const live = join(root, ...path.split('/'))
+    await fs.mkdir(dirname(live), { recursive: true })
+    await fs.writeFile(live, oldData)
+  }
+
+  const localManifest = resListXml('1.5.13', files.map((file) => ({ path: file.path, data: file.oldData })))
+  await fs.writeFile(
+    join(root, ...NTE_SDK_DIR.split('/'), 'ResList.xml'),
+    encodeNteResList(localManifest, '1289')
+  )
+  const targetManifest = resListXml('1.6.0', files.map((file) => ({ path: file.path, data: file.targetData })))
+  const patchXml = `<?xml version="1.0" ?>\n<PatchList>\n` +
+    files.map((file) =>
+      `<Patch oldfile="${md5(file.oldData)}.${file.oldData.length}" ` +
+      `newfile="${md5(file.targetData)}.${file.targetData.length}" ` +
+      `patch="${md5(file.patchData)}.${file.patchData.length}" v="cce879"/>`
+    ).join('\n') + '\n</PatchList>'
+  const listHash = md5(Buffer.from(targetManifest, 'utf8'))
+  const diffHash = md5(Buffer.from(patchXml, 'utf8'))
+  const listZip = zipStore([
+    { name: 'ResList.bin', data: encodeNteResList(targetManifest, '1289') },
+    { name: 'lastdiff.bin', data: encodeNteResList(patchXml, '1289') }
+  ])
+
+  const urls = new Map<string, Buffer>()
+  urls.set('https://yhcdn1.wmupd.com/hd/publish_ob/launcher/Version.ini', Buffer.from(
+    '[VERSION]\nVersion=1.0.7.1102\nFileListURL=https://yhcdn1.wmupd.com/hd/publish_ob/launcher/1.0.7.1102_1/AllFiles.xml\n\n[UPDATEINFO]\n',
+    'utf8'
+  ))
+  const patcher = Buffer.from(patcherJson(), 'utf8')
+  const allFiles = `<?xml version="1.0" encoding="UTF-8"?>\n<All_Files>\n` +
+    `<File Checksum="${md5(patcher)}" Path="/ResFilesM/1289/PatcherConfig/PatcherConfig.json" Size="${patcher.length}" ZipChecksum="${md5(patcherZip())}" ZipSize="${patcherZip().length}" />\n` +
+    `</All_Files>`
+  urls.set('https://yhcdn1.wmupd.com/hd/publish_ob/launcher/1.0.7.1102_1/AllFiles.xml', Buffer.from(allFiles, 'utf8'))
+  urls.set(
+    'https://yhcdn1.wmupd.com/hd/publish_ob/launcher/1.0.7.1102_1/ResFilesM/1289/PatcherConfig/PatcherConfig.json.zip',
+    patcherZip()
+  )
+  urls.set('https://yhcdn1.wmupd.com/clientRes/PC_150/Version/Windows/config.xml', Buffer.from(
+    releaseXml('1.5.13', md5('base-list'), md5('base-diff'), { branch: 'PC_160', version: '1.6.0' }),
+    'utf8'
+  ))
+  urls.set('https://yhcdn1.wmupd.com/clientRes/PC_160/Version/Windows/config.xml', Buffer.from(
+    releaseXml('1.6.0', listHash, diffHash),
+    'utf8'
+  ))
+  urls.set(
+    'https://yhcdn1.wmupd.com/clientRes/PC_160/Version/Windows/version/1.6.0/ResList.bin.zip',
+    listZip
+  )
+  urls.set(
+    'https://yhcdn1.wmupd.com/clientRes/PC_150/Version/Windows/version/1.6.0/ResList.bin.zip',
+    listZip
+  )
+  for (const file of files) {
+    transferNetwork.entries.set(md5(file.patchData), file.patchData)
+    transferNetwork.entries.set(md5(file.targetData), file.targetData)
+  }
+  return {
+    root,
+    files,
+    urls,
+    listHash,
+    diffHash,
+    switchToFormal: () => {
+      urls.set('https://yhcdn1.wmupd.com/clientRes/PC_150/Version/Windows/config.xml', Buffer.from(
+        releaseXml('1.6.0', listHash, diffHash),
+        'utf8'
+      ))
+    }
   }
 }
 
@@ -271,6 +486,49 @@ function stubFetch(urls: Map<string, Buffer>): void {
       }
     })
   }))
+}
+
+function updateContext(
+  directory: string,
+  mode: 'update' | 'preDownload',
+  progress: Partial<UpdateStatus>[] = [],
+  signal = new AbortController().signal
+): NativeGameUpdateContext {
+  return {
+    directory,
+    userData: join(directory, 'user'),
+    mode,
+    signal,
+    onProgress: (status) => progress.push(status),
+    entry: { addonId: 'nte' } as unknown as AppEntry
+  }
+}
+
+/** Place verified target bytes in the content cache so no resource host is needed. */
+async function seedTargetCache(root: string, manifestXml: string, version: string, data: Buffer): Promise<NteFileEntry> {
+  const entry = parseNteResList(manifestXml, version).files[0]
+  const cache = nteCachePath(root, entry.md5, entry.size)
+  await fs.mkdir(dirname(cache), { recursive: true })
+  await fs.writeFile(cache, data)
+  return entry
+}
+
+function assertCheckingMonotonic(progress: Partial<UpdateStatus>[]): void {
+  const checking = progress.filter((status) => status.phase === 'checking')
+  expect(checking.length).toBeGreaterThan(0)
+  expect(checking[0].progress).toBe(0)
+  expect(checking.at(-1)?.progress).toBe(1)
+  for (let index = 1; index < checking.length; index++) {
+    expect(checking[index].progress ?? 0).toBeGreaterThanOrEqual(checking[index - 1].progress ?? 0)
+  }
+  expect(progress.some((status) => status.phase === 'downloading')).toBe(true)
+}
+
+function assertDownloadingMonotonic(progress: Partial<UpdateStatus>[]): void {
+  const downloading = progress.filter((status) => status.phase === 'downloading')
+  for (let index = 1; index < downloading.length; index++) {
+    expect(downloading[index].progress ?? 0).toBeGreaterThanOrEqual(downloading[index - 1].progress ?? 0)
+  }
 }
 
 describe('NTE protocol validation', () => {
@@ -355,6 +613,291 @@ describe('NTE update check', () => {
     const info = await getNteUpdateInfo(root, new AbortController().signal)
     expect(info.supported).toBe(false)
     expect(info.message).toContain('HTGame.exe')
+  })
+})
+
+describe('NTE update and pre-download execution', () => {
+  it('runs an ordinary update from verified cache content and keeps checking progress monotonic', async () => {
+    const data = await fixture()
+    stubFetch(data.urls)
+    const entry = await seedTargetCache(data.root, data.manifestXml, '1.5.14', data.target)
+    // Leave no `.verified` marker: this is the old-cache path and must hash the
+    // full-target cache rather than trust a previous record.
+    await fs.rm(nteCachePath(data.root, entry.md5, entry.size) + '.verified', { force: true })
+    transferNetwork.fail = true
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+
+    const progress: Partial<UpdateStatus>[] = []
+    await runNteUpdate(updateContext(data.root, 'update', progress))
+
+    expect(transferNetwork.calls).toEqual([])
+    assertCheckingMonotonic(progress)
+    expect(await fs.readFile(join(data.root, ...entry.path.split('/')))).toEqual(data.target)
+    const config = await fs.readFile(join(data.root, ...NTE_SDK_DIR.split('/'), 'config.xml'), 'utf8')
+    expect(config).toContain('<ResVersion>1.5.14</ResVersion>')
+    expect(await readNteCommitJournal(data.root)).toBeNull()
+  })
+
+  it('fills the cache for a pre-download without publishing game files', async () => {
+    const data = await fixture({ pre: true })
+    stubFetch(data.urls)
+    expect(data.preManifestXml).toBeTruthy()
+    expect(data.preTarget).toBeTruthy()
+    const entry = await seedTargetCache(data.root, data.preManifestXml!, '1.6.0', data.preTarget!)
+    await fs.rm(nteCachePath(data.root, entry.md5, entry.size) + '.verified', { force: true })
+    transferNetwork.fail = true
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+
+    const progress: Partial<UpdateStatus>[] = []
+    await runNteUpdate(updateContext(data.root, 'preDownload', progress))
+
+    expect(transferNetwork.calls).toEqual([])
+    assertCheckingMonotonic(progress)
+    const state = await loadNteState(data.root)
+    expect(state.state.predownload?.version).toBe('1.6.0')
+    expect(await fs.readFile(nteCachePath(data.root, entry.md5, entry.size))).toEqual(data.preTarget)
+    await expect(fs.stat(join(data.root, ...entry.path.split('/')))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readNteCommitJournal(data.root)).toBeNull()
+  })
+})
+
+describe('NTE diff-backed preload and formal reuse', () => {
+  it('preloads the authenticated patch, writes no live file, then applies it formally without network', async () => {
+    const data = await diffFixture()
+    stubFetch(data.urls)
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+    const file = data.files[0]
+    const live = join(data.root, ...file.path.split('/'))
+    const before = await fs.stat(live)
+
+    const preProgress: Partial<UpdateStatus>[] = []
+    await runNteUpdate(updateContext(data.root, 'preDownload', preProgress))
+
+    expect(transferNetwork.calls).toEqual([md5(file.patchData)])
+    expect(await fs.readFile(live)).toEqual(file.oldData)
+    expect((await fs.stat(live)).mtimeMs).toBe(before.mtimeMs)
+    expect(await readNteCommitJournal(data.root)).toBeNull()
+    const state = await loadNteState(data.root)
+    expect(state.state.predownload?.version).toBe('1.6.0')
+    const patchCache = nteCachePath(data.root, md5(file.patchData), file.patchData.length)
+    expect(await fs.readFile(patchCache)).toEqual(file.patchData)
+    const targetCache = nteCachePath(data.root, md5(file.targetData), file.targetData.length)
+    await expect(fs.stat(targetCache)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    const detail = await getNteUpdateInfo(data.root, new AbortController().signal, {
+      detail: true,
+      fresh: true
+    })
+    expect(detail.preDownloadFinished).toBe(true)
+    expect(detail.preDownloadRemainingBytes).toBe(0)
+
+    data.switchToFormal()
+    stubFetch(data.urls)
+    const formalDetail = await getNteUpdateInfo(data.root, new AbortController().signal, {
+      detail: true,
+      fresh: true
+    })
+    expect(formalDetail.mainSizeBytes).toBe(file.targetData.length)
+    expect(formalDetail.mainRemainingBytes).toBe(0)
+    transferNetwork.calls.length = 0
+    transferNetwork.fail = true
+    const updateProgress: Partial<UpdateStatus>[] = []
+    await runNteUpdate(updateContext(data.root, 'update', updateProgress))
+
+    expect(transferNetwork.calls).toEqual([])
+    assertDownloadingMonotonic(updateProgress)
+    expect(await fs.readFile(live)).toEqual(file.targetData)
+    expect(await readNteCommitJournal(data.root)).toBeNull()
+    const config = await fs.readFile(join(data.root, ...NTE_SDK_DIR.split('/'), 'config.xml'), 'utf8')
+    expect(config).toContain('<ResVersion>1.6.0</ResVersion>')
+    expect((await loadNteState(data.root)).state.predownload).toBeNull()
+    // The final status keeps the actual transfer counters (zero new bytes for a
+    // fully preloaded patch) instead of claiming the whole target was downloaded.
+    const finalStatus = updateProgress.at(-1)
+    expect(finalStatus?.phase).toBe('extracting')
+    expect(finalStatus?.progress).toBe(1)
+    expect(finalStatus?.downloadedBytes).toBe(0)
+    expect(finalStatus?.totalBytes).toBe(0)
+  })
+
+  it('prefers an intact full-target cache over fetching a missing preload patch', async () => {
+    const data = await diffFixture()
+    stubFetch(data.urls)
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+    const file = data.files[0]
+    const targetCache = nteCachePath(data.root, md5(file.targetData), file.targetData.length)
+    await fs.mkdir(dirname(targetCache), { recursive: true })
+    await fs.writeFile(targetCache, file.targetData)
+    const cachedStat = await fs.stat(targetCache)
+    await fs.writeFile(targetCache + '.verified', JSON.stringify({
+      schema: 1,
+      md5: md5(file.targetData),
+      size: file.targetData.length,
+      mtimeMs: cachedStat.mtimeMs,
+      ctimeMs: cachedStat.ctimeMs,
+      ino: String(cachedStat.ino)
+    }))
+
+    transferNetwork.calls.length = 0
+    transferNetwork.fail = true
+    await runNteUpdate(updateContext(data.root, 'preDownload'))
+
+    // The complete target is authoritative: no patch transfer was attempted.
+    expect(transferNetwork.calls).toEqual([])
+    expect((await loadNteState(data.root)).state.predownload?.version).toBe('1.6.0')
+    const detail = await getNteUpdateInfo(data.root, new AbortController().signal, {
+      detail: true,
+      fresh: true
+    })
+    expect(detail.preDownloadFinished).toBe(true)
+    expect(detail.preDownloadRemainingBytes).toBe(0)
+
+    data.switchToFormal()
+    stubFetch(data.urls)
+    transferNetwork.calls.length = 0
+    await runNteUpdate(updateContext(data.root, 'update'))
+    expect(transferNetwork.calls).toEqual([])
+    expect(await fs.readFile(join(data.root, ...file.path.split('/')))).toEqual(file.targetData)
+  })
+
+  it('does not treat a corrupt same-size cache or a stale marker as ready in detailed checks', async () => {
+    const data = await fixture({ pre: true })
+    stubFetch(data.urls)
+    const entry = await seedTargetCache(data.root, data.preManifestXml!, '1.6.0', data.preTarget!)
+    const cache = nteCachePath(data.root, entry.md5, entry.size)
+    await fs.writeFile(cache, Buffer.alloc(entry.size, 0x5a))
+    const stat = await fs.stat(cache)
+    // A structurally valid marker that no longer matches the bytes must not
+    // authorize readiness; the detailed check hashes and stays read-only.
+    const marker = JSON.stringify({
+      schema: 1,
+      md5: entry.md5,
+      size: entry.size,
+      mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
+      ino: String(stat.ino)
+    })
+    await fs.writeFile(cache + '.verified', marker)
+    const corrupt = await fs.readFile(cache)
+
+    const detail = await getNteUpdateInfo(data.root, new AbortController().signal, {
+      detail: true,
+      fresh: true
+    })
+
+    expect(detail.preDownloadFinished).toBe(false)
+    expect(detail.preDownloadRemainingBytes ?? 0).toBeGreaterThan(0)
+    expect(await fs.readFile(cache)).toEqual(corrupt)
+    expect(await fs.readFile(cache + '.verified', 'utf8')).toBe(marker)
+  })
+
+  it('derives predownload completeness from artifacts, not from a stale completion record', async () => {
+    const data = await diffFixture()
+    stubFetch(data.urls)
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+    await runNteUpdate(updateContext(data.root, 'preDownload'))
+    const file = data.files[0]
+    const patchCache = nteCachePath(data.root, md5(file.patchData), file.patchData.length)
+    await fs.rm(patchCache, { force: true })
+    await fs.rm(patchCache + '.verified', { force: true })
+
+    const detail = await getNteUpdateInfo(data.root, new AbortController().signal, {
+      detail: true,
+      fresh: true
+    })
+    expect(detail.preDownloadFinished).toBe(false)
+    expect(detail.preDownloadRemainingBytes).toBe(file.patchData.length)
+    expect(detail.message).toContain('重新预下载')
+  })
+
+  it('cancels a pre-download without publishing a target or a completion record', async () => {
+    const data = await diffFixture()
+    stubFetch(data.urls)
+    const controller = new AbortController()
+    const live = join(data.root, ...data.files[0].path.split('/'))
+    const progress: Partial<UpdateStatus>[] = []
+    const context = updateContext(data.root, 'preDownload', progress, controller.signal)
+    context.onProgress = (status) => {
+      progress.push(status)
+      if (!controller.signal.aborted && (status.downloadedBytes ?? 0) > 0) controller.abort()
+    }
+    await expect(runNteUpdate(context)).rejects.toThrow()
+    // Abort as soon as the first real transfer has been accounted for; the
+    // cache may remain, but no live file or "finished" record may be written.
+    expect(controller.signal.aborted).toBe(true)
+    expect(await fs.readFile(live)).toEqual(data.files[0].oldData)
+    expect((await loadNteState(data.root)).state.predownload).toBeNull()
+    expect(await readNteCommitJournal(data.root)).toBeNull()
+  })
+
+  it('falls back to the full target when the installed delta source is no longer authentic', async () => {
+    const data = await diffFixture()
+    stubFetch(data.urls)
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+    const file = data.files[0]
+    const live = join(data.root, ...file.path.split('/'))
+    await runNteUpdate(updateContext(data.root, 'preDownload'))
+
+    // Same size and official manifest record, different bytes: planning can
+    // select the route, but the executor must verify the source before applying.
+    await fs.writeFile(live, Buffer.alloc(file.oldData.length, 0xaa))
+    data.switchToFormal()
+    stubFetch(data.urls)
+    transferNetwork.calls.length = 0
+    transferNetwork.fail = false
+
+    await runNteUpdate(updateContext(data.root, 'update'))
+
+    expect(transferNetwork.calls).toEqual([md5(file.targetData)])
+    expect(await fs.readFile(live)).toEqual(file.targetData)
+    expect(await readNteCommitJournal(data.root)).toBeNull()
+  })
+
+  it('falls back to the full target when the authenticated delta payload is unusable', async () => {
+    const data = await diffFixture(1, { invalidPatch: true })
+    stubFetch(data.urls)
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+    const file = data.files[0]
+    const live = join(data.root, ...file.path.split('/'))
+    await runNteUpdate(updateContext(data.root, 'preDownload'))
+    expect(await fs.readFile(live)).toEqual(file.oldData)
+
+    data.switchToFormal()
+    stubFetch(data.urls)
+    transferNetwork.calls.length = 0
+    transferNetwork.fail = false
+    await runNteUpdate(updateContext(data.root, 'update'))
+
+    expect(transferNetwork.calls).toEqual([md5(file.targetData)])
+    expect(await fs.readFile(live)).toEqual(file.targetData)
+    expect(await readNteCommitJournal(data.root)).toBeNull()
+  })
+
+  it('resumes from a cache artifact left by an earlier process and reuses it formally', async () => {
+    const data = await diffFixture(2)
+    const first = data.files[0]
+    const second = data.files[1]
+    const firstCache = nteCachePath(data.root, md5(first.patchData), first.patchData.length)
+    await fs.mkdir(dirname(firstCache), { recursive: true })
+    await fs.writeFile(firstCache, first.patchData)
+    transferNetwork.calls.length = 0
+    stubFetch(data.urls)
+    vi.spyOn(ProcessTree, 'snapshot').mockResolvedValue([])
+
+    await runNteUpdate(updateContext(data.root, 'preDownload'))
+    expect(transferNetwork.calls).toEqual([md5(second.patchData)])
+    expect((await loadNteState(data.root)).state.predownload?.version).toBe('1.6.0')
+
+    data.switchToFormal()
+    stubFetch(data.urls)
+    transferNetwork.calls.length = 0
+    transferNetwork.fail = true
+    await runNteUpdate(updateContext(data.root, 'update'))
+    expect(transferNetwork.calls).toEqual([])
+    for (const file of data.files) {
+      expect(await fs.readFile(join(data.root, ...file.path.split('/')))).toEqual(file.targetData)
+    }
+    expect(await readNteCommitJournal(data.root)).toBeNull()
   })
 })
 

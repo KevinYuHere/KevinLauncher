@@ -1036,7 +1036,9 @@ export default function App(): ReactElement {
   const handleUpdate = useCallback(
     async (id: string, mode: 'update' | 'preDownload', installerRef?: IdentityVInstallerRef): Promise<void> => {
       const status = updateStatuses[id]
-      if (status && (status.phase === 'downloading' || status.phase === 'extracting')) {
+      if (status && (status.phase === 'checking' ||
+          status.phase === 'downloading' ||
+          status.phase === 'extracting')) {
         await window.api.updateCancel(id)
         return
       }

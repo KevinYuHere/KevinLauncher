@@ -52,6 +52,14 @@ const LAUNCH_TOP_ORDER_SETTLE_DELAYS_MS = [
   20_000
 ] as const
 
+/**
+ * When the game returns to the foreground, the short entrance burst above is
+ * re-armed. These two extra non-activating re-asserts cover a fullscreen switch
+ * that settles after that burst, then stop. Losing the foreground only cancels
+ * this foreground-specific settle; the HUD keeps its ordinary visibility.
+ */
+const FOREGROUND_TOP_ORDER_SETTLE_DELAYS_MS = [2_500, 5_000] as const
+
 /** Merge the resolution/composition changes a display-mode switch emits. */
 const DISPLAY_RESTORE_DEBOUNCE_MS = 200
 
@@ -250,12 +258,18 @@ export class KevinHudWindow {
   private lastVisibleWidth: number | null = null
   private topOrderEpoch = 0
   private readonly topOrderTimers = new Set<ReturnType<typeof setTimeout>>()
+  /** The current top-order burst was started by a Genshin foreground gain. */
+  private foregroundTopOrderArmed = false
   private firstMonitorFpsReasserted = false
   private launchSettleStarted = false
   private launchSettleIndex = 0
   private launchSettleTimer: ReturnType<typeof setTimeout> | null = null
   private displayRestoreEpoch = 0
   private displayRestoreTimer: ReturnType<typeof setTimeout> | null = null
+  /** Last observed ownership; null means the helper has not reported it yet. */
+  private gameForeground: boolean | null = null
+  private foregroundSettleEpoch = 0
+  private readonly foregroundSettleTimers = new Set<ReturnType<typeof setTimeout>>()
 
   constructor(options: KevinHudWindowOptions = {}) {
     this.preload = preloadPath(options.preloadPath)
@@ -322,6 +336,10 @@ export class KevinHudWindow {
         frame,
         displayHintKey(previousHint) !== displayHintKey(this.hint)
       )
+      // A deliberate show/preview may reuse this hidden-but-open surface. A
+      // normal monitor hint can do the same: the HUD's ordinary visibility does
+      // not depend on which application currently owns the foreground.
+      if (!live.isVisible()) this.showInactive(live, false)
       return this.getBounds()
     }
 
@@ -374,6 +392,57 @@ export class KevinHudWindow {
     if (this.frame?.phase === 'exit') return false
     this.requestTopOrder(win, repaint)
     return true
+  }
+
+  /**
+   * Track native foreground ownership for the bound Genshin HUD.
+   *
+   * Ownership loss is only a signal: it arms the next gain and cancels the
+   * retries that belonged to the previous gain. It never hides the window,
+   * closes the lens, or cancels launch/display recovery, so the HUD keeps the
+   * ordinary visibility it has when another application is focused.
+   *
+   * The first `true` (or a later `false` to `true`) re-presents a genuinely
+   * missing surface without activation and requests the bounded top-order /
+   * compositor recovery. A visible surface is repainted and re-ordered, never
+   * hidden on a same-transition. `null` clears the state before a fresh
+   * announcement or preview without forcing a show.
+   *
+   * The state is only ever explicit when the native helper proves ownership;
+   * old helpers report `null` and keep the historical always-on-top behavior.
+   * This never creates, focuses, closes or moves the window.
+   */
+  setGameForeground(foreground: boolean | null): void {
+    const win = this.browserWindow
+    if (!win || win.isDestroyed() || !this.loaded) return
+    if (this.frame?.phase === 'exit') return
+
+    if (foreground === null) {
+      this.gameForeground = null
+      this.cancelForegroundRecovery()
+      return
+    }
+
+    if (foreground === this.gameForeground) return
+
+    this.gameForeground = foreground
+    // Both directions drop the previous gain's delayed retries. Leaving the
+    // foreground must not touch any other recovery, geometry or lens state.
+    this.cancelForegroundRecovery()
+    if (!foreground) return
+
+    // The game owns the foreground again. Re-present the same click-through
+    // surface (a fresh composition paint, never a new/focused window) and
+    // repaint once so a stale hidden frame cannot stick.
+    if (!win.isVisible()) this.showInactive(win, false, true)
+    else this.requestTopOrder(win, true, true)
+    this.startForegroundSettle(win)
+  }
+
+  /** Drop only the retries that belong to a Genshin foreground gain. */
+  private cancelForegroundRecovery(): void {
+    this.cancelForegroundSettle()
+    if (this.foregroundTopOrderArmed) this.cancelTopOrderTimers()
   }
 
   /** Current BrowserWindow DIP bounds, or null after close / before first display. */
@@ -527,6 +596,8 @@ export class KevinHudWindow {
     this.cancelTopOrderTimers()
     this.cancelDisplayRestore()
     this.cancelLaunchTopOrderSettle()
+    this.cancelForegroundSettle()
+    this.gameForeground = null
     this.firstMonitorFpsReasserted = false
     let win: BrowserWindow
     try {
@@ -638,7 +709,7 @@ export class KevinHudWindow {
     })
   }
 
-  private showInactive(win: BrowserWindow): void {
+  private showInactive(win: BrowserWindow, launchSettle = true, foregroundRecovery = false): void {
     try {
       if (win.isDestroyed()) return
       win.setAlwaysOnTop(true, 'screen-saver')
@@ -651,8 +722,8 @@ export class KevinHudWindow {
     // Do not focus or activate: moveTop only re-requests z-order for the now
     // visible, already click-through window. The first reassert also repaints
     // the transparent surface once so a stale fullscreen frame cannot stick.
-    this.requestTopOrder(win, true)
-    this.startLaunchTopOrderSettle(win)
+    this.requestTopOrder(win, true, foregroundRecovery)
+    if (launchSettle) this.startLaunchTopOrderSettle(win)
   }
 
   /**
@@ -686,6 +757,35 @@ export class KevinHudWindow {
     unrefTimer(timer)
   }
 
+  /**
+   * Re-arm the short foreground burst after the game returns. The longer launch
+   * settle is deliberately not restarted on every alt-tab; these two extra
+   * re-asserts cover a still-settling fullscreen transition and then stop.
+   */
+  private startForegroundSettle(win: BrowserWindow): void {
+    this.cancelForegroundSettle()
+    if (this.gameForeground !== true) return
+    const epoch = this.foregroundSettleEpoch
+    for (const delay of FOREGROUND_TOP_ORDER_SETTLE_DELAYS_MS) {
+      const timer = setTimeout(() => {
+        this.foregroundSettleTimers.delete(timer)
+        if (epoch !== this.foregroundSettleEpoch) return
+        if (this.gameForeground !== true) return
+        if (this.browserWindow !== win || win.isDestroyed() || !this.loaded) return
+        if (this.frame?.phase === 'exit') return
+        this.reassertTopOrder(win, false)
+      }, delay)
+      this.foregroundSettleTimers.add(timer)
+      unrefTimer(timer)
+    }
+  }
+
+  private cancelForegroundSettle(): void {
+    this.foregroundSettleEpoch += 1
+    for (const timer of this.foregroundSettleTimers) clearTimeout(timer)
+    this.foregroundSettleTimers.clear()
+  }
+
   private cancelLaunchTopOrderSettle(): void {
     this.launchSettleStarted = false
     this.launchSettleIndex = 0
@@ -698,10 +798,15 @@ export class KevinHudWindow {
    * Re-assert topmost order immediately and a few times over a finite settle
    * window. Every new transition owns the burst; exit/close cancels the rest.
    */
-  private requestTopOrder(win: BrowserWindow, repaint: boolean): void {
+  private requestTopOrder(
+    win: BrowserWindow,
+    repaint: boolean,
+    foregroundRecovery = false
+  ): void {
     if (this.browserWindow !== win || win.isDestroyed() || !this.loaded) return
     this.cancelTopOrderTimers()
     if (this.frame?.phase === 'exit') return
+    this.foregroundTopOrderArmed = foregroundRecovery
     const epoch = this.topOrderEpoch
     for (const delay of TOP_ORDER_SETTLE_DELAYS_MS) {
       if (delay === 0) {
@@ -737,6 +842,7 @@ export class KevinHudWindow {
 
   private cancelTopOrderTimers(): void {
     this.topOrderEpoch += 1
+    this.foregroundTopOrderArmed = false
     for (const timer of this.topOrderTimers) clearTimeout(timer)
     this.topOrderTimers.clear()
   }
@@ -759,6 +865,7 @@ export class KevinHudWindow {
       // The reverse animation owns the surface; nothing may move it afterwards.
       this.cancelTopOrderTimers()
       this.cancelLaunchTopOrderSettle()
+      this.cancelForegroundSettle()
       return
     }
     const enteredMonitor = previous?.phase === 'announce' && next.phase === 'monitor'
@@ -959,6 +1066,8 @@ export class KevinHudWindow {
     this.cancelTopOrderTimers()
     this.cancelDisplayRestore()
     this.cancelLaunchTopOrderSettle()
+    this.cancelForegroundSettle()
+    this.gameForeground = null
     this.browserWindow = null
     this.frame = null
     this.hint = null

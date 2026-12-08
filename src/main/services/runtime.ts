@@ -68,8 +68,9 @@ interface GameProcessRule {
  *   docs/GAME-ADAPTER-REFERENCES.md §4.4 records the real game `dwrg.exe`.
  * - Endfield starts through the official Hypergryph Launcher and the real game
  *   is `Endfield.exe` at the verified game root.
- * - NTE starts through `NTELauncher.exe`; the real game is the nested
- *   `Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe`.
+ * - NTE may be started directly from its verified game binary, or from the
+ *   launcher; only `HTGame.exe` in the exact nested
+ *   `Client/WindowsNoEditor/HT/Binaries/Win64` folder confirms a session.
  */
 const GAME_PROCESS_RULES: Readonly<Partial<Record<string, GameProcessRule>>> = {
   identityv: { executables: ['dwrg.exe'] },

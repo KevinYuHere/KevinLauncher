@@ -257,7 +257,9 @@ export default function HomeView({
   const elapsed = (elapsedSec ?? 0) * 1000 + liveElapsed
 
   const status = updateStatus
-  const active = !!status && (status.phase === 'downloading' || status.phase === 'extracting')
+  const checking = status?.phase === 'checking'
+  const active =
+    !!status && (status.phase === 'checking' || status.phase === 'downloading' || status.phase === 'extracting')
   const extracting = status?.phase === 'extracting'
   const paused = status?.phase === 'paused'
   const progress = status?.progress ?? 0
@@ -603,16 +605,25 @@ export default function HomeView({
   const popup = (
     <>
       <div className="dl-pop-speed">
-        {extracting
-          ? (status?.message ?? '正在应用更新…')
-          : `${Math.floor(progress * 100)}% · ${formatSpeed(speed)}`}
+        {checking
+          ? (status?.message ?? '正在检查本地游戏文件…')
+          : extracting
+            ? (status?.message ?? '正在应用更新…')
+            : `${Math.floor(progress * 100)}% · ${formatSpeed(speed)}`}
       </div>
-      <div className="dl-pop-row">
-        <span>
-          {formatBytes(status?.downloadedBytes ?? 0)} / {formatBytes(status?.totalBytes ?? 0)}
-        </span>
-        <span>{formatEta(remaining)}</span>
-      </div>
+      {checking ? (
+        <div className="dl-pop-row">
+          <span>本地检查</span>
+          <span>{Math.floor(progress * 100)}%</span>
+        </div>
+      ) : (
+        <div className="dl-pop-row">
+          <span>
+            {formatBytes(status?.downloadedBytes ?? 0)} / {formatBytes(status?.totalBytes ?? 0)}
+          </span>
+          <span>{formatEta(remaining)}</span>
+        </div>
+      )}
     </>
   )
 
@@ -649,7 +660,7 @@ export default function HomeView({
     launchTone = 'stop'
     launchClick = onStop
   } else if (!identityV && mainActive) {
-    launchLabel = paused ? '已暂停' : `${Math.floor(progress * 100)}%`
+    launchLabel = paused ? '已暂停' : checking ? '检查中…' : `${Math.floor(progress * 100)}%`
     launchTone = 'update'
     launchProgress = progress
     launchRing = 'update'
@@ -674,10 +685,11 @@ export default function HomeView({
 
   const idvPercent = `${Math.floor(progress * 100)}%`
   const idvInstalling = identityV && status?.phase === 'extracting'
+  const idvChecking = identityV && checking
   const idvButtonLabel = idvInstalling
     ? '正在安装…'
     : idvUpdating
-      ? paused ? `已暂停 · ${idvPercent}` : `更新中 · ${idvPercent}`
+      ? paused ? `已暂停 · ${idvPercent}` : idvChecking ? `检查中 · ${idvPercent}` : `更新中 · ${idvPercent}`
       : identityVUpdateLabel(updateInfo)
 
   const methodPickerEnabled = idleLaunch && entry.launchMethods.length >= 2

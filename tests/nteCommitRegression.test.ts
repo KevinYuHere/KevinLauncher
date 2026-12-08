@@ -188,7 +188,7 @@ describe('NTE commit cache sharing and legacy options', () => {
     await expect(fs.stat(cache + '.verified')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('hashes a same-size live file even when the old manifest claims it is current', async () => {
+  it('keeps strict verification for a same-size live file when requested', async () => {
     const { root, sdk } = await makeInstall()
     const good = Buffer.from('correct-bytes')
     const bad = Buffer.from('corrupt-bytes')
@@ -203,7 +203,10 @@ describe('NTE commit cache sharing and legacy options', () => {
     const install = await readNteInstall(root, new AbortController().signal)
     const local = await readLocalNteManifest(install, new AbortController().signal)
     expect(local?.manifest.byPath.get(path.toLowerCase())?.md5).toBe(entry.md5)
-    const plan = await planNteTarget(root, target.manifest, local, new AbortController().signal)
+    const plan = await planNteTarget(root, target.manifest, local, new AbortController().signal, {
+      verify: true
+    })
+    expect(plan.hashedFiles).toBe(1)
     expect(plan.changed.map((item) => item.path)).toContain(path)
 
     const journal = await createNteCommit(root, target, plan.changed, new AbortController().signal)
@@ -239,6 +242,117 @@ describe('NTE commit cache sharing and legacy options', () => {
     }
     expect(xmlText(xmlChild(await readSdkConfig(sdk), 'ResVersion'))).toBe(TARGET_VERSION)
     expect(await readNteCommitJournal(root)).toBeNull()
+  })
+})
+
+describe('NTE metadata fast path and aggregate checking progress', () => {
+  async function setMtime(path: string, iso: string): Promise<void> {
+    const time = new Date(iso)
+    await fs.utimes(path, time, time)
+  }
+
+  it('reuses an ordinary unchanged file without hashing when the installed manifest agrees', async () => {
+    const { root, sdk } = await makeInstall()
+    const data = Buffer.from('unchanged-fast-path')
+    const path = 'Client/Data/stable.bin'
+    const target = makeTarget([{ path, data }])
+    const live = join(root, ...path.split('/'))
+    await write(live, data)
+    await setMtime(live, '2026-01-01T00:00:00Z')
+    await seedOldResList(sdk, [{ path, data }])
+    await setMtime(join(sdk, 'ResList.xml'), '2026-01-02T00:00:00Z')
+
+    const install = await readNteInstall(root, new AbortController().signal)
+    const local = await readLocalNteManifest(install, new AbortController().signal)
+    expect(local?.mtimeMs).toBeGreaterThan(new Date('2026-01-01T12:00:00Z').getTime())
+    const progress: number[] = []
+    const plan = await planNteTarget(root, target.manifest, local, new AbortController().signal, {
+      onProgress: (done, total) => progress.push(done / total)
+    })
+    expect(plan.changed).toEqual([])
+    expect(plan.unchanged).toBe(1)
+    expect(plan.hashedFiles).toBe(0)
+    expect(progress).toEqual([1])
+  })
+
+  it('hashes an ambiguous same-size file and reuses it when it already matches the target', async () => {
+    const { root, sdk } = await makeInstall()
+    const targetData = Buffer.from('target-content')
+    const oldData = Buffer.from('old-content!!!')
+    expect(oldData.length).toBe(targetData.length)
+    const path = 'Client/Data/ambiguous.bin'
+    const target = makeTarget([{ path, data: targetData }])
+    await write(join(root, ...path.split('/')), targetData)
+    await seedOldResList(sdk, [{ path, data: oldData }])
+
+    const install = await readNteInstall(root, new AbortController().signal)
+    const local = await readLocalNteManifest(install, new AbortController().signal)
+    const plan = await planNteTarget(root, target.manifest, local, new AbortController().signal)
+    expect(plan.changed).toEqual([])
+    expect(plan.unchanged).toBe(1)
+    expect(plan.hashedFiles).toBe(1)
+  })
+
+  it('hashes a same-size file written after the installed manifest instead of trusting the record', async () => {
+    const { root, sdk } = await makeInstall()
+    const good = Buffer.from('correct-content')
+    const bad = Buffer.from('corrupt-content')
+    expect(bad.length).toBe(good.length)
+    const path = 'Client/Data/suspicious.bin'
+    const target = makeTarget([{ path, data: good }])
+    const live = join(root, ...path.split('/'))
+    await write(live, bad)
+    await seedOldResList(sdk, [{ path, data: good }])
+    await setMtime(join(sdk, 'ResList.xml'), '2026-01-01T00:00:00Z')
+    await setMtime(live, '2026-01-02T00:00:00Z')
+
+    const install = await readNteInstall(root, new AbortController().signal)
+    const local = await readLocalNteManifest(install, new AbortController().signal)
+    const plan = await planNteTarget(root, target.manifest, local, new AbortController().signal)
+    expect(plan.hashedFiles).toBe(1)
+    expect(plan.changed.map((item) => item.path)).toEqual([path])
+  })
+
+  it('reports monotonic aggregate checking progress over mixed real files', async () => {
+    const { root, sdk } = await makeInstall()
+    const stable = Buffer.from('stable-data')
+    const missing = Buffer.from('missing-data')
+    const wrong = Buffer.from('wrong-size-data')
+    const ambiguous = Buffer.from('ambiguous-data')
+    const oldAmbiguous = Buffer.from('old-ambiguous!')
+    expect(oldAmbiguous.length).toBe(ambiguous.length)
+    const stablePath = 'Client/Data/stable.bin'
+    const missingPath = 'Client/Data/missing.bin'
+    const wrongPath = 'Client/Data/wrong-size.bin'
+    const ambiguousPath = 'Client/Data/ambiguous.bin'
+    const target = makeTarget([
+      { path: stablePath, data: stable },
+      { path: missingPath, data: missing },
+      { path: wrongPath, data: wrong },
+      { path: ambiguousPath, data: ambiguous }
+    ])
+    await write(join(root, ...stablePath.split('/')), stable)
+    await setMtime(join(root, ...stablePath.split('/')), '2026-01-01T00:00:00Z')
+    await write(join(root, ...wrongPath.split('/')), Buffer.from('short'))
+    await write(join(root, ...ambiguousPath.split('/')), ambiguous)
+    await seedOldResList(sdk, [
+      { path: stablePath, data: stable },
+      { path: wrongPath, data: wrong },
+      { path: ambiguousPath, data: oldAmbiguous }
+    ])
+    await setMtime(join(sdk, 'ResList.xml'), '2026-01-02T00:00:00Z')
+
+    const install = await readNteInstall(root, new AbortController().signal)
+    const local = await readLocalNteManifest(install, new AbortController().signal)
+    const progress: number[] = []
+    const plan = await planNteTarget(root, target.manifest, local, new AbortController().signal, {
+      onProgress: (done, total) => progress.push(done / total)
+    })
+    expect(progress).toEqual([0.25, 0.5, 0.75, 1])
+    expect(plan.changed.map((item) => item.path)).toEqual([missingPath, wrongPath])
+    expect(plan.unchanged).toBe(2)
+    expect(plan.hashedFiles).toBe(1)
+    expect(plan.changedBytes).toBe(missing.length + wrong.length)
   })
 })
 

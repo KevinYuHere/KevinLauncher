@@ -154,6 +154,51 @@ describe('native update task orchestration', () => {
     })
   })
 
+  it('surfaces the adapter checking phase and ignores an early done until the adapter returns', async () => {
+    const manager = new UpdateManager()
+    const events: UpdateStatus[] = []
+    manager.onProgress(status => events.push({ ...status }))
+    const hold = deferred()
+    mocks.runNative.mockImplementation(async (context: {
+      onProgress: (partial: Partial<UpdateStatus>) => void
+    }) => {
+      context.onProgress({
+        phase: 'checking', progress: 0.25, message: '正在检查本地游戏文件…'
+      })
+      context.onProgress({
+        phase: 'done', progress: 1, downloadedBytes: 0, totalBytes: 0, message: '完成'
+      })
+      await hold.promise
+      context.onProgress({ phase: 'downloading', progress: 0.5, downloadedBytes: 50, totalBytes: 100 })
+      context.onProgress({ phase: 'extracting', progress: 0.75, message: '正在校验更新文件…' })
+    })
+    const directory = join(root, 'checking')
+    await fs.mkdir(directory)
+    const entry = app('nte', join(directory, 'HTGame.exe'), directory)
+
+    const task = manager.start('checking-app', 'update', 'nte', directory, entry)
+    await vi.waitFor(() => expect(manager.status('checking-app')).toMatchObject({
+      phase: 'checking', progress: 0.25, message: '正在检查本地游戏文件…'
+    }))
+    // The adapter's early done is not a task completion: the manager still owns
+    // the run and keeps the checking phase visible until the adapter returns.
+    expect(manager.status('checking-app').phase).not.toBe('done')
+
+    hold.resolve()
+    await task
+
+    const phases = events.map(event => event.phase)
+    expect(phases).toContain('checking')
+    expect(phases).toContain('downloading')
+    expect(phases).toContain('extracting')
+    expect(phases.at(-1)).toBe('done')
+    // The only done is the manager's final phase after the adapter returned.
+    expect(phases.filter(phase => phase === 'done')).toHaveLength(1)
+    expect(manager.status('checking-app')).toMatchObject({
+      phase: 'done', progress: 1, mode: 'update'
+    })
+  })
+
   it('lets Identity V run without a game directory and ignores a stale install path', async () => {
     const manager = new UpdateManager()
     const tool = join(root, 'idv-login.exe')

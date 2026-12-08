@@ -1,7 +1,6 @@
 import { promises as fs } from 'node:fs'
 import type { GachaGame, UpdateInfo, UpdateStatus } from '@shared/types'
 import { compareVersions } from '@shared/version'
-import { requireDiskSpace } from '../services/diskSpace'
 import { md5File } from '../services/hash'
 import type { NativeGameUpdateContext } from './nativeGameUpdate'
 import {
@@ -9,7 +8,6 @@ import {
   estimateNtePlan,
   loadNteState,
   nteCachePath,
-  nteCacheStatus,
   planNteTarget,
   readLocalNteManifest,
   readNteInstall,
@@ -17,16 +15,17 @@ import {
   clearNtePredownload,
   type NteInstall,
   type NteLocalManifest,
+  type NtePlanOptions,
   type NtePredownloadRecord
 } from './nteInstall'
 import {
   discoverNtePreRelease,
   discoverNteRelease,
   fetchNteTarget,
+  type NteFileEntry,
   type NteRelease,
   type NteTarget
 } from './nteProtocol'
-import { downloadNteManifestFiles } from './nteDownload'
 import {
   createNteCommit,
   finishNteCommit,
@@ -34,6 +33,13 @@ import {
   readNteCommitJournal,
   type NteCommitJournal
 } from './nteCommit'
+import {
+  executeNteTransfers,
+  prepareNteTransfers,
+  type NteTransferArtifact,
+  type NteTransferPlan,
+  type NteTransferProgress
+} from './nteTransfers'
 import {
   applyNativeDetailOutcome,
   nativeDetailKey,
@@ -44,7 +50,6 @@ import {
 } from './nativeUpdateCheck'
 
 const NTE_GAME = 'nte' as GachaGame
-const SPACE_RESERVE = 512 * 1024 * 1024
 
 function baseInfo(): UpdateInfo {
   return {
@@ -66,6 +71,111 @@ function messageFor(release: NteRelease, info: UpdateInfo): string {
   if (info.hasUpdate) return `发现新版本 ${release.version}`
   if (info.preDownloadVersion) return `可预下载 ${info.preDownloadVersion}`
   return '已是最新版本'
+}
+
+interface NteCacheProbeState {
+  complete: boolean
+  /** Missing bytes before this cache entry can be used; no live-install scan. */
+  remainingBytes: number
+}
+
+/**
+ * Read-only cache state used by the detailed/local checks. A same-size file is
+ * hashed here, but a corrupt file is never deleted or repaired: explicit checks
+ * must stay free of disk mutations and the real task owns repair.
+ */
+async function nteCacheReadOnlyState(
+  root: string,
+  entry: Pick<NteFileEntry, 'md5' | 'size'>,
+  signal: AbortSignal
+): Promise<NteCacheProbeState> {
+  const cache = nteCachePath(root, entry.md5, entry.size)
+  const stat = await fs.lstat(cache).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  })
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('更新缓存被链接或不是普通文件')
+    if (stat.size === entry.size) {
+      signal.throwIfAborted()
+      const digest = await md5File(cache, signal).catch((error) => {
+        signal.throwIfAborted()
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
+        throw error
+      })
+      if (digest.toLowerCase() === entry.md5.toLowerCase()) {
+        return { complete: true, remainingBytes: 0 }
+      }
+    }
+  }
+  const part = await fs.lstat(cache + '.part').catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  })
+  if (part && (part.isSymbolicLink() || !part.isFile())) throw new Error('更新缓存分片被链接或不是普通文件')
+  const partial = part && part.size <= entry.size ? part.size : 0
+  return { complete: false, remainingBytes: Math.max(0, entry.size - partial) }
+}
+
+interface NteCacheProbe {
+  status: (entry: NteFileEntry) => Promise<{ remainingBytes: number; present: boolean }>
+  readiness: (artifacts: readonly NteTransferArtifact[]) => Promise<{
+    complete: boolean
+    remainingBytes: number
+  }>
+}
+
+/** One hash per cache identity for a check; later calls reuse the result. */
+function nteCacheProbe(root: string, signal: AbortSignal): NteCacheProbe {
+  const memo = new Map<string, Promise<NteCacheProbeState>>()
+  const stateFor = (entry: Pick<NteFileEntry, 'md5' | 'size'>): Promise<NteCacheProbeState> => {
+    const key = `${entry.md5.toLowerCase()}.${entry.size}`
+    const known = memo.get(key)
+    if (known) return known
+    const pending = nteCacheReadOnlyState(root, entry, signal)
+    memo.set(key, pending)
+    return pending
+  }
+  return {
+    status: async (entry) => {
+      const state = await stateFor(entry)
+      return { remainingBytes: state.remainingBytes, present: state.complete }
+    },
+    readiness: async (artifacts) => {
+      let complete = true
+      let remainingBytes = 0
+      for (const artifact of artifacts) {
+        signal.throwIfAborted()
+        const state = await stateFor(artifact.entry)
+        complete &&= state.complete
+        remainingBytes += state.remainingBytes
+      }
+      if (!Number.isSafeInteger(remainingBytes)) throw new Error('NTE 缓存剩余量溢出')
+      return { complete, remainingBytes }
+    }
+  }
+}
+
+function transferPlanProgress(
+  transfer: NteTransferPlan,
+  networkProgress: number | null
+): Partial<UpdateStatus> {
+  if (transfer.remainingBytes > 0) {
+    return {
+      phase: 'downloading',
+      progress: 0,
+      downloadedBytes: 0,
+      totalBytes: transfer.selectedBytes,
+      message: transfer.mode === 'preDownload' ? '正在预下载…' : '正在下载更新…'
+    }
+  }
+  return {
+    phase: 'downloading',
+    progress: networkProgress ?? 1,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: transfer.mode === 'preDownload' ? '预下载内容已就绪，正在校验缓存…' : '本地内容已就绪，正在应用更新…'
+  }
 }
 
 /**
@@ -163,6 +273,7 @@ export async function getNteUpdateInfo(
   let preInstall: NteRelease | null = null
   let preTarget: NteTarget | null = null
   let preLocal: NteLocalManifest | null = null
+  let preChanged: readonly NteFileEntry[] | null = null
   let preLocalRead = false
   try {
     const advertised = release.preDownload
@@ -182,6 +293,7 @@ export async function getNteUpdateInfo(
         preLocal = await readLocalNteManifest(install, abort)
         preLocalRead = true
         const estimate = await estimateNtePlan(install.root, preTarget.manifest, preLocal, abort)
+        preChanged = estimate.changed
         info.preDownloadSizeBytes = estimate.changedBytes
       }
     }
@@ -212,28 +324,27 @@ export async function getNteUpdateInfo(
         info.message = '无法读取官方本地资源清单，预计下载量按较保守的上限显示'
       }
     }
-    if (preTarget) {
-      const state = await loadNteState(install.root)
-      const record = state.state.predownload
-      const matches = record?.version === preTarget.version &&
-        record.branch === preTarget.branch &&
-        record.listHash === preTarget.listHash
-      if (matches && record) {
-        const estimate = await estimateNtePlan(install.root, preTarget.manifest, preLocal, abort)
-        let complete = true
-        for (const entry of estimate.changed) {
-          if (!(await nteCacheStatus(install.root, entry)).complete) {
-            complete = false
-            break
-          }
-        }
-        info.preDownloadFinished = complete
-        if (!complete) {
-          info.message = '预下载完成标记与本地缓存不一致，请重新预下载以修复缺失内容'
-        }
-      } else {
-        info.preDownloadFinished = false
+    if (preTarget && preChanged) {
+      // Completeness is derived from the real cache artifacts, never from a
+      // previous "predownload finished" record. A record whose files vanished is
+      // therefore reported as incomplete and can be repaired by predownloading.
+      const probe = nteCacheProbe(install.root, abort)
+      const transfer = await prepareNteTransfers(
+        install,
+        preTarget,
+        preChanged,
+        preLocal,
+        'preDownload',
+        abort,
+        { cacheStatus: probe.status }
+      )
+      const ready = await probe.readiness(transfer.artifacts)
+      info.preDownloadFinished = ready.complete
+      if (!ready.complete) {
+        info.message = '预下载缓存不完整，请重新预下载以修复缺失内容'
       }
+    } else {
+      info.preDownloadFinished = false
     }
     if (!info.message || info.message === '无法读取官方本地资源清单，预计下载量按较保守的上限显示') {
       info.message = messageFor(release, info)
@@ -284,94 +395,6 @@ async function getNteDetailedInfo(
   return info
 }
 
-async function ntePartialPartBytes(
-  root: string,
-  entry: { size: number; md5: string },
-  signal: AbortSignal
-): Promise<number> {
-  const part = nteCachePath(root, entry.md5, entry.size) + '.part'
-  const stat = await fs.lstat(part).catch((error) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
-  })
-  if (!stat) return 0
-  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('更新缓存分片被链接或不是普通文件')
-  signal.throwIfAborted()
-  return stat.size <= entry.size ? stat.size : 0
-}
-
-async function nteUnverifiedCacheRemaining(
-  root: string,
-  entry: { size: number; md5: string },
-  status: { partialBytes: number },
-  signal: AbortSignal
-): Promise<number> {
-  if (entry.size > 0 && status.partialBytes === entry.size) {
-    // A full-length `.part` is published by the downloader only after its own
-    // MD5 check. Verify it once here instead of claiming zero transfer.
-    const part = nteCachePath(root, entry.md5, entry.size) + '.part'
-    let digest = ''
-    try {
-      digest = await md5File(part, signal)
-    } catch (error) {
-      signal.throwIfAborted()
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    return digest.toLowerCase() === entry.md5.toLowerCase() ? 0 : entry.size
-  }
-  return Math.max(0, entry.size - status.partialBytes)
-}
-
-async function nteRemainingBytes(
-  root: string,
-  entries: readonly { size: number; md5: string }[],
-  signal: AbortSignal,
-  memo: Map<string, number>
-): Promise<number> {
-  let total = 0
-  const counted = new Set<string>()
-  for (const entry of entries) {
-    signal.throwIfAborted()
-    const identity = `${entry.md5.toLowerCase()}.${entry.size}`
-    // Several manifest files may share one content-addressed cache entry.
-    // Count the network cost once, and hash an unverified cache only once.
-    if (counted.has(identity)) continue
-    counted.add(identity)
-    let remaining = memo.get(identity)
-    if (remaining === undefined) {
-      const status = await nteCacheStatus(root, entry)
-      if (status.verified) {
-        remaining = 0
-      } else if (status.present) {
-        // A same-size cache is only reusable after its own MD5 check. This is a
-        // read-only probe: never delete or rewrite a cache beside a running
-        // task, and never trust the completion marker alone.
-        const cache = nteCachePath(root, entry.md5, entry.size)
-        let digest = ''
-        try {
-          digest = await md5File(cache, signal)
-        } catch (error) {
-          signal.throwIfAborted()
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
-        if (digest.toLowerCase() === entry.md5.toLowerCase()) {
-          remaining = 0
-        } else {
-          // A corrupt finished cache is removed by the task. The short/complete
-          // `.part` prefix can still be resumed, so count only the missing tail.
-          const partialBytes = await ntePartialPartBytes(root, entry, signal)
-          remaining = await nteUnverifiedCacheRemaining(root, entry, { partialBytes }, signal)
-        }
-      } else {
-        remaining = await nteUnverifiedCacheRemaining(root, entry, status, signal)
-      }
-      memo.set(identity, remaining)
-    }
-    total += remaining
-  }
-  return total
-}
-
 async function nteDetailOutcome(
   install: NteInstall,
   release: NteRelease,
@@ -380,7 +403,7 @@ async function nteDetailOutcome(
 ): Promise<NativeDetailOutcome> {
   const out: NativeDetailOutcome = {}
   const messages: string[] = []
-  const cacheMemo = new Map<string, number>()
+  const probe = nteCacheProbe(install.root, signal)
   let complete = true
   let localLoaded = false
   let local: NteLocalManifest | null = null
@@ -404,7 +427,17 @@ async function nteDetailOutcome(
       )
       const plan = await estimateNtePlan(install.root, target.manifest, await localManifest(), signal)
       out.mainSizeBytes = plan.changedBytes
-      out.mainRemainingBytes = await nteRemainingBytes(install.root, plan.changed, signal, cacheMemo)
+      const transfer = await prepareNteTransfers(
+        install,
+        target,
+        plan.changed,
+        await localManifest(),
+        'update',
+        signal,
+        { cacheStatus: probe.status }
+      )
+      const ready = await probe.readiness(transfer.artifacts)
+      out.mainRemainingBytes = ready.remainingBytes
       if (plan.localManifestMissing) {
         // Without the official local list every target file is treated as
         // changed. Keep the conservative number as an upper bound but do not
@@ -428,16 +461,20 @@ async function nteDetailOutcome(
       const target = await fetchNteTarget(pre, pre.branch, pre.version, pre.listHash, pre.diffHash, signal)
       const plan = await estimateNtePlan(install.root, target.manifest, await localManifest(), signal)
       out.preDownloadSizeBytes = plan.changedBytes
-      const remaining = await nteRemainingBytes(install.root, plan.changed, signal, cacheMemo)
-      out.preDownloadRemainingBytes = remaining
-      const state = await loadNteState(install.root)
-      const record = state.state.predownload
-      const matches = record?.version === target.version &&
-        record.branch === target.branch &&
-        record.listHash === target.listHash
-      out.preDownloadFinished = matches && remaining === 0
-      if (matches && remaining > 0) {
-        messages.push('预下载完成标记与本地缓存不一致，请重新预下载以修复缺失内容')
+      const transfer = await prepareNteTransfers(
+        install,
+        target,
+        plan.changed,
+        await localManifest(),
+        'preDownload',
+        signal,
+        { cacheStatus: probe.status }
+      )
+      const ready = await probe.readiness(transfer.artifacts)
+      out.preDownloadRemainingBytes = ready.remainingBytes
+      out.preDownloadFinished = ready.complete
+      if (!ready.complete) {
+        messages.push('预下载缓存不完整，请重新预下载以修复缺失内容')
       }
       if (plan.localManifestMissing) {
         messages.push('无法读取官方本地资源清单，预下载量按较保守的上限显示')
@@ -457,24 +494,6 @@ async function nteDetailOutcome(
   return out
 }
 
-/**
- * Download space is measured on the game volume. A completed cache entry costs
- * no extra space; a resumable `.part` prefix is subtracted.
- */
-async function requireNteDownloadSpace(
-  install: NteInstall,
-  changed: readonly { path: string; size: number; md5: string }[]
-): Promise<void> {
-  let bytes = 0
-  for (const entry of changed) {
-    const status = await nteCacheStatus(install.root, entry)
-    if (!status.complete) bytes += Math.max(0, entry.size - status.partialBytes)
-  }
-  if (bytes > 0) {
-    await requireDiskSpace([{ path: install.root, bytes: bytes + SPACE_RESERVE }])
-  }
-}
-
 function emitProgress(
   context: NativeGameUpdateContext,
   progress: Partial<UpdateStatus>
@@ -483,6 +502,102 @@ function emitProgress(
     mode: context.mode,
     ...progress
   })
+}
+
+/**
+ * Map the transfer executor's byte accounting onto the update status. Network
+ * progress always uses the real/estimated transfer denominator; the executor's
+ * aggregate "checking 0" event is intentionally ignored because the detailed
+ * plan has already reported checking up to 1.
+ */
+interface NteTransferProgressState {
+  network: number
+  totalDownloadBytes: number
+  downloadedBytes: number
+}
+
+function emitTransferProgress(
+  context: NativeGameUpdateContext,
+  progress: NteTransferProgress,
+  state: NteTransferProgressState
+): void {
+  const totalDownloadBytes = progress.totalDownloadBytes
+  const network = totalDownloadBytes > 0
+    ? Math.min(1, progress.downloadedBytes / totalDownloadBytes)
+    : null
+  const output = progress.total > 0 ? Math.min(1, progress.completed / progress.total) : 1
+  const grew = totalDownloadBytes > state.totalDownloadBytes
+  if (progress.phase === 'fallback') {
+    // A fallback adds the full resource to the denominator. Restarting this one
+    // bar is truthful; cached-patch "downloading 0" events must not regress it.
+    state.network = network ?? output
+  } else if (grew || progress.phase === 'downloading' && progress.downloadedBytes > 0) {
+    // A rejected same-size cache grows the expected bytes from 0 to the real
+    // payload. Recomputing on that growth (and not only on an explicit route
+    // fallback) keeps a corrupt "already cached" artifact from showing 100%.
+    state.network = grew ? (network ?? 0) : Math.max(state.network, network ?? 0)
+  }
+  state.totalDownloadBytes = totalDownloadBytes
+  state.downloadedBytes = Math.max(state.downloadedBytes, progress.downloadedBytes)
+  switch (progress.phase) {
+    case 'downloading':
+    case 'fallback':
+      emitProgress(context, {
+        phase: 'downloading',
+        progress: state.network,
+        downloadedBytes: progress.downloadedBytes,
+        totalBytes: progress.totalDownloadBytes,
+        message: progress.phase === 'fallback'
+          ? '差量数据不可用，正在回退完整下载…'
+          : context.mode === 'preDownload' ? '正在预下载…' : '正在下载更新…'
+      })
+      break
+    case 'applying':
+      emitProgress(context, {
+        phase: 'extracting',
+        progress: output,
+        downloadedBytes: progress.downloadedBytes,
+        totalBytes: progress.totalDownloadBytes,
+        message: '正在应用官方增量补丁…'
+      })
+      break
+    case 'verifying':
+      emitProgress(context, {
+        phase: context.mode === 'preDownload' ? 'downloading' : 'extracting',
+        progress: output,
+        downloadedBytes: progress.downloadedBytes,
+        totalBytes: progress.totalDownloadBytes,
+        message: context.mode === 'preDownload' ? '正在校验预下载缓存…' : '正在校验更新文件…'
+      })
+      break
+    // The aggregate checking pass was already reported by planNteTarget; never
+    // reset that bar to the executor's initial 0.
+    case 'checking':
+    case 'done':
+      break
+  }
+}
+
+function emitTransferStart(context: NativeGameUpdateContext, transfer: NteTransferPlan): void {
+  emitProgress(context, transferPlanProgress(transfer, null))
+}
+
+/**
+ * Checking is one aggregate pass over all target files. The manager throttles
+ * repeated broadcasts; values only grow while checking is still running, so the
+ * phase bar never jumps back to zero between files. Starting the download or
+ * extraction phase is an explicit phase change and may restart its own bar.
+ */
+function checkingPlanOptions(context: NativeGameUpdateContext): NtePlanOptions {
+  return {
+    onProgress: (done, total) => {
+      emitProgress(context, {
+        phase: 'checking',
+        progress: total > 0 ? Math.min(1, done / total) : 0,
+        message: '正在检查本地游戏文件…'
+      })
+    }
+  }
 }
 
 function predownloadRecord(target: NteTarget, count: number): NtePredownloadRecord {
@@ -586,40 +701,32 @@ export async function runNteUpdate(context: NativeGameUpdateContext): Promise<vo
     target.manifest,
     local,
     context.signal,
-    (_path, done, total) => {
-      emitProgress(context, {
-        phase: 'checking',
-        progress: total > 0 ? done / total : 0,
-        message: '正在检查本地游戏文件…'
-      })
-    }
+    checkingPlanOptions(context)
   )
-  const downloadedTotal = plan.changedBytes
-  if (plan.changed.length > 0) {
-    await requireNteDownloadSpace(install, plan.changed)
-    emitProgress(context, {
-      phase: 'downloading',
-      progress: 0,
-      downloadedBytes: 0,
-      totalBytes: downloadedTotal,
-      message: '正在下载更新…'
-    })
-    await downloadNteManifestFiles(
-      install.root,
-      target.manifest,
-      plan.changed,
-      target.resourceRoots,
-      target.branch,
+  const transfer = await prepareNteTransfers(
+    install,
+    target,
+    plan.changed,
+    local,
+    'update',
+    context.signal
+  )
+  emitTransferStart(context, transfer)
+  const transferBytes: NteTransferProgressState = {
+    network: transfer.remainingBytes > 0 ? 0 : 1,
+    totalDownloadBytes: transfer.remainingBytes,
+    downloadedBytes: 0
+  }
+  if (transfer.operations.length > 0) {
+    await executeNteTransfers(
+      install,
+      target,
+      transfer,
+      'update',
       context.signal,
-      (progress) => {
-        emitProgress(context, {
-          phase: 'downloading',
-          progress: progress.total > 0 ? Math.min(1, progress.completed / progress.total) : 1,
-          downloadedBytes: progress.completed,
-          totalBytes: progress.total
-        })
-      }
+      (progress) => emitTransferProgress(context, progress, transferBytes)
     )
+    context.signal.throwIfAborted()
   }
 
   await assertNteGameClosed(install.root, context.signal)
@@ -660,8 +767,8 @@ export async function runNteUpdate(context: NativeGameUpdateContext): Promise<vo
   emitProgress(context, {
     phase: 'extracting',
     progress: 1,
-    downloadedBytes: downloadedTotal,
-    totalBytes: downloadedTotal,
+    downloadedBytes: transferBytes.downloadedBytes,
+    totalBytes: transferBytes.totalDownloadBytes,
     message: '更新完成'
   })
 }
@@ -697,43 +804,37 @@ async function runPredownload(context: NativeGameUpdateContext, install: NteInst
     target.manifest,
     local,
     context.signal,
-    (_path, done, total) => {
-      emitProgress(context, {
-        phase: 'checking',
-        progress: total > 0 ? done / total : 0,
-        message: '正在检查本地游戏文件…'
-      })
-    }
+    checkingPlanOptions(context)
   )
-  const total = plan.changedBytes
-  if (plan.changed.length > 0) {
-    await requireNteDownloadSpace(install, plan.changed)
-    emitProgress(context, {
-      phase: 'downloading',
-      progress: 0,
-      downloadedBytes: 0,
-      totalBytes: total,
-      message: `正在预下载 ${target.version}…`
-    })
-    await downloadNteManifestFiles(
-      install.root,
-      target.manifest,
-      plan.changed,
-      target.resourceRoots,
-      target.branch,
+  const transfer = await prepareNteTransfers(
+    install,
+    target,
+    plan.changed,
+    local,
+    'preDownload',
+    context.signal
+  )
+  emitTransferStart(context, transfer)
+  const transferBytes: NteTransferProgressState = {
+    network: transfer.remainingBytes > 0 ? 0 : 1,
+    totalDownloadBytes: transfer.remainingBytes,
+    downloadedBytes: 0
+  }
+  if (transfer.artifacts.length > 0) {
+    await executeNteTransfers(
+      install,
+      target,
+      transfer,
+      'preDownload',
       context.signal,
-      (progress) => {
-        emitProgress(context, {
-          phase: 'downloading',
-          progress: progress.total > 0 ? Math.min(1, progress.completed / progress.total) : 1,
-          downloadedBytes: progress.completed,
-          totalBytes: progress.total
-        })
-      }
+      (progress) => emitTransferProgress(context, progress, transferBytes)
     )
+    context.signal.throwIfAborted()
   }
   const state = await loadNteState(install.root)
   if (!state.writable) throw new Error('无法保存预下载状态')
+  // The record is only written after every selected cache artifact was
+  // verified by the executor. It is metadata, never the completeness source.
   await saveNteState({
     schema: 1,
     directory: install.root,
@@ -742,8 +843,8 @@ async function runPredownload(context: NativeGameUpdateContext, install: NteInst
   emitProgress(context, {
     phase: 'downloading',
     progress: 1,
-    downloadedBytes: total,
-    totalBytes: total,
+    downloadedBytes: transferBytes.downloadedBytes,
+    totalBytes: transferBytes.totalDownloadBytes,
     message: `预下载 ${target.version} 完成`
   })
 }

@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppUpdateInfo } from '../src/shared/types'
 import { AppUpdateChecker } from '../src/main/services/appUpdate'
 import * as modelHost from '../src/main/services/wallpaperModels'
 import * as hostPresence from '../src/main/services/wallpaperHost'
@@ -94,6 +95,27 @@ const betaVerification = {
   runtimeMode: 'asInvoker'
 }
 
+function legacyBetaInfo(critical = false): AppUpdateInfo {
+  return {
+    version: betaVersion,
+    critical,
+    name: `KevinLauncher ${betaVersion}`,
+    notes: `Beta ${betaVersion} notes`,
+    htmlUrl: `https://github.com/KevinYuHere/KevinLauncher/releases/tag/v${betaVersion}`,
+    payloadUrls: [],
+    payloadSize: 0,
+    payloadSha256: null,
+    installSize: 0,
+    electronVersion: null,
+    installerUrls: ['https://github.com/KevinYuHere/KevinLauncher/releases/download/' +
+      `v${betaVersion}/${betaInstallerName}`],
+    installerName: betaInstallerName,
+    installerSize: Buffer.byteLength(betaInstaller),
+    installerSha256: betaInstallerSha,
+    publishedAt: ''
+  }
+}
+
 const beta11 = '3.0.0-beta.11'
 const beta12 = '3.0.0-beta.12'
 const beta12Delta = 'delta'
@@ -181,14 +203,44 @@ function stubConventionalBeta(
   return fetchMock
 }
 
-function stableManifest(releaseVersion: string): Record<string, unknown> {
+/** A checker whose auto-start waits forever, so a check can be inspected in isolation. */
+function blockedChecker(): AppUpdateChecker {
+  return new AppUpdateChecker(() => new Promise<void>(() => {}))
+}
+
+function stableManifest(releaseVersion: string, critical = false): Record<string, unknown> {
   return {
     version: releaseVersion,
     electron: '44.7.0',
     appSize: 16384,
     payloadSize: Buffer.byteLength(asset),
     payloadSha256: sha256,
-    compatibility
+    compatibility,
+    critical
+  }
+}
+
+/** A verified stable offer, as stored in the cache or a direct critical marker. */
+function stableInfo(target: string, critical = false): AppUpdateInfo {
+  const body = stableManifest(target, critical)
+  return {
+    version: target,
+    critical,
+    name: `KevinLauncher ${target}`,
+    notes: `Release ${target}`,
+    htmlUrl: `https://github.com/KevinYuHere/KevinLauncher/releases/tag/v${target}`,
+    payloadUrls: [`https://github.com/KevinYuHere/KevinLauncher/releases/download/` +
+      `v${target}/KevinLauncher-${target}-app.zip`],
+    payloadSize: Number(body.payloadSize),
+    payloadSha256: String(body.payloadSha256),
+    installSize: Number(body.appSize),
+    electronVersion: '44.7.0',
+    compatibility,
+    installerUrls: [],
+    installerName: null,
+    installerSize: 0,
+    installerSha256: null,
+    publishedAt: ''
   }
 }
 
@@ -211,6 +263,8 @@ function stableRelease(releaseVersion: string) {
 
 interface StubGitHubOptions {
   stableVersions?: string[]
+  criticalStableVersions?: string[]
+  stableManifestFailures?: string[]
   betaVerificationBody?: unknown
   deferredStableManifest?: { version: string; response: Promise<Response> }
 }
@@ -220,11 +274,20 @@ function stubGitHub(releases: unknown[], options: StubGitHubOptions = {}): Retur
     if (input.endsWith('/releases')) return Response.json(releases)
     const stableVersion = options.stableVersions?.find(item => input.endsWith(`/v${item}/update-manifest.json`))
     if (stableVersion) {
+      if (options.stableManifestFailures?.includes(stableVersion)) {
+        return new Response('unavailable', { status: 503 })
+      }
       if (options.deferredStableManifest?.version === stableVersion) {
         return options.deferredStableManifest.response
       }
-      return Response.json(stableManifest(stableVersion))
+      return Response.json(stableManifest(
+        stableVersion, options.criticalStableVersions?.includes(stableVersion)
+      ))
     }
+    const stablePayload = options.stableVersions?.find(item =>
+      input.endsWith(`/KevinLauncher-${item}-app.zip`)
+    )
+    if (stablePayload) return new Response(asset, { status: 200 })
     if (input.endsWith('/releases/assets/21')) {
       return Response.json(options.betaVerificationBody ?? betaVerification)
     }
@@ -274,7 +337,10 @@ afterEach(async () => {
   else Reflect.deleteProperty(process.versions, 'electron')
   if (originalResources) Object.defineProperty(process, 'resourcesPath', originalResources)
   else Reflect.deleteProperty(process, 'resourcesPath')
-  await fs.rm(dir, { recursive: true, force: true })
+  // A critical offer may still be persisting its marker when a test ends;
+  // Windows can report ENOTEMPTY while that file appears. Retry the cleanup
+  // instead of failing the suite on a teardown race.
+  await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 function stubRelease(
@@ -674,11 +740,13 @@ describe('update channels', () => {
       })
       if (url === releaseApi + '?page=2') return Response.json([stableRelease('2.1.0')])
       if (url.endsWith('/v2.1.0/update-manifest.json')) return Response.json(stableManifest('2.1.0'))
+      // In-range stable history is checked for inherited mandatory flags.
+      if (url.endsWith('/v2.0.5/update-manifest.json')) return Response.json(stableManifest('2.0.5'))
       throw Error('Unexpected URL in test: ' + url)
     })
     vi.stubGlobal('fetch', fetch)
     expect((await new AppUpdateChecker().check('manual')).info?.version).toBe('2.1.0')
-    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(fetch).toHaveBeenCalledTimes(4)
   })
 
   it('offers the verified installer-only beta.8 on the Beta channel', async () => {
@@ -932,6 +1000,378 @@ describe('update channels', () => {
     const status = await new AppUpdateChecker().check('manual')
     expect(status.info?.version).toBe('2.0.6')
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes(betaVersion))).toBe(false)
+  })
+
+  it('makes a noncritical stable target critical when a skipped stable release is critical', async () => {
+    mocks.currentVersion = '2.0.4'
+    const fetchMock = stubGitHub(
+      [stableRelease('2.0.5'), stableRelease('2.0.6')],
+      {
+        stableVersions: ['2.0.5', '2.0.6'],
+        criticalStableVersions: ['2.0.5']
+      }
+    )
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: '2.0.6', critical: true })
+    const urls = fetchMock.mock.calls.map(([url]) => String(url))
+    expect(urls.some(url => url.endsWith('/v2.0.5/update-manifest.json'))).toBe(true)
+    expect(urls.some(url => url.endsWith('/v2.0.6/update-manifest.json'))).toBe(true)
+  })
+
+  it('includes a directly critical stable target in the mandatory range', async () => {
+    mocks.currentVersion = '2.0.4'
+    stubGitHub(
+      [stableRelease('2.0.5')],
+      { stableVersions: ['2.0.5'], criticalStableVersions: ['2.0.5'] }
+    )
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: '2.0.5', critical: true })
+  })
+
+  it('excludes the installed stable version from the mandatory range', async () => {
+    mocks.currentVersion = '2.0.5'
+    const fetchMock = stubGitHub(
+      [stableRelease('2.0.5'), stableRelease('2.0.6')],
+      {
+        stableVersions: ['2.0.5', '2.0.6'],
+        criticalStableVersions: ['2.0.5']
+      }
+    )
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: '2.0.6', critical: false })
+    expect(fetchMock.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(false)
+  })
+
+  it('never offers a release at or below the installed version', async () => {
+    mocks.currentVersion = '2.0.6'
+    const stableFetch = stubGitHub(
+      [stableRelease('2.0.5'), stableRelease('2.0.6')],
+      { stableVersions: ['2.0.5', '2.0.6'] }
+    )
+    const stable = await blockedChecker().check('manual')
+    expect(stable).toMatchObject({ current: '2.0.6', hasUpdate: false, info: null })
+    expect(stableFetch.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(false)
+
+    // The Beta channel also only accepts a SemVer increase: a stable release
+    // older than the installed Beta must never be shown as a downgrade.
+    mocks.currentVersion = '3.0.0-beta.12'
+    mocks.channel = 'beta'
+    const betaFetch = stubGitHub(
+      [betaRelease(), stableRelease('2.0.5')],
+      { stableVersions: ['2.0.5'] }
+    )
+    const beta = await blockedChecker().check('manual')
+    expect(beta).toMatchObject({ current: '3.0.0-beta.12', hasUpdate: false, info: null })
+    expect(betaFetch.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(false)
+  })
+
+  it('ignores a Beta manifest critical flag that was not inherited from stable history', async () => {
+    mocks.currentVersion = '2.0.5'
+    mocks.channel = 'beta'
+    extractedVersion = beta12
+    const body = { ...conventionalBetaManifest(beta12, '44.7.0'), critical: true }
+    stubConventionalBeta(body, conventionalBetaRelease(body))
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: beta12, critical: false })
+  })
+
+  it('offers a newer verified Beta as critical when a skipped stable release is critical', async () => {
+    mocks.currentVersion = '2.0.4'
+    mocks.channel = 'beta'
+    const fetchMock = stubGitHub(
+      [betaRelease(), stableRelease('2.0.5')],
+      { stableVersions: ['2.0.5'], criticalStableVersions: ['2.0.5'] }
+    )
+    const checker = new AppUpdateChecker()
+    const status = await checker.check('manual')
+    expect(status.info).toMatchObject({ version: betaVersion, critical: true })
+    expect(fetchMock.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(true)
+
+    // The verified Beta keeps its normal installer-only path, but the inherited
+    // flag still auto-starts it and persists the critical marker.
+    await vi.waitFor(() => expect(mocks.openPath).toHaveBeenCalledOnce())
+    expect(mocks.extract).not.toHaveBeenCalled()
+    expect(checker.stateSnapshot().critical).toBe(true)
+    await vi.waitFor(async () => {
+      const marker = JSON.parse(
+        await fs.readFile(join(mocks.data, 'critical-update.json'), 'utf8')
+      ) as { forVersion: string; inherited: boolean; info: AppUpdateInfo }
+      expect(marker).toMatchObject({
+        forVersion: mocks.currentVersion,
+        inherited: true,
+        info: { version: betaVersion, critical: true }
+      })
+    })
+    await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+  })
+
+  it('resumes an inherited Beta critical marker only while the Beta channel is selected', async () => {
+    mocks.currentVersion = '2.0.4'
+    mocks.channel = 'beta'
+    stubGitHub(
+      [betaRelease(), stableRelease('2.0.5')],
+      { stableVersions: ['2.0.5'], criticalStableVersions: ['2.0.5'] }
+    )
+    const first = new AppUpdateChecker()
+    expect((await first.check('manual')).info).toMatchObject({
+      version: betaVersion, critical: true
+    })
+    await vi.waitFor(() => expect(mocks.openPath).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(first.isRunning()).toBe(false))
+
+    // The cache and marker are enough to resume the verified Beta without
+    // asking GitHub again.
+    const resumedFetch = vi.fn(async (input: string) => {
+      if (input.endsWith('/releases/assets/20') || input.endsWith(`/${betaInstallerName}`)) {
+        return new Response(betaInstaller, { status: 200 })
+      }
+      throw new Error(`Unexpected URL in test: ${input}`)
+    })
+    vi.stubGlobal('fetch', resumedFetch)
+    const resumed = new AppUpdateChecker()
+    expect((await resumed.check('manual')).info).toMatchObject({
+      version: betaVersion, critical: true
+    })
+    expect(resumedFetch.mock.calls.some(([url]) =>
+      String(url).endsWith('/releases') || String(url).endsWith('/update-manifest.json')))
+      .toBe(false)
+    await vi.waitFor(() => expect(mocks.openPath).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(resumed.isRunning()).toBe(false))
+
+    // Switching back to stable clears the stale prerelease marker; it must not
+    // auto-start or be startable through the old info.
+    mocks.channel = 'stable'
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      if (input.endsWith('/releases')) return Response.json([stableRelease('2.0.4')])
+      throw new Error(`Unexpected URL in test: ${input}`)
+    }))
+    const stable = new AppUpdateChecker()
+    expect(await stable.check('manual')).toMatchObject({ hasUpdate: false })
+    expect(await fs.stat(join(mocks.data, 'critical-update.json')).catch(() => null)).toBeNull()
+    expect(mocks.openPath).toHaveBeenCalledTimes(2)
+    stable.begin(false, legacyBetaInfo())
+    expect(stable.isRunning()).toBe(false)
+    expect(mocks.openPath).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not enforce an inherited marker once an intermediate version is installed', async () => {
+    mocks.channel = 'stable'
+    const target = stableInfo('3.3.0', true)
+    await fs.mkdir(mocks.data, { recursive: true })
+    await fs.writeFile(join(mocks.data, 'critical-update.json'), JSON.stringify({
+      forVersion: '3.1.2', inherited: true, info: target
+    }))
+    // The user installed v3.2 manually: the proof's lower bound moved past the
+    // critical release, so v3.3 is optional again.
+    mocks.currentVersion = '3.2.0'
+    const now = Date.now()
+    await fs.writeFile(join(mocks.data, 'update-check.json'), JSON.stringify({
+      forVersion: mocks.currentVersion,
+      channels: {
+        stable: {
+          auto: now, manual: now, failedAt: 0, rateLimitedUntil: 0,
+          info: null, rangeComplete: true, criticalInherited: false
+        }
+      }
+    }))
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const status = await new AppUpdateChecker().check('manual')
+    expect(status).toMatchObject({ current: '3.2.0', hasUpdate: false })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await fs.stat(join(mocks.data, 'critical-update.json')).catch(() => null)).toBeNull()
+  })
+
+  it('resumes the same inherited marker for the same installed version', async () => {
+    mocks.currentVersion = '3.2.0'
+    mocks.channel = 'stable'
+    const target = stableInfo('3.3.0', true)
+    await fs.mkdir(mocks.data, { recursive: true })
+    await fs.writeFile(join(mocks.data, 'critical-update.json'), JSON.stringify({
+      forVersion: '3.2.0', inherited: true, info: target
+    }))
+    const now = Date.now()
+    await fs.writeFile(join(mocks.data, 'update-check.json'), JSON.stringify({
+      forVersion: mocks.currentVersion,
+      channels: {
+        stable: {
+          auto: now, manual: now, failedAt: 0, rateLimitedUntil: 0,
+          info: null, rangeComplete: true, criticalInherited: false
+        }
+      }
+    }))
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: '3.3.0', critical: true })
+  })
+
+  it('keeps a bare legacy direct stable critical marker usable', async () => {
+    mocks.currentVersion = '3.2.0'
+    mocks.channel = 'stable'
+    await fs.mkdir(mocks.data, { recursive: true })
+    await fs.writeFile(
+      join(mocks.data, 'critical-update.json'),
+      JSON.stringify(stableInfo('3.3.0', true))
+    )
+    const now = Date.now()
+    await fs.writeFile(join(mocks.data, 'update-check.json'), JSON.stringify({
+      forVersion: mocks.currentVersion,
+      channels: {
+        stable: {
+          auto: now, manual: now, failedAt: 0, rateLimitedUntil: 0,
+          info: null, rangeComplete: true, criticalInherited: false
+        }
+      }
+    }))
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: '3.3.0', critical: true })
+  })
+
+  it('keeps a verified mandatory proof when refreshed history is temporarily unavailable', async () => {
+    mocks.currentVersion = '2.0.4'
+    mocks.channel = 'stable'
+    await fs.mkdir(mocks.data, { recursive: true })
+    await fs.writeFile(join(mocks.data, 'update-check.json'), JSON.stringify({
+      forVersion: mocks.currentVersion,
+      channels: {
+        stable: {
+          auto: 0, manual: 0, failedAt: 0, rateLimitedUntil: 0,
+          info: stableInfo('2.0.5', true), rangeComplete: true, criticalInherited: true
+        }
+      }
+    }))
+    const fetchMock = stubGitHub(
+      [stableRelease('2.0.5'), stableRelease('2.0.6')],
+      { stableVersions: ['2.0.5', '2.0.6'], stableManifestFailures: ['2.0.5'] }
+    )
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: '2.0.6', critical: true })
+    expect(fetchMock.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(true)
+  })
+
+  it('does not fall through to latest-tag paths when a successful Beta list has no offer', async () => {
+    mocks.currentVersion = '2.0.5'
+    mocks.channel = 'beta'
+    const fetchMock = vi.fn(async (input: string) => {
+      if (input.endsWith('/releases')) return Response.json([stableRelease('2.0.5')])
+      throw new Error(`Unexpected URL in test: ${input}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const status = await new AppUpdateChecker().check('manual')
+    expect(status).toMatchObject({ hasUpdate: false })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a valid stable target when an in-range manifest cannot be verified', async () => {
+    mocks.currentVersion = '2.0.4'
+    const fetchMock = stubGitHub(
+      [stableRelease('2.0.5'), stableRelease('2.0.6')],
+      {
+        stableVersions: ['2.0.5', '2.0.6'],
+        stableManifestFailures: ['2.0.5']
+      }
+    )
+    const checker = blockedChecker()
+    const status = await checker.check('manual')
+    expect(status).toMatchObject({
+      hasUpdate: true,
+      info: { version: '2.0.6', critical: false }
+    })
+    expect(fetchMock.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(true)
+    const cache = JSON.parse(
+      await fs.readFile(join(mocks.data, 'update-check.json'), 'utf8')
+    ) as {
+      channels: { stable: { rangeComplete: boolean; failedAt: number; info: { version: string } } }
+    }
+    expect(cache.channels.stable).toMatchObject({
+      rangeComplete: false,
+      info: { version: '2.0.6' }
+    })
+    expect(cache.channels.stable.failedAt).toBeGreaterThan(0)
+
+    // The incomplete range is not a day-long negative: once the manifest is
+    // readable again, an immediate retry can promote the target to critical.
+    stubGitHub(
+      [stableRelease('2.0.5'), stableRelease('2.0.6')],
+      {
+        stableVersions: ['2.0.5', '2.0.6'],
+        criticalStableVersions: ['2.0.5']
+      }
+    )
+    expect((await checker.check('manual')).info).toMatchObject({
+      version: '2.0.6', critical: true
+    })
+  })
+
+  it('rechecks a beta.1 cache that has no complete mandatory range', async () => {
+    mocks.currentVersion = '2.0.4'
+    mocks.channel = 'beta'
+    const now = Date.now()
+    await fs.mkdir(mocks.data, { recursive: true })
+    await fs.writeFile(join(mocks.data, 'update-check.json'), JSON.stringify({
+      forVersion: mocks.currentVersion,
+      channels: {
+        beta: {
+          auto: now, manual: now, failedAt: 0, rateLimitedUntil: 0,
+          info: legacyBetaInfo()
+        }
+      }
+    }))
+    const fetchMock = stubGitHub(
+      [betaRelease(), stableRelease('2.0.5')],
+      { stableVersions: ['2.0.5'], criticalStableVersions: ['2.0.5'] }
+    )
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: betaVersion, critical: true })
+    expect(fetchMock.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(true)
+  })
+
+  it('discards a cached offer when the installed version changes', async () => {
+    mocks.currentVersion = '2.0.5'
+    stubGitHub([stableRelease('2.0.6')], { stableVersions: ['2.0.6'] })
+    const previous = blockedChecker()
+    expect((await previous.check('manual')).info).toMatchObject({
+      version: '2.0.6', critical: false
+    })
+
+    mocks.currentVersion = '2.0.4'
+    const fetchMock = stubGitHub(
+      [stableRelease('2.0.5'), stableRelease('2.0.6')],
+      {
+        stableVersions: ['2.0.5', '2.0.6'],
+        criticalStableVersions: ['2.0.5']
+      }
+    )
+    const status = await blockedChecker().check('manual')
+    expect(status.info).toMatchObject({ version: '2.0.6', critical: true })
+    expect(fetchMock.mock.calls.some(([url]) =>
+      String(url).endsWith('/v2.0.5/update-manifest.json'))).toBe(true)
+  })
+
+  it('answers an up-to-date launch from the cached per-channel state', async () => {
+    mocks.currentVersion = '2.0.5'
+    const now = Date.now()
+    await fs.mkdir(mocks.data, { recursive: true })
+    await fs.writeFile(join(mocks.data, 'update-check.json'), JSON.stringify({
+      forVersion: mocks.currentVersion,
+      channels: {
+        stable: {
+          auto: now, manual: now, failedAt: 0, rateLimitedUntil: 0,
+          info: null, rangeComplete: true
+        }
+      }
+    }))
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const status = await blockedChecker().check('manual')
+    expect(status).toMatchObject({ current: '2.0.5', hasUpdate: false })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('lets a stable release win over a Beta by SemVer', async () => {

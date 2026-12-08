@@ -5,7 +5,10 @@
 // are needed, writes one short command per line, and closes it on stop. The
 // helper never opens the target process, injects code, hooks rendering, or
 // reads game memory. Its inputs are verified numeric PIDs and fixed capability
-// flags; commands are limited to `sample`, `rect`, `targets`, `quit`.
+// flags; commands are limited to `sample`, `rect`, `targets`, `quit`. The
+// `rect` reply also reports whether the foreground top-level window belongs to
+// the verified PID set; only GetForegroundWindow metadata is read and nothing
+// is activated, moved or messaged.
 //
 // Frame capture uses the system's ETW providers for IDXGISwapChain::Present
 // and D3D9 Present. Only events emitted by the Runtime-verified PID set and
@@ -130,10 +133,17 @@ internal static class Program
                 }
                 else if (line == "rect")
                 {
+                    // Foreground ownership is reported alongside geometry. It is
+                    // independent of rect availability: a minimized or covered
+                    // game has no visible target window, but must not leave the
+                    // HUD above an unrelated foreground application.
+                    bool? foreground = wantWindow && targetPids.Count > 0
+                        ? WindowsNative.IsTargetForeground(targetPids)
+                        : (bool?)null;
                     WriteRect(wantWindow && targetPids.Count > 0
                         ? WindowsNative.FindTargetWindow(
                             targetPids, fps != null ? fps.SelectedPid : 0, rootPid)
-                        : null);
+                        : null, foreground);
                 }
                 else if (line == "targets" || line.StartsWith("targets ", StringComparison.Ordinal))
                 {
@@ -303,9 +313,9 @@ internal static class Program
         WriteLine(json.ToString());
     }
 
-    private static void WriteRect(WindowsNative.WindowTarget? target)
+    private static void WriteRect(WindowsNative.WindowTarget? target, bool? foreground)
     {
-        StringBuilder json = new StringBuilder(110);
+        StringBuilder json = new StringBuilder(130);
         json.Append("{\"ok\":true,\"rect\":");
         if (!target.HasValue)
         {
@@ -320,6 +330,9 @@ internal static class Program
             json.Append(",\"height\":").Append(value.Height.ToString(CultureInfo.InvariantCulture));
             json.Append('}');
         }
+        json.Append(",\"foreground\":");
+        if (foreground.HasValue) json.Append(foreground.Value ? "true" : "false");
+        else json.Append("null");
         json.Append('}');
         WriteLine(json.ToString());
     }
@@ -379,6 +392,12 @@ internal static class Program
         List<int> pids = new List<int>();
         pids.Add(4101);
         pids.Add(4102);
+        Check(WindowsNative.IsForegroundTarget(4102, pids),
+            "foreground target membership", ref checks, ref failures);
+        Check(!WindowsNative.IsForegroundTarget(4103, pids),
+            "unrelated foreground is not the game", ref checks, ref failures);
+        Check(!WindowsNative.IsForegroundTarget(0, pids),
+            "missing foreground is not the game", ref checks, ref failures);
         tracker.SetTargets(pids.ToArray(), 4101);
 
         PresentReading reading = tracker.SampleAt(now);
@@ -1267,6 +1286,9 @@ internal static class Program
         private static extern bool IsIconic(IntPtr window);
 
         [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
         [DllImport("user32.dll")]
@@ -1383,6 +1405,37 @@ internal static class Program
             if (preferred.HasValue) return preferred;
             if (nonRoot.HasValue) return nonRoot;
             return root;
+        }
+
+        /// <summary>
+        /// Whether the current foreground top-level window belongs to one of the
+        /// Runtime-verified PIDs. Only GetForegroundWindow and its owning PID are
+        /// read; no process handle is opened and no window is activated, moved or
+        /// messaged. Null means the foreground is temporarily unknowable (for
+        /// example during a composition transition); callers keep the current
+        /// state instead of treating that as a different application.
+        /// </summary>
+        internal static bool? IsTargetForeground(IList<int> pids)
+        {
+            if (pids == null || pids.Count == 0) return null;
+            IntPtr foreground;
+            try { foreground = GetForegroundWindow(); }
+            catch { return null; }
+            if (foreground == IntPtr.Zero) return null;
+            uint rawPid;
+            try
+            {
+                if (GetWindowThreadProcessId(foreground, out rawPid) == 0) return null;
+            }
+            catch { return null; }
+            return IsForegroundTarget(unchecked((int)rawPid), pids);
+        }
+
+        /// <summary>Pure membership check kept separate for the deterministic self test.</summary>
+        internal static bool IsForegroundTarget(int foregroundPid, IList<int> pids)
+        {
+            if (foregroundPid <= 0 || pids == null || pids.Count == 0) return false;
+            return ContainsPid(pids, foregroundPid);
         }
 
         private static bool ContainsPid(IList<int> pids, int pid)

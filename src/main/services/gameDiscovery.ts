@@ -64,7 +64,10 @@ interface GameSpec {
    * launcher root (e.g. Hypergryph Launcher `games/Arknights`).
    */
   launcherSubdirectories?: readonly (readonly string[])[]
-  /** Omitted means the verified executable is the legal default launch. */
+  /**
+   * Omitted means the verified executable is the legal default launch, with
+   * its own directory as the working directory.
+   */
   launch?: GameLaunchRule
   screenshot?: GameScreenshotRule
 }
@@ -78,9 +81,11 @@ interface GameSpec {
  * rejects a direct start), so its default launch is the parent Launcher.exe
  * while `gameDirectory` stays the verified `Endfield Game` folder.
  *
- * NTE updates use the install root (where the official launcher lives), so
- * both the app game directory and the launch target are that root while the
- * monitored process is the nested real game, `HTGame.exe`.
+ * NTE keeps its install root (where the official launcher and Patcher SDK live)
+ * as the app game directory and update root. The default launch is the verified
+ * nested game binary `HTGame.exe`, not `NTELauncher.exe`: the launcher remains
+ * the registration/detection marker only. The nested binary's own folder is the
+ * working directory so a launch is never anchored at a parent of that binary.
  *
  * Identity V uses idv-login, a separate third-party launcher. Its own install
  * root is discovered from the installer flag/fixed roots, but that root is not
@@ -189,8 +194,10 @@ const GAME_SPECS: readonly GameSpec[] = [
       ['PerfectWorld', 'NTE'],
       ['完美世界', '异环']
     ],
+    // NTELauncher.exe is required above as the detection/registration marker,
+    // but it is not the launch target: new entries start the verified game
+    // binary directly with no arguments and its folder as the working directory.
     subdirectories: [[]],
-    launch: { file: ['NTELauncher.exe'], arguments: '', name: '异环启动器' },
     screenshot: { pictures: ['NevernessToEverness'] }
   }
 ]
@@ -510,7 +517,9 @@ async function resolveLaunch(
       launch: {
         targetPath: executablePath,
         arguments: '',
-        workingDirectory: directory,
+        // A nested game binary (NTE's HTGame.exe) needs its own folder; for
+        // every other verified layout this is the same install directory.
+        workingDirectory: dirname(executablePath),
         runAsAdmin: true
       }
     }

@@ -22,6 +22,7 @@ import {
   type KevinHudHelperCapabilities,
   type KevinHudHelperSample,
   type KevinHudSessionInfo,
+  type KevinHudWindowProbe,
   type KevinHudWindowRect
 } from '../src/main/services/kevinHudMetrics'
 
@@ -50,6 +51,7 @@ interface FakeHelper extends KevinHudHelper {
 interface FakeFactoryOptions {
   sample?: () => Promise<KevinHudHelperSample>
   windowRect?: () => Promise<KevinHudWindowRect | null>
+  windowProbe?: () => Promise<KevinHudWindowProbe>
   setTargets?: (pids: readonly number[], rootPid?: number | null) => Promise<void>
 }
 
@@ -66,6 +68,7 @@ function fakeHelper(
       sentBytes: 0
     }))),
     windowRect: vi.fn(options.windowRect ?? (async () => null)),
+    ...(options.windowProbe ? { windowProbe: vi.fn(options.windowProbe) } : {}),
     setTargets: options.setTargets ? vi.fn(options.setTargets) : undefined,
     close: vi.fn(async () => undefined)
   }
@@ -304,16 +307,23 @@ describe('Kevin HUD helper protocol', () => {
     })
 
     expect(parseKevinHudHelperMessage('{"ok":true,"rect":null}'))
-      .toEqual({ kind: 'rect', rect: null })
+      .toEqual({ kind: 'rect', rect: null, foreground: null })
     expect(parseKevinHudHelperMessage(JSON.stringify({
       ok: true,
-      rect: { x: 10.4, y: -20.6, width: 1920.2, height: 1080.8 }
+      rect: { x: 10.4, y: -20.6, width: 1920.2, height: 1080.8 },
+      foreground: true
     }))).toEqual({
       kind: 'rect',
-      rect: { x: 10, y: -21, width: 1920, height: 1081 }
+      rect: { x: 10, y: -21, width: 1920, height: 1081 },
+      foreground: true
     })
+    expect(parseKevinHudHelperMessage(JSON.stringify({
+      ok: true,
+      rect: null,
+      foreground: false
+    }))).toEqual({ kind: 'rect', rect: null, foreground: false })
     expect(parseKevinHudHelperMessage('{"ok":true,"rect":{"x":0,"y":0,"width":-1,"height":0}}'))
-      .toEqual({ kind: 'rect', rect: null })
+      .toEqual({ kind: 'rect', rect: null, foreground: null })
   })
 
   it('rejects malformed or oversized output and reports protocol errors', () => {
@@ -753,6 +763,48 @@ describe('Kevin HUD sampling service', () => {
     await vi.advanceTimersByTimeAsync(2_000)
     await settle()
     expect(factory).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns foreground ownership together with the one-shot geometry probe', async () => {
+    vi.useFakeTimers()
+    const rect = { x: 5, y: 6, width: 1920, height: 1080 }
+    const { factory, helpers } = fakeFactory({
+      windowProbe: async () => ({ rect, foreground: false })
+    })
+    const service = createService({
+      config: hudConfig({ alwaysVisible: false, metrics: ['clock'] }),
+      session: baseSession,
+      createHelper: factory
+    })
+
+    service.start()
+    await settle()
+    await expect(service.getTargetWindowProbe()).resolves.toEqual({
+      rect,
+      foreground: false
+    })
+    expect(helpers[0].close).toHaveBeenCalledTimes(1)
+    // Geometry-only consumers still receive the same rect they always did.
+    await expect(service.getTargetWindowRect()).resolves.toEqual(rect)
+    expect(helpers[1].close).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to geometry only when the helper predates foreground reporting', async () => {
+    vi.useFakeTimers()
+    const rect = { x: 1, y: 2, width: 1280, height: 720 }
+    const { factory } = fakeFactory({ windowRect: async () => rect })
+    const service = createService({
+      config: hudConfig({ alwaysVisible: false, metrics: ['clock'] }),
+      session: baseSession,
+      createHelper: factory
+    })
+
+    service.start()
+    await settle()
+    await expect(service.getTargetWindowProbe()).resolves.toEqual({
+      rect,
+      foreground: null
+    })
   })
 
   it('releases a one-shot geometry helper when measuring fails', async () => {

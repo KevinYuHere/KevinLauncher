@@ -49,8 +49,9 @@ export interface GameDiscoveryCandidate {
   alreadyAdded: boolean
   /**
    * Default legal launch. Omitted by older callers and then falls back to the
-   * verified executable; launcher-based games (Endfield/NTE/Identity V) always
-   * provide it.
+   * verified executable; launcher-based games (Endfield/Identity V) always
+   * provide it. NTE also provides it, but for its verified nested game binary
+   * rather than the launcher used only for detection/registration.
    */
   launch?: GameDiscoveryLaunch
   /** User-facing name of a distinct official launcher, e.g. 鹰角启动器. */

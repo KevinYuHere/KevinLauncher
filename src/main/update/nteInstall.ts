@@ -59,6 +59,12 @@ export interface NteInstall {
 export interface NteLocalManifest {
   manifest: NteManifest
   xml: string
+  /**
+   * Last write time of the official ResList.xml that supplied this record.
+   * Used only as provenance: a live file written after it is hashed instead of
+   * being reused on the strength of an older same-size/same-MD5 record.
+   */
+  mtimeMs?: number
 }
 
 export interface NtePredownloadRecord {
@@ -86,6 +92,23 @@ export interface NtePlan {
   unchanged: number
   changedBytes: number
   localManifestMissing: boolean
+  /** Live same-size files whose bytes were read to decide reuse. */
+  hashedFiles: number
+}
+
+export interface NtePlanOptions {
+  /**
+   * Explicit integrity check: hash every same-size live file even when the
+   * installed manifest record agrees. Normal update/pre-download leaves this
+   * false and hashes only ambiguous or provably newer candidates.
+   */
+  verify?: boolean
+  /**
+   * Aggregate checking progress over target files, not per-file byte ratios.
+   * Values only increase while the plan runs, so a caller can keep one phase
+   * bar monotonic until it explicitly starts downloading.
+   */
+  onProgress?: (done: number, total: number) => void
 }
 
 function fail(reason: string): never {
@@ -374,7 +397,7 @@ export async function readLocalNteManifest(
     const encoded = await fs.readFile(path)
     const xml = decodeNteResListUnverified(encoded, NTE_APP_ID).toString('utf8')
     const manifest = parseNteResList(xml, install.version)
-    return { manifest, xml }
+    return { manifest, xml, mtimeMs: stat.mtimeMs }
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error
     return null
@@ -667,48 +690,89 @@ export async function estimateNtePlan(
     changed,
     unchanged,
     changedBytes,
-    localManifestMissing: local === null
+    localManifestMissing: local === null,
+    hashedFiles: 0
   }
 }
 
+/** Timestamp proving when the installed official manifest was recorded. */
+function manifestProvenanceTime(local: NteLocalManifest | null): number | null {
+  const value = local?.mtimeMs
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
 /**
- * Detailed plan for an explicit update/pre-download. Even when the old manifest
- * records the same size and MD5, the live file is hashed: a same-size corrupt
- * file must be found and repaired instead of being skipped. The cheap
- * `estimateNtePlan` remains the idle/home-page path.
+ * A live file written after the installed ResList.xml cannot be covered by that
+ * record. The two-second slack tolerates coarse filesystem timestamp
+ * granularity; ordinary installs write game files before their new ResList.xml,
+ * so they keep the metadata-only fast path.
+ */
+function newerThanManifest(stat: Stats, manifestMtimeMs: number | null): boolean {
+  return manifestMtimeMs !== null && stat.mtimeMs > manifestMtimeMs + 2000
+}
+
+/**
+ * Plan an explicit update/pre-download. The normal path mirrors the official
+ * patcher's metadata comparison: a live ordinary file is reused without reading
+ * it when the installed manifest records the same path/size/MD5 and the live
+ * size agrees. Same-size candidates the manifest cannot prove are hashed
+ * selectively, so content already equal to the target is not downloaded twice.
+ *
+ * `verify` forces a full same-size pass for explicit integrity checks or when
+ * the caller cannot supply a real version-matched manifest. Missing files and
+ * wrong-size files always need a download and are never hashed here.
  */
 export async function planNteTarget(
   root: string,
   target: NteManifest,
   local: NteLocalManifest | null,
   signal: AbortSignal,
-  onHash?: (path: string, done: number, total: number) => void
+  options: NtePlanOptions = {}
 ): Promise<NtePlan> {
+  const records = localRecordMap(local)
+  const provenance = manifestProvenanceTime(local)
   const changed: NteFileEntry[] = []
   let unchanged = 0
   let changedBytes = 0
+  let hashedFiles = 0
+  let done = 0
+  const totalFiles = target.files.length
   for (const entry of target.files) {
     signal.throwIfAborted()
     const targetPath = nteTargetPath(root, entry.path)
     const stat = await lstatOrNull(targetPath)
     if (stat && (stat.isSymbolicLink() || !stat.isFile())) fail('游戏文件被链接或不是普通文件：' + entry.path)
+    let reuse = false
     if (stat && stat.size === entry.size) {
-      onHash?.(entry.path, 0, entry.size)
-      const digest = await md5File(targetPath, signal)
-      onHash?.(entry.path, entry.size, entry.size)
-      if (digest.toLowerCase() === entry.md5.toLowerCase()) {
-        unchanged++
-        continue
+      const known = records.get(entry.path.toLowerCase())
+      const manifestProves = known?.size === entry.size && known.md5 === entry.md5.toLowerCase()
+      // Without a real manifest timestamp the record has no provenance, so a
+      // constructed/synthetic local object falls back to the strict hash path.
+      const trusted = manifestProves && provenance !== null
+      const hash = options.verify === true || !trusted || newerThanManifest(stat, provenance)
+      if (hash) {
+        hashedFiles++
+        const digest = await md5File(targetPath, signal)
+        signal.throwIfAborted()
+        reuse = digest.toLowerCase() === entry.md5.toLowerCase()
+      } else {
+        reuse = true
       }
     }
-    changed.push(entry)
-    changedBytes += entry.size
+    if (reuse) unchanged++
+    else {
+      changed.push(entry)
+      changedBytes += entry.size
+    }
+    done++
+    options.onProgress?.(done, totalFiles)
   }
   return {
     changed,
     unchanged,
     changedBytes,
-    localManifestMissing: local === null
+    localManifestMissing: local === null,
+    hashedFiles
   }
 }
 
