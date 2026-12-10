@@ -1,0 +1,112 @@
+.creator-tool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+.ct-map {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+.ct-zone,
+.ct-info {
+  min-width: 0;
+}
+.ct-zone {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+}
+.ct-zone > strong {
+  display: block;
+  margin-bottom: 0.4rem;
+}
+.ct-zone button,
+.ct-info button,
+.creator-tool select,
+.creator-tool input::file-selector-button {
+  max-width: 100%;
+  min-height: 2.55rem;
+  margin: 0.14rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--line-strong);
+  color: var(--fg);
+  background: var(--surface);
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.ct-zone button:hover,
+.ct-info button:hover,
+.ct-zone button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--soft);
+  color: var(--accent);
+}
+.ct-zone button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px currentColor;
+}
+.ct-info {
+  padding: 0.8rem 1rem;
+  border-inline-start: 3px solid var(--brand);
+  background: var(--soft);
+}
+.ct-info > strong {
+  margin-inline-end: 0.5rem;
+}
+.ct-info pre {
+  margin-block: 0.65rem;
+}
+.ct-controls,
+.ct-samples {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.ct-sample {
+  display: grid;
+  gap: 0.55rem;
+  min-width: min(100%, 10rem);
+  flex: 1;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+}
+.ct-color-preview {
+  display: block;
+  padding: 1rem;
+}
+.ct-sample > span {
+  color: var(--body);
+}
+.creator-tool input,
+.creator-tool textarea,
+.creator-tool output {
+  min-width: 0;
+  max-width: 100%;
+}
+.creator-tool textarea,
+.creator-tool output {
+  width: 100%;
+  white-space: pre-wrap;
+}
+.creator-tool textarea {
+  padding: 0.8rem;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--fg);
+  font: 1rem/1.6 var(--mono);
+  resize: vertical;
+}
+.creator-tool output {
+  display: block;
+  padding: 0.65rem 1rem;
+  border-inline-start: 3px solid var(--brand);
+  background: var(--soft);
+  color: var(--fg);
+}
+.creator-tool input[type='color'] {
+  width: 3rem;
+  height: 2.75rem;
+  padding: 0.15rem;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}

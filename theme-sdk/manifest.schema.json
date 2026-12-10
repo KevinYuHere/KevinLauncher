@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KevinLauncher 扩展包清单",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "minLauncherVersion",
+    "author",
+    "license",
+    "capabilities"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 2
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^([a-z][a-z0-9-]{0,31}\\.)+[a-z][a-z0-9-]{0,31}$"
+    },
+    "name": {
+      "$ref": "#/$defs/label"
+    },
+    "author": {
+      "$ref": "#/$defs/label"
+    },
+    "license": {
+      "$ref": "#/$defs/label"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^$|\\S"
+    },
+    "version": {
+      "$ref": "#/$defs/version"
+    },
+    "minLauncherVersion": {
+      "$ref": "#/$defs/version"
+    },
+    "preview": {
+      "type": "string",
+      "maxLength": 180,
+      "pattern": "^(?:preview\\.png|(?:locales|materials|areas|ambience|effects|hud|assets|modules|pages|patches)/(?:[\\w.-]*[\\w-]/)*[\\w.-]+\\.(?:png|jpe?g|webp|svg))$"
+    },
+    "works": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["theme", "materials", "ambience", "click", "pageTransition", "launchTransition"]}
+    },
+    "accentSource": {
+      "const": "app",
+      "description": "用当前应用的主题色绘制支持配色的动效。"
+    },
+    "hostModule": {
+      "const": "kevinHud",
+      "description": "仅随启动器发行的 KEVIN HUD 扩展可绑定此原生模块。"
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "materials",
+          "areas",
+          "ambience",
+          "effects",
+          "transitions",
+          "hud",
+          "parameters",
+          "modules",
+          "pages",
+          "patches",
+          "gameProfiles"
+        ]
+      }
+    }
+  },
+  "if": { "required": ["hostModule"] },
+  "then": { "properties": { "id": { "const": "official.kevinhud" }, "capabilities": { "contains": { "const": "modules" } } } },
+  "$defs": {
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "\\S"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+    }
+  }
+}

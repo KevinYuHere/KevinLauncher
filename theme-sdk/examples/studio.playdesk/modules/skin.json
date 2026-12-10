@@ -1,0 +1,8 @@
+{
+  "name": "信号码雨皮肤",
+  "extension": {
+    "slot": "hud.skin",
+    "entry": { "label": "游玩回顾 · 信号码雨", "control": "button", "action": "toggleSkin" },
+    "render": { "recipe": "hud/skin.json" }
+  }
+}

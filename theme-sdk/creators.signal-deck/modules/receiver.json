@@ -1,0 +1,21 @@
+{
+  "name": "数据骇客 HUD",
+  "extension": {
+    "slot": "hud.skin",
+    "entry": {
+      "label": "数据骇客 HUD 皮肤",
+      "control": "switch",
+      "action": "toggleSkin",
+      "variants": [
+        { "label": "码雨", "params": { "pattern": "rain" } },
+        { "label": "发光条", "params": { "pattern": "glow" } }
+      ]
+    },
+    "settings": {
+      "parameters": "hud"
+    },
+    "render": {
+      "recipe": "hud/skin.json"
+    }
+  }
+}

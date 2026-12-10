@@ -1,0 +1,6 @@
+{
+  "targets": {
+    "gamesBar": { "toggleMotion": "rain-sweep" },
+    "launchButton": { "hoverMotion": "rain" }
+  }
+}

@@ -1,4 +1,11 @@
-import type { WallpaperStrategy } from './types'
+import type { WallpaperModelTask, WallpaperStrategy } from './types'
+import type assets from './wallpaperModelAssets.json'
+
+// CPU and GPU share one INT8 weight file per task.
+export const wallpaperModelFiles = {
+  subject: 'subject-int8.onnx',
+  fill: 'fill-cpu.onnx'
+} as const satisfies Record<WallpaperModelTask, keyof typeof assets>
 
 /** Next index for a manual previous / next step (list order, wraps). */
 export function stepIndex(length: number, index: number, delta: number): number {

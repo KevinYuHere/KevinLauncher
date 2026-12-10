@@ -1,23 +1,43 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import type { UpdateInfo } from '@shared/types'
-import { BuildNotFound, fetchManifest, getSophonBuild, runPool, type SophonBuild, type SophonChunk } from './sophon'
-import { selectCategories } from './sophonPlan'
-import { getScenario, selectionFiles } from './hoyoFiles'
-import { getPatchBuild } from './sophonPatch'
-import { getHoYoMetadata, hoyoFetch } from './hoyoNetwork'
+import { estimateChunkTransfer, getSophonBuild } from './sophon'
+import { getSophonPlan, selectCategories } from './sophonPlan'
+import { gamePath, getScenario, selectionFiles } from './hoyoFiles'
+import { estimatePatchTransfer } from './sophonPatch'
+import { estimatePackageTransfer } from './hoyoPackagePlan'
+import { gameWorkKey } from './hoyoTemp'
+import { getHoYoMetadata, HOYO_CN_LAUNCHER_ID as LAUNCHER_ID, hoyoFetch } from './hoyoNetwork'
+import { validateHoYoInstall } from './hoyoInstall'
+import { realDirectoryPath } from '../services/directoryPath'
+export { GAME_BIZ } from './hoyoInstall'
 
 const API_BASE = 'https://hyp-api.mihoyo.com/hyp/hyp-connect/api'
-/** China official HoYoPlay launcher id (Global is VYTpXlbWo8). */
-const LAUNCHER_ID = 'jGHBHlcOq1'
-export const GAME_IDS: Record<string, string> = {
+
+/**
+ * PC games distributed through the CN HoYoPlay API.
+ *
+ * `petitplanet` (星布谷地 / Petit Planet) was verified on 2026-12-02 against
+ * the public CN source
+ * https://hyp-api.mihoyo.com/hyp/hyp-connect/api/getGames?launcher_id=jGHBHlcOq1 :
+ * - getGames: id `ERYDdvf0w8`, biz `hyg_cn`
+ * - getGameConfigs: `PetitPlanet.exe`, `DOWNLOAD_MODE_CHUNK`,
+ *   `enable_audio_pkg_mgmt=true`, audio scan `PetitPlanet_Data/Persistent/audio_lang`,
+ *   audio resources `PetitPlanet_Data/Persistent/AudioAssets/Windows`, audio record
+ *   `PetitPlanet_Data/Persistent/AudioLangRecord.txt`
+ * - getGameBranches: main tag `1.0.0`, `pre_download: null`
+ *
+ * Only the CN id is mapped. The global client is intentionally absent so a CN
+ * install can never select or write the global build/patches.
+ */
+export type HoYoGame = 'genshin' | 'starrail' | 'zzz' | 'petitplanet'
+
+export const GAME_IDS: Record<HoYoGame, string> = {
   genshin: '1Z8W5NHUQb',
   starrail: '64kMb5iAWu',
-  zzz: 'x6znKlJ0xK'
+  zzz: 'x6znKlJ0xK',
+  petitplanet: 'ERYDdvf0w8'
 }
-
-export type HoYoGame = 'genshin' | 'starrail' | 'zzz'
-export const GAME_BIZ: Record<HoYoGame, string> = { genshin: 'hk4e_cn', starrail: 'hkrpg_cn', zzz: 'nap_cn' }
 
 /** HoYoPlay CommonGetAsync checks HTTP, retcode, the list node, then the game. */
 async function gameList<T>(
@@ -139,49 +159,169 @@ export async function getHoYoPackages(
   return { main: toVersionPackage(row?.main, localVersion), preDownload: toVersionPackage(row?.pre_download, localVersion) }
 }
 
-/** Advertised update size: patch delta when available, else the chunk build total. */
-async function computeTargetSize(
-  main: BranchPackage, branch: BranchPackage, localVersion: string | null, audio: string[], scenario: string,
-  filters: { ignoreFields: string[]; blacklist: string[] }, delta: boolean
-): Promise<number> {
-  const selected = <T extends { categories: { categoryId: string }[] }>(build: T, which: BranchPackage) =>
-    selectCategories(build, which, audio, filters.ignoreFields, scenario)
-  if (localVersion && branch.diffTags.includes(localVersion)) {
-    const patch = selected(await getPatchBuild(branch), branch)
-    return patch.categories.reduce((sum, category) => sum + (category.versions[localVersion]?.compressedSize ?? 0), 0)
+export interface HoYoUpdateCheckOptions {
+  /**
+   * Scan local files and verified caches to estimate the remaining transfer.
+   * Only the update page and explicit checks request this; the background
+   * version check must stay cheap.
+   */
+  detail?: boolean
+  /**
+   * Manual refresh: ignore a completed detailed result from the short-lived
+   * cache. An already running scan is still joined so refreshes cannot start a
+   * second full hash in parallel.
+   */
+  fresh?: boolean
+  signal?: AbortSignal
+}
+
+interface TransferTarget {
+  /** Advertised package/patch bytes before local reuse. */
+  advertised: number
+  /** Exact local-reuse estimate; only present for a detailed check. */
+  remaining?: number
+  /** The final CHUNK verification may still need bytes not knowable here. */
+  conservative?: boolean
+}
+
+interface DetailOutcome {
+  mainRemainingBytes?: number
+  preDownloadRemainingBytes?: number
+  mainRemainingUnknown?: boolean
+  preDownloadFinished?: boolean
+  message?: string
+}
+
+/** Re-entering the page briefly reuses the last detailed scan. */
+const DETAIL_TTL_MS = 15_000
+const detailCache = new Map<string, { at: number; value: DetailOutcome }>()
+const detailPending = new Map<string, { controller: AbortController; promise: Promise<DetailOutcome | undefined> }>()
+
+/** Stop in-flight scans and drop cached totals after a task changes the install. */
+export function invalidateHoYoUpdateInfo(gameDir?: string): void {
+  const prefix = gameDir ? gameDir.toLowerCase() + '\0' : ''
+  const owns = (key: string): boolean => !prefix || key.startsWith(prefix) || key.includes('\0' + prefix)
+  for (const [key, run] of detailPending) {
+    if (!owns(key)) continue
+    detailPending.delete(key)
+    run.controller.abort()
   }
-  if (!delta || !localVersion) {
-    const build = selected(await getSophonBuild(branch), branch)
-    return build.categories.reduce((sum, category) => sum + category.compressedSize, 0)
+  if (!prefix) {
+    detailCache.clear()
+    return
   }
-  const oldChunks = new Set<string>()
-  const old = await getSophonBuild(main, localVersion).catch(error => {
-    if (error instanceof BuildNotFound) return null
-    throw error
-  })
-  const excluded = new Set(filters.blacklist)
-  async function collect(build: SophonBuild, visit: (chunk: SophonChunk) => void) {
-    await runPool(build.categories, 8, async category => {
-      for (const file of await fetchManifest(category)) {
-        if (!excluded.has(file.name)) for (const chunk of file.chunks) visit(chunk)
-      }
-    })
+  for (const key of detailCache.keys()) if (owns(key)) detailCache.delete(key)
+}
+
+function checkedBytes(bytes: number): number {
+  if (!Number.isFinite(bytes) || bytes < 0) throw new Error('无法统计本地可复用内容')
+  return Math.ceil(bytes)
+}
+
+function advertisedPlanBytes(plan: Awaited<ReturnType<typeof getSophonPlan>>, localVersion: string): number {
+  return plan.kind === 'patch'
+    ? plan.patch.categories.reduce((sum, category) => sum + (category.versions[localVersion]?.compressedSize ?? 0), 0)
+    : plan.build.categories.reduce((sum, category) => sum + category.compressedSize, 0)
+}
+
+function detailKey(
+  game: HoYoGame, gameDir: string, scanDir: string, info: UpdateInfo, mode: string, marker: string | null,
+  filters: { ignoreFields: string[]; blacklist: string[] }, scenario: string, audio: string[]
+): string {
+  return scanDir.toLowerCase() + '\0' + gameDir.toLowerCase() + '\0' + JSON.stringify([
+    game, mode, info.currentVersion, info.latestVersion, info.preDownloadVersion,
+    info.mainSizeBytes, info.preDownloadSizeBytes, marker,
+    filters.ignoreFields, filters.blacklist, scenario, audio
+  ])
+}
+
+/** Join an identical scan, reuse a recent result, or start one cancellable scan. */
+function scanDetail(
+  key: string, fresh: boolean, signal: AbortSignal,
+  scan: (signal: AbortSignal) => Promise<DetailOutcome>
+): Promise<DetailOutcome | undefined> {
+  if (!fresh) {
+    const cached = detailCache.get(key)
+    if (cached && Date.now() - cached.at < DETAIL_TTL_MS) return Promise.resolve(cached.value)
+    if (cached) detailCache.delete(key)
   }
-  if (old) await collect(selected(old, main), chunk => oldChunks.add(chunk.name))
-  let total = 0
-  await collect(selected(await getSophonBuild(branch), branch), chunk => {
-    if (!oldChunks.has(chunk.name)) {
-      oldChunks.add(chunk.name)
-      total += chunk.size
+  const running = detailPending.get(key)
+  if (running) return running.promise
+  const controller = new AbortController()
+  const token = AbortSignal.any([signal, controller.signal])
+  const promise = (async (): Promise<DetailOutcome | undefined> => {
+    try {
+      const value = await scan(token)
+      detailCache.set(key, { at: Date.now(), value })
+      return value
+    } catch (error) {
+      if (token.aborted) return undefined
+      throw error
+    } finally {
+      if (detailPending.get(key)?.controller === controller) detailPending.delete(key)
     }
-  })
-  return total
+  })()
+  detailPending.set(key, { controller, promise })
+  return promise
+}
+
+/**
+ * Cheap checks only read branch/build metadata. A detailed check uses the same
+ * `getSophonPlan` decision as the real job (including its missing-patch error)
+ * and asks the Sophon module how much of that plan is already local.
+ */
+async function chunkTarget(
+  game: HoYoGame, gameDir: string, main: BranchPackage, target: BranchPackage, localVersion: string,
+  audio: string[], filters: { ignoreFields: string[]; blacklist: string[] }, scenario: string,
+  signal: AbortSignal, detail: boolean, predownload: boolean
+): Promise<TransferTarget> {
+  if (!detail && !target.diffTags.includes(localVersion)) {
+    const build = selectCategories(await getSophonBuild(target, undefined, signal), target,
+      audio, filters.ignoreFields, scenario)
+    return { advertised: build.categories.reduce((sum, category) => sum + category.compressedSize, 0) }
+  }
+  const plan = await getSophonPlan(main, target, localVersion, signal, audio, filters.ignoreFields, undefined, scenario)
+  const advertised = advertisedPlanBytes(plan, localVersion)
+  if (!detail) return { advertised }
+  const work = gameWorkKey(game, localVersion, target.tag, predownload ? 'preDownload' : 'update')
+  if (plan.kind === 'patch') {
+    const repairs: string[] = []
+    const remaining = await estimatePatchTransfer(plan.patch, localVersion, gameDir, filters.blacklist,
+      predownload, signal, {
+        work,
+        onNeedsVerification: targets => repairs.push(...targets)
+      })
+    return { advertised, remaining: checkedBytes(remaining), conservative: repairs.length > 0 }
+  }
+  const remaining = await estimateChunkTransfer(plan.build, plan.localBuild, gameDir, filters.blacklist,
+    predownload, signal)
+  return { advertised, remaining: checkedBytes(remaining) }
+}
+
+async function packageTarget(
+  game: HoYoGame, gameDir: string, localVersion: string, pkg: VersionPackage, audio: string[],
+  detail: boolean, predownload: boolean, signal: AbortSignal
+): Promise<TransferTarget> {
+  const files = selectPackageFiles(pkg, audio)
+  const advertised = files.reduce((sum, file) => sum + file.size, 0)
+  if (!detail) return { advertised }
+  const work = gameWorkKey(game, localVersion, pkg.version, predownload ? 'preDownload' : 'update')
+  const remaining = checkedBytes(await estimatePackageTransfer(gameDir, files, work, signal))
+  // The final verification re-downloads missing game files from the resource
+  // list. A zero archive estimate therefore cannot promise a zero-byte task.
+  return !predownload && remaining === 0
+    ? { advertised, conservative: true }
+    : { advertised, remaining }
 }
 
 export async function getHoYoUpdateInfo(
-  game: 'genshin' | 'starrail' | 'zzz',
-  gameDir: string
+  game: HoYoGame,
+  gameDir: string,
+  options: HoYoUpdateCheckOptions = {}
 ): Promise<UpdateInfo> {
+  const detail = options.detail === true
+  const fresh = options.fresh === true
+  const signal = options.signal ?? new AbortController().signal
   const info: UpdateInfo = {
     game,
     currentVersion: null,
@@ -193,53 +333,144 @@ export async function getHoYoUpdateInfo(
     preDownloadSizeBytes: 0
   }
   try {
-    info.currentVersion = (await readGameVersion(gameDir)) || null
+    try {
+      info.currentVersion = (await validateHoYoInstall(gameDir, game)).get('game_version') ?? null
+    } catch (error) {
+      info.supported = false
+      throw error
+    }
+    const localVersion = info.currentVersion
+    if (!localVersion) throw new Error('无法读取已安装游戏版本')
     let latest: string | null = null
     let pd: string | null = null
     let mainBranch: BranchPackage | null = null
     let preBranch: BranchPackage | null = null
-    const config = await getGameConfig(game)
+    let mainPackage: VersionPackage | null = null
+    let prePackage: VersionPackage | null = null
+    const config = await getGameConfig(game, signal)
     const mode = downloadMode(config)
-    const audio = await detectAudioLanguages(game, gameDir)
+    const audio = await detectAudioLanguages(game, gameDir, config)
     if (mode === 'chunk') {
-      const branches = await getGameBranches(game)
+      const branches = await getGameBranches(game, signal)
       mainBranch = branches.main
       preBranch = branches.preDownload
       latest = mainBranch?.tag ?? null
       pd = preBranch?.tag ?? null
     } else {
-      const packages = await getHoYoPackages(game, info.currentVersion ?? undefined)
-      latest = packages.main?.version ?? null
-      pd = packages.preDownload?.version ?? null
-      const size = (pkg: VersionPackage | null): number =>
-        pkg ? selectPackageFiles(pkg, audio).reduce((sum, file) => sum + file.size, 0) : 0
-      info.mainSizeBytes = size(packages.main)
-      info.preDownloadSizeBytes = size(packages.preDownload)
+      const packages = await getHoYoPackages(game, localVersion, signal)
+      mainPackage = packages.main
+      prePackage = packages.preDownload
+      latest = mainPackage?.version ?? null
+      pd = prePackage?.version ?? null
     }
     if (!latest) throw new Error('未找到游戏资源')
     info.latestVersion = latest
-    if (info.currentVersion && latest) {
-      info.hasUpdate = compareVersion(info.currentVersion, latest) < 0
-    }
+    info.hasUpdate = compareVersion(localVersion, latest) < 0
     // Starward only offers a pre-download when it is *newer* than the installed
     // version (`predownload > local`); completion is recorded by a
     // `predownload=local,version` marker in the game's config.ini.
-    const pdNewer = !!info.currentVersion && !!pd && compareVersion(info.currentVersion, pd) < 0
+    const pdNewer = !!pd && compareVersion(localVersion, pd) < 0
     info.preDownloadVersion = pdNewer ? pd : null
-    if (pdNewer && info.currentVersion && pd) {
-      const langs = audioEnumNames(audio)
-      info.preDownloadFinished =
-        (await readPredownloadMarker(gameDir)) === `${info.currentVersion},${pd},${langs}`
+
+    // Selection files and scenario are cheap local reads, never a full hash.
+    let filters: { ignoreFields: string[]; blacklist: string[] } = { ignoreFields: [], blacklist: [] }
+    let scenario = 'CATEGORY_SCENARIO_FULL'
+    if (mode === 'chunk' && mainBranch && config && (info.hasUpdate || (pdNewer && preBranch))) {
+      filters = await selectionFiles(game, gameDir, config)
+      scenario = await getScenario(gameDir, config)
     }
-    if (mainBranch && config && (info.hasUpdate || info.preDownloadVersion)) {
-      const filters = await selectionFiles(game, gameDir, config)
-      const scenario = await getScenario(gameDir, config)
-      if (info.hasUpdate) info.mainSizeBytes = await computeTargetSize(mainBranch, mainBranch, info.currentVersion, audio, scenario, filters, false)
-      if (preBranch && info.preDownloadVersion) {
-        info.preDownloadSizeBytes = await computeTargetSize(mainBranch, preBranch, info.currentVersion, audio, scenario, filters, true)
+    if (mode === 'chunk' && mainBranch && config) {
+      if (info.hasUpdate) {
+        info.mainSizeBytes = (await chunkTarget(game, gameDir, mainBranch, mainBranch, localVersion, audio,
+          filters, scenario, signal, false, false)).advertised
+      }
+      if (pdNewer && preBranch) {
+        info.preDownloadSizeBytes = (await chunkTarget(game, gameDir, mainBranch, preBranch, localVersion, audio,
+          filters, scenario, signal, false, true)).advertised
+      }
+    } else if (mode === 'package') {
+      // Raw archive sizes are cheap metadata and stay available to every check.
+      if (mainPackage) {
+        info.mainSizeBytes = (await packageTarget(game, gameDir, localVersion, mainPackage, audio,
+          false, false, signal)).advertised
+      }
+      if (prePackage) {
+        info.preDownloadSizeBytes = (await packageTarget(game, gameDir, localVersion, prePackage, audio,
+          false, true, signal)).advertised
       }
     }
-    if (!info.hasUpdate) {
+
+    let marker: string | null = null
+    if (pdNewer && pd) {
+      marker = await readPredownloadMarker(gameDir)
+      info.preDownloadFinished = marker === `${localVersion},${pd},${audioEnumNames(audio)}`
+    }
+
+    if (detail) {
+      // The marker/version key means a task that just wrote its completion state
+      // cannot reuse a scan started before it. Manual refresh bypasses a
+      // completed result but still joins the same in-flight scan. Resolve the
+      // configured path like UpdateManager; keeping both spellings in the key
+      // lets invalidation by the configured path cancel or clear this scan.
+      const scanDir = await realDirectoryPath(gameDir)
+      const key = detailKey(game, gameDir, scanDir, info, mode, marker, filters, scenario, audio)
+      const outcome = await scanDetail(key, fresh, signal, async scanSignal => {
+        const out: DetailOutcome = {}
+        if (mode === 'chunk' && mainBranch && config) {
+          if (info.hasUpdate) {
+            const target = await chunkTarget(game, scanDir, mainBranch, mainBranch, localVersion, audio,
+              filters, scenario, scanSignal, true, false)
+            if (target.remaining !== undefined && !(target.conservative && target.remaining === 0)) {
+              out.mainRemainingBytes = target.remaining
+            }
+            if (target.conservative) {
+              if (out.mainRemainingBytes === undefined) out.mainRemainingUnknown = true
+              out.message = '部分文件缺少可 patch 的基础版本，剩余量按保守上限估算，更新后会再次校验并补下缺失文件'
+            }
+          }
+          if (pdNewer && preBranch) {
+            const target = await chunkTarget(game, scanDir, mainBranch, preBranch, localVersion, audio,
+              filters, scenario, scanSignal, true, true)
+            if (target.remaining !== undefined) out.preDownloadRemainingBytes = target.remaining
+          }
+        } else if (mode === 'package') {
+          if (mainPackage && info.hasUpdate) {
+            const target = await packageTarget(game, scanDir, localVersion, mainPackage, audio,
+              true, false, scanSignal)
+            if (target.remaining !== undefined) {
+              out.mainRemainingBytes = target.remaining
+            } else {
+              out.mainRemainingUnknown = true
+              out.message = '本地压缩包可直接复用；正式更新还会按校验清单补下缺失文件，实际下载量无法精确预估'
+            }
+          }
+          if (prePackage && pdNewer) {
+            const target = await packageTarget(game, scanDir, localVersion, prePackage, audio,
+              true, true, scanSignal)
+            if (target.remaining !== undefined) out.preDownloadRemainingBytes = target.remaining
+          }
+        }
+        // The marker records a past completion; it is not proof that the reusable
+        // caches still exist. Only a successful detailed scan may ask for repair.
+        if (info.preDownloadFinished && (out.preDownloadRemainingBytes ?? 0) > 0) {
+          out.preDownloadFinished = false
+          out.message = '预下载完成标记与本地缓存不一致，请重新预下载以修复缺失内容'
+        }
+        return out
+      })
+      if (outcome) {
+        info.localReuseChecked = true
+        if (outcome.mainRemainingBytes !== undefined) info.mainRemainingBytes = outcome.mainRemainingBytes
+        if (outcome.preDownloadRemainingBytes !== undefined) {
+          info.preDownloadRemainingBytes = outcome.preDownloadRemainingBytes
+        }
+        if (outcome.mainRemainingUnknown) info.mainRemainingUnknown = true
+        if (outcome.preDownloadFinished !== undefined) info.preDownloadFinished = outcome.preDownloadFinished
+        if (outcome.message) info.message = outcome.message
+      }
+    }
+
+    if (!info.message && !info.hasUpdate) {
       info.message = info.preDownloadVersion
         ? `可预下载 ${info.preDownloadVersion}`
         : '已是最新版本'
@@ -275,55 +506,132 @@ export async function readPredownloadMarker(gameDir: string): Promise<string | n
   }
 }
 
+const AUDIO_FIELDS = ['zh-cn', 'en-us', 'ja-jp', 'ko-kr'] as const
+
+const audioMarkers: Record<string, string> = {
+  'zh-cn': 'Audio_Chinese_pkg_version',
+  'en-us': 'Audio_English(US)_pkg_version',
+  'ja-jp': 'Audio_Japanese_pkg_version',
+  'ko-kr': 'Audio_Korean_pkg_version'
+}
+const audioFolders: Record<string, string[]> = {
+  'zh-cn': ['Chinese'],
+  'en-us': ['English(US)', 'English'],
+  'ja-jp': ['Japanese'],
+  'ko-kr': ['Korean']
+}
+
+/** Official audio layout defaults, used when no launcher config is available. */
+const audioLayouts: Record<HoYoGame, { dirs: string[]; scanFiles: string[] }> = {
+  genshin: {
+    dirs: ['YuanShen_Data/StreamingAssets/AudioAssets'],
+    scanFiles: []
+  },
+  starrail: {
+    dirs: ['StarRail_Data/Persistent/AudioAssets', 'StarRail_Data/StreamingAssets/AudioAssets'],
+    scanFiles: []
+  },
+  zzz: {
+    dirs: ['ZenlessZoneZero_Data/StreamingAssets/AudioAssets'],
+    scanFiles: []
+  },
+  petitplanet: {
+    // getGameConfigs: audio_pkg_res_dir / audio_pkg_scan_dir / audio_pkg_config_dir.
+    dirs: ['PetitPlanet_Data/Persistent/AudioAssets/Windows'],
+    scanFiles: [
+      'PetitPlanet_Data/Persistent/audio_lang',
+      'PetitPlanet_Data/Persistent/AudioLangRecord.txt'
+    ]
+  }
+}
+
+function mentionsLanguage(text: string, field: (typeof AUDIO_FIELDS)[number]): boolean {
+  const lower = text.toLowerCase()
+  switch (field) {
+    case 'zh-cn': return lower.includes('chinese') || lower.includes('zh-cn')
+    case 'en-us': return lower.includes('english') || lower.includes('en-us')
+    case 'ja-jp': return lower.includes('japanese') || lower.includes('ja-jp')
+    case 'ko-kr': return lower.includes('korean') || lower.includes('ko-kr')
+  }
+}
+
+/** The official launcher may write these small records as UTF-8 or UTF-16. */
+function decodeRecord(data: Buffer): string {
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) return data.toString('utf16le', 2)
+  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) {
+    const swapped = Buffer.from(data.subarray(2))
+    swapped.swap16()
+    return swapped.toString('utf16le')
+  }
+  if (data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) {
+    return data.toString('utf8', 3)
+  }
+  return data.toString('utf8')
+}
+
 /**
  * Voice languages already installed — KevinLauncher has no voice-language setting.
- * Two sources are combined:
- * - the legacy `Audio_<lang>_pkg_version` marker files in the game root, and
- * - the voice-asset folders (`.../AudioAssets/Chinese`, `English(US)`, …), which
- *   newer installs use instead of (or in addition to) the markers.
+ * Sources are combined:
+ * - the legacy `Audio_<lang>_pkg_version` marker files in the game root,
+ * - the selected-language record (`audio_pkg_scan_dir`; Petit Planet also has
+ *   `audio_pkg_config_dir` / AudioLangRecord.txt), and
+ * - the voice-asset folders (`.../AudioAssets/Windows/Chinese`, `English(US)`, …),
+ *   which newer installs use instead of (or in addition to) the markers.
  * Checking only the markers under-reports the languages (Genshin 7.x ships three
  * voice packs with a single Chinese marker), which made the advertised
- * pre-download size too small.
+ * pre-download size too small. Petit Planet stores each installed voice pack as
+ * `<audio_pkg_res_dir>/<language>`; its audio package is not part of the game
+ * package, so the installed folders must participate in the check.
  */
 export async function detectAudioLanguages(
-  game: 'genshin' | 'starrail' | 'zzz',
-  gameDir: string
+  game: HoYoGame,
+  gameDir: string,
+  config?: HoYoGameConfig | null
 ): Promise<string[]> {
-  const markers: Record<string, string> = {
-    'zh-cn': 'Audio_Chinese_pkg_version',
-    'en-us': 'Audio_English(US)_pkg_version',
-    'ja-jp': 'Audio_Japanese_pkg_version',
-    'ko-kr': 'Audio_Korean_pkg_version'
+  const layout = audioLayouts[game]
+  const dirs = new Set(layout.dirs)
+  const scanFiles = new Set(layout.scanFiles)
+  if (config?.audioResDir) dirs.add(config.audioResDir)
+  if (game === 'petitplanet') {
+    if (config?.audioScanDir) scanFiles.add(config.audioScanDir)
+    if (config?.audioConfigDir) scanFiles.add(config.audioConfigDir)
   }
-  const folders: Record<string, string[]> = {
-    'zh-cn': ['Chinese'],
-    'en-us': ['English(US)', 'English'],
-    'ja-jp': ['Japanese'],
-    'ko-kr': ['Korean']
+
+  // Invalid remote paths are rejected by gamePath and ignored as a best-effort
+  // probe; the update itself will still validate every real target later.
+  const records: string[] = []
+  for (const relative of scanFiles) {
+    try {
+      records.push(decodeRecord(await fs.readFile(gamePath(gameDir, relative))))
+    } catch {
+      /* missing or unreadable language record */
+    }
   }
-  const audioDirs: Record<'genshin' | 'starrail' | 'zzz', string[]> = {
-    genshin: ['YuanShen_Data/StreamingAssets/AudioAssets'],
-    starrail: [
-      'StarRail_Data/Persistent/AudioAssets',
-      'StarRail_Data/StreamingAssets/AudioAssets'
-    ],
-    zzz: ['ZenlessZoneZero_Data/StreamingAssets/AudioAssets']
-  }
+
   const installed: string[] = []
-  for (const field of ['zh-cn', 'en-us', 'ja-jp', 'ko-kr']) {
+  for (const field of AUDIO_FIELDS) {
     let found = false
     try {
-      await fs.access(join(gameDir, markers[field]))
+      await fs.access(join(gameDir, audioMarkers[field]))
       found = true
     } catch {
       /* no marker file */
     }
     if (!found) {
-      for (const relative of audioDirs[game] ?? []) {
-        for (const folder of folders[field]) {
+      found = records.some(record =>
+        record.split(/\r?\n/).some(line => mentionsLanguage(line, field)))
+    }
+    if (!found) {
+      for (const relative of dirs) {
+        let root: string
+        try {
+          root = gamePath(gameDir, relative)
+        } catch {
+          continue
+        }
+        for (const folder of audioFolders[field]) {
           try {
-            const stat = await fs.stat(join(gameDir, ...relative.split('/'), folder))
-            if (stat.isDirectory()) {
+            if ((await fs.stat(join(root, folder))).isDirectory()) {
               found = true
               break
             }
@@ -403,9 +711,13 @@ export async function getGameBranches(
 
 export interface HoYoGameConfig {
   defaultDownloadMode: string
+  /** Official `audio_pkg_scan_dir`: selected voice languages for the updater. */
   audioScanDir: string
+  /** Official `audio_pkg_res_dir`: installed voice packages live below this. */
   audioResDir: string
   audioCacheDir: string
+  /** Official `audio_pkg_config_dir` (Petit Planet: AudioLangRecord.txt). */
+  audioConfigDir: string
   resCategoryDir: string
   localResDir: string
   localResCacheDir: string
@@ -417,6 +729,10 @@ export interface HoYoGameConfig {
   enableAudioPkgMgmt: boolean
 }
 
+function configText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
 /** Launcher config: download mode, audio dirs, resource-category / blacklist. */
 export async function getGameConfig(game: HoYoGame, signal?: AbortSignal): Promise<HoYoGameConfig | null> {
   const c = await gameRecord<{
@@ -424,6 +740,7 @@ export async function getGameConfig(game: HoYoGame, signal?: AbortSignal): Promi
     audio_pkg_scan_dir?: string
     audio_pkg_res_dir?: string
     audio_pkg_cache_dir?: string
+    audio_pkg_config_dir?: string
     res_category_dir?: string
     local_res_dir?: string
     local_res_cache_dir?: string
@@ -436,19 +753,20 @@ export async function getGameConfig(game: HoYoGame, signal?: AbortSignal): Promi
   }>('getGameConfigs', 'launch_configs', game, signal)
   if (!c) return null
   return {
-    defaultDownloadMode: c.default_download_mode ?? '',
-    audioScanDir: c.audio_pkg_scan_dir ?? '',
-    audioResDir: c.audio_pkg_res_dir ?? '',
-    audioCacheDir: c.audio_pkg_cache_dir ?? '',
-    resCategoryDir: c.res_category_dir ?? '',
-    localResDir: c.local_res_dir ?? '',
-    localResCacheDir: c.local_res_cache_dir ?? '',
-    gameResCutDir: c.game_res_cut_dir ?? '',
-    blacklistDir: c.blacklist_dir ?? '',
-    enableScenario: !!c.enable_scenario_pkg,
-    scenarioFile: c.local_scenario_config_path ?? '',
-    enableBlacklist: !!c.enable_resource_blacklist,
-    enableAudioPkgMgmt: !!c.enable_audio_pkg_mgmt
+    defaultDownloadMode: configText(c.default_download_mode),
+    audioScanDir: configText(c.audio_pkg_scan_dir),
+    audioResDir: configText(c.audio_pkg_res_dir),
+    audioCacheDir: configText(c.audio_pkg_cache_dir),
+    audioConfigDir: configText(c.audio_pkg_config_dir),
+    resCategoryDir: configText(c.res_category_dir),
+    localResDir: configText(c.local_res_dir),
+    localResCacheDir: configText(c.local_res_cache_dir),
+    gameResCutDir: configText(c.game_res_cut_dir),
+    blacklistDir: configText(c.blacklist_dir),
+    enableScenario: c.enable_scenario_pkg === true,
+    scenarioFile: configText(c.local_scenario_config_path),
+    enableBlacklist: c.enable_resource_blacklist === true,
+    enableAudioPkgMgmt: c.enable_audio_pkg_mgmt === true
   }
 }
 

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "id": "studio.playdesk",
+  "name": "游玩回顾",
+  "description": "从当前应用的游玩记录制作首页卡片和 HUD 指标，附带星港漫游的游戏识别示例。",
+  "author": "KevinLauncher",
+  "license": "MIT",
+  "version": "1.0.0",
+  "minLauncherVersion": "3.1.4-beta.2",
+  "accentSource": "app",
+  "capabilities": ["modules", "areas", "hud", "gameProfiles"],
+  "works": ["theme"]
+}

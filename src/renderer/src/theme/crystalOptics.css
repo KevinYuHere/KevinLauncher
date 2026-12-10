@@ -1,0 +1,90 @@
+/* One optical finish for the launch key and the optional faceted HUD.
+   The launch shader and Windows underlay supply the displaced background.
+   The deep ice-blue band is intentionally faint and slow: the table stays
+   clear, while a narrow cool streak drifts across the cut edges. */
+:is([data-kl-faceted], .kevin-hud-surface[data-pack-optics]) {
+  --crystal-outline: polygon(0 30%, 7.5% 0, 99.5% 0, 100% 1.8%, 100% 70%, 92.5% 100%, .5% 100%, 0 98.2%);
+  --crystal-glint: linear-gradient(112deg, transparent 41%, #b8ddf10c 46%, #e8fbff4a 50%, #b8ddf110 54%, transparent 59%);
+  --crystal-flow: linear-gradient(104deg, transparent 24%, #2f6f8f08 38%, #3b78991c 48%, #2f6f8f09 57%, transparent 72%);
+  --crystal-glint-mask: linear-gradient(to bottom, #000, #0002 24% 74%, #000),
+    linear-gradient(to right, #000, transparent 17% 84%, #000);
+  --crystal-flow-time: 18s;
+}
+.kevin-hud-surface[data-pack-optics] .kevin-hud-material {
+  display: block;
+  background-image: var(--crystal-glint), var(--crystal-flow);
+  background-position: 130% center, 26% center;
+  background-size: 260% 100%, 190% 100%;
+  background-repeat: no-repeat, no-repeat;
+  mask-image: var(--crystal-glint-mask);
+  animation: crystal-light-drift var(--crystal-flow-time) ease-in-out infinite;
+}
+
+/* The crown only exists for the launch key. It is a decoration, never a hit
+   target, and appears while the pointer is over the launch button. The gold
+   strokes sit behind the button, so the crystal table remains unobstructed. */
+.start-wrap:has(> [data-kl-faceted]) {
+  isolation: isolate;
+}
+.start-wrap:has(> [data-kl-faceted])::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  /* Keep the gold crest above the table. The lower body of a crown would show
+     through the clear table as a gold fill, which is exactly what this optical
+     finish must avoid. */
+  bottom: calc(100% - 9px);
+  width: calc(100% + 18px);
+  height: 30px;
+  transform: translateX(-50%) scaleX(0.22) scaleY(0.9);
+  transform-origin: 50% 100%;
+  clip-path: polygon(
+    1% 100%, 1% 56%, 12% 64%, 24% 24%, 37% 48%, 50% 4%,
+    63% 48%, 76% 24%, 88% 64%, 99% 56%, 99% 100%
+  );
+  background:
+    linear-gradient(90deg, #8a621d 0%, #f5dc96 17%, #fff5cc 31%, #d8a73e 48%, #fff0b4 65%, #e3b851 83%, #8a621d 100%),
+    linear-gradient(180deg, #fff6cf 0%, #eac45f 45%, #b78222 100%);
+  background-blend-mode: screen, normal;
+  filter: drop-shadow(0 0 3px #f8d97a99) drop-shadow(0 0 10px #d9a94355);
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+  transition:
+    opacity 0.38s ease,
+    transform 0.46s cubic-bezier(0.16, 1, 0.3, 1),
+    filter 0.38s ease;
+}
+.start-wrap:has(> [data-kl-faceted]:hover)::before {
+  opacity: 0.92;
+  transform: translateX(-50%) scaleX(1) scaleY(1);
+}
+.start-wrap:has(> [data-kl-faceted]:hover) {
+  filter: drop-shadow(0 -2px 5px #e3ae4b88);
+}
+.start-wrap > [data-kl-faceted]:hover .rim {
+  box-shadow:
+    inset 0 0 0 1px #ffe9a466,
+    0 0 12px #e7b84a55;
+}
+@keyframes crystal-light-drift {
+  0%,
+  18% {
+    background-position: 130% center, 26% center;
+  }
+  78%,
+  100% {
+    background-position: -30% center, 88% center;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kevin-hud-surface[data-pack-optics] .kevin-hud-material {
+    animation: none;
+  }
+  .start-wrap:has(> [data-kl-faceted])::before {
+    transition: none;
+  }
+}
+html[data-visual-paused] .start-wrap:has(> [data-kl-faceted])::before {
+  transition: none;
+}

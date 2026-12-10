@@ -15,6 +15,22 @@ import { dirname } from 'path'
 /** Per-file write queue: serialises concurrent saves so they can never interleave. */
 const writeChains = new Map<string, Promise<void>>()
 
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Windows may temporarily lock the destination during an atomic replacement. */
+export async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= 5 || (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES')) throw error
+      await delay(400 * (attempt + 1))
+    }
+  }
+}
+
 /**
  * Write a file via a temp file + rename, so it is never truncated by a crash.
  *
@@ -32,7 +48,7 @@ export function writeFileAtomic(file: string, data: string | Uint8Array): Promis
       .slice(2, 8)}.tmp`
     try {
       await fs.writeFile(tmp, data)
-      await fs.rename(tmp, file)
+      await renameWithRetry(tmp, file)
     } catch (error) {
       await fs.rm(tmp, { force: true }).catch(() => undefined)
       throw error
@@ -56,8 +72,6 @@ export type JsonLoadResult<T> =
   | { status: 'parse-error'; error: unknown }
   /** The file could not be read at all (locked / permission / transient). */
   | { status: 'read-error'; error: unknown }
-
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 const isSpace = (ch: string): boolean => ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t'
 
@@ -140,12 +154,23 @@ export async function loadJsonSafe<T>(file: string, attempts = 3): Promise<JsonL
   return { status: 'read-error', error: lastError }
 }
 
-/** Rename a corrupt store file aside (`<file>.corrupt`) so it can be recovered. */
-export async function quarantineFile(file: string): Promise<boolean> {
+/**
+ * Rename a corrupt store file aside so it can be recovered. The first corruption
+ * uses `<file>.corrupt`; later ones keep that historical evidence and use a
+ * timestamped `<file>.corrupt-<time>-<pid>` instead. Returns the quarantine path
+ * (or `null` when the file could not be moved).
+ */
+export async function quarantineFile(file: string): Promise<string | null> {
   try {
-    await fs.rename(file, `${file}.corrupt`)
-    return true
+    const previous = `${file}.corrupt`
+    const exists = await fs.lstat(previous).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return false
+    })
+    const quarantined = exists ? `${previous}-${Date.now()}-${process.pid}` : previous
+    await fs.rename(file, quarantined)
+    return quarantined
   } catch {
-    return false
+    return null
   }
 }

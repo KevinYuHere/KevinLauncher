@@ -1,0 +1,384 @@
+/* Signal Deck: theme-coloured glow, right-angle geometry and one continuous
+   left-edge light. Every rule is scoped by `data-kl-optical`, which only the
+   Signal Deck recipes publish; other packages, the user's font and the user's
+   glass material are untouched. */
+
+[data-kl-optical] {
+  --hk-core: var(--kl-accent, var(--brand));
+  --hk-glow: color-mix(in oklch, var(--hk-core) 62%, white);
+  --hk-deep: color-mix(in oklch, var(--hk-core) 84%, #071120);
+  --hk-tint: color-mix(in oklch, var(--hk-core) 18%, transparent);
+}
+
+/* Right-angle geometry for every published region, control and HUD-adjacent
+   surface. No clip-path bevels, no cut corners, no font-family change. */
+[data-kl-optical],
+[data-kl-optical] :is(
+  button,
+  input,
+  textarea,
+  .select-trigger,
+  .select-menu,
+  .select-option,
+  .seg,
+  .tab,
+  .seg-thumb,
+  .tab-thumb,
+  .switch-track,
+  .switch-knob,
+  .checkbox-box,
+  .game-chip,
+  .game-add,
+  .games-toggle,
+  .start-btn,
+  .rail-item,
+  .rail-thumb,
+  .rail-bar,
+  .home-info,
+  .stat-card,
+  .panel,
+  .card,
+  .glass-card,
+  .playtime-pill,
+  .linked-launch-pill,
+  .wp-btn,
+  .launch-drawer,
+  .method-drawer,
+  .modal,
+  .toast,
+  .gacha-toast,
+  .dl-pop-glass,
+  .rail-pop
+) {
+  border-radius: 0 !important;
+  clip-path: none !important;
+}
+
+/* Component-owned inner surfaces do not carry their own pill/round geometry.
+   The host recipe supplies `--kl-radius` (Signal Deck publishes 0); this covers
+   the launch-trajectory parameter panel, wallpaper list/2.5D editor, the shared
+   appearance-copy panel and the colour picker inside the forms region. It is
+   scoped to the themed area host, so semantic circles (avatars, HUD capsules,
+   sliders' pointer/knobs) and user modules keep their own radius. */
+[data-kl-optical] :is(
+  .theme-param-panel,
+  .theme-param-surface,
+  .depth-settings,
+  .wl-thumb,
+  .kh-copy .collapse-head,
+  .kh-copy-head,
+  .kh-copy-body,
+  .cutout-area,
+  .cutout-status,
+  .settings-color-panel,
+  .color-editor .react-colorful,
+  .color-editor .react-colorful__saturation,
+  .color-editor .react-colorful__hue,
+  .color-trigger-fill,
+  .color-preview,
+  .color-swatch,
+  .appearance-effect-preview
+) {
+  border-radius: var(--kl-radius, 0px) !important;
+}
+
+/* Navigation and the launch button keep their existing single left light. */
+[data-kl-optical][data-kl-area='navSelected'],
+[data-kl-optical][data-kl-area='launchButton'] {
+  background-image:
+    linear-gradient(90deg, color-mix(in oklch, var(--hk-core) 30%, transparent) 0%, color-mix(in oklch, var(--hk-core) 11%, transparent) 26%, transparent 68%) !important;
+  box-shadow:
+    inset 2px 0 0 var(--hk-core),
+    inset 10px 0 18px -12px var(--hk-core) !important;
+}
+
+/* A segmented/tab control owns exactly one fixed light at its far-left edge.
+   Selecting another option must not move it; the ordinary sliding thumb and
+   active label keep the stock text/background contrast. */
+[data-kl-optical][data-kl-area='segmented'],
+[data-kl-optical][data-kl-area='tabs'],
+[data-kl-optical][data-kl-area='forms'] :is(.segmented, .tabs) {
+  border-color: transparent !important;
+  background-image:
+    linear-gradient(90deg, color-mix(in oklch, var(--hk-core) 30%, transparent) 0%, color-mix(in oklch, var(--hk-core) 11%, transparent) 26%, transparent 68%) !important;
+  box-shadow:
+    inset 2px 0 0 var(--hk-core),
+    inset 10px 0 18px -12px var(--hk-core) !important;
+}
+
+/* A dropdown panel is one control surface: its light belongs to the panel's
+   own left edge, never to every option row. Selected rows keep the existing
+   brand text/background and lose the per-item outline. */
+[data-kl-optical][data-kl-area='dropdowns'] {
+  border-color: transparent !important;
+  background-image:
+    linear-gradient(90deg, color-mix(in oklch, var(--hk-core) 30%, transparent) 0%, color-mix(in oklch, var(--hk-core) 10%, transparent) 32%, transparent 72%) !important;
+  box-shadow:
+    inset 2px 0 0 var(--hk-core),
+    inset 10px 0 18px -12px var(--hk-core) !important;
+}
+[data-kl-optical][data-kl-area='dropdowns'] .wp-region-layer {
+  /* The menu's wallpaper layer paints above the panel background. Keep the
+     fixed edge on that layer so option rows cannot cover it. */
+  box-shadow:
+    inset 2px 0 0 var(--hk-core),
+    inset 10px 0 18px -12px var(--hk-core) !important;
+}
+[data-kl-optical][data-kl-area='dropdowns'] .select-option,
+[data-kl-optical][data-kl-area='dropdowns'] .select-option.active,
+[data-kl-optical][data-kl-area='dropdowns'] .select-option[aria-selected='true'] {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background-image: none !important;
+  box-shadow: none !important;
+}
+
+/* One line, not a second decorative rail: align the shared rail treatment with
+   the Signal Deck's theme-colour left edge while keeping the contrast token for
+   the selected label. */
+[data-kl-optical][data-kl-area='navSelected'] > .kl-ornament > .rim {
+  border: 0 !important;
+  background-image: linear-gradient(180deg, transparent 12%, var(--hk-core) 24%, var(--hk-core) 76%, transparent 88%) !important;
+  background-size: 2px 100% !important;
+  background-position: left center !important;
+  background-repeat: no-repeat !important;
+  opacity: 1 !important;
+}
+
+/* Inputs, selects, buttons and the other generic controls use the same single
+   inward light on their own left edge: no full border and no outer ring on the
+   other three sides. The exclusions keep the home containers and the game bar
+   (owned by their own treatment and the standalone HUD glow) untouched. */
+[data-kl-optical] :is(
+    .btn,
+    .input,
+    .select,
+    .select-trigger,
+    .inline-edit-input,
+    .text-input,
+    .color-trigger,
+    textarea,
+    .switch-track,
+    .checkbox-box
+  ):not(.home *):not(.games-wrap *),
+[data-kl-optical]:is([data-kl-area='inputs']):not(.home *):not(.games-wrap *) {
+  border-color: transparent !important;
+  background-image:
+    linear-gradient(90deg, color-mix(in oklch, var(--hk-core) 28%, transparent) 0%, color-mix(in oklch, var(--hk-core) 10%, transparent) 30%, transparent 66%) !important;
+  box-shadow:
+    inset 2px 0 0 var(--hk-bar, var(--hk-core)),
+    inset 10px 0 18px -12px var(--hk-core) !important;
+}
+
+/* A brand-filled primary button keeps the same edge but uses the lighter glow
+   so the bar is still visible against its own fill. */
+[data-kl-optical][data-kl-area='forms'] .btn.primary,
+[data-kl-optical][data-kl-area='dialogs'] .btn.primary {
+  --hk-bar: var(--hk-glow);
+}
+
+/* The old row separators were a second, repeated outline next to those
+   controls. The form keeps its own soft boundary; rows are separated by
+   spacing and the existing text hierarchy. */
+[data-kl-optical][data-kl-area='forms'] .settings-row {
+  border-bottom-color: transparent !important;
+}
+
+/* Keyboard focus stays clearly visible as one deliberate ring, while the
+   ordinary state has only the left light. */
+[data-kl-optical] :is(
+    .btn,
+    .input,
+    .select,
+    .select-trigger,
+    .inline-edit-input,
+    .text-input,
+    .color-trigger,
+    textarea,
+    .switch-track,
+    .checkbox-box
+  ):not(.home *):not(.games-wrap *):focus-visible,
+[data-kl-optical]:is(
+    [data-kl-area='inputs'],
+    [data-kl-area='segmented'],
+    [data-kl-area='tabs']
+  ):not(.home *):not(.games-wrap *):focus-visible {
+  outline: 2px solid var(--hk-glow) !important;
+  outline-offset: 2px !important;
+  /* Replace the stock focus ring/box-shadow with the same left light. */
+  box-shadow:
+    inset 2px 0 0 var(--hk-bar, var(--hk-core)),
+    inset 10px 0 18px -12px var(--hk-core) !important;
+}
+[data-kl-optical][data-kl-area='dropdowns'] .select-option:focus-visible {
+  outline: 2px solid var(--hk-glow) !important;
+  outline-offset: 2px !important;
+}
+
+/* Flat, minimal panel treatment: a single 1px theme edge, never a bevel or a
+   rounded capsule. */
+[data-kl-optical]:is(
+  [data-kl-area='cards'],
+  [data-kl-area='forms'],
+  [data-kl-area='dialogs'],
+  [data-kl-area='drawer'],
+  [data-kl-area='toast'],
+  [data-kl-area='downloadOverlay']
+) {
+  border-color: color-mix(in oklch, var(--hk-core) 38%, transparent) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--hk-core) 20%, transparent) !important;
+}
+
+/* No old laser sweeps, orbiting packets, prism locks, fiber flow or equalizer
+   bars. The Signal Deck has one continuous ambience field and no per-widget
+   looping animation besides the shared slow rain. */
+[data-kl-optical] .kl-ornament::after {
+  animation: none !important;
+}
+
+[data-kl-optical][data-kl-area='navSelected'] {
+  background-color: transparent !important;
+  color: var(--contrast-selection-fg, var(--chrome-fg));
+}
+
+/* Keep the user's glass material visible underneath: the button itself is a
+   theme-tinted glass face, not an opaque brand slab. The recipe's full 1px lit
+   outline is cleared here; the only edge light is the ornament's left line. */
+[data-kl-optical][data-kl-area='launchButton'].start-btn {
+  /* The generic --hk-glow is already 38% white, and beta10 mixed that again
+     with white; for the Signal Deck accent the left line kept only 49% / 38%
+     of the theme colour's OKLCH chroma, which read as white rather than light.
+     The launch key must stay a coloured light, so derive both edge values from
+     the live accent itself: keep its hue and its own chroma, and lift only the
+     OKLCH lightness to a luminous floor. `max()` never darkens an accent that
+     is already lighter than the floor. Any chroma the display cannot show at
+     that lightness is reduced by sRGB gamut mapping, not by adding white. The
+     breathing opacity below remains the only extra multiplier; the gradient
+     stops carry the fill alpha. */
+  --hk-edge: oklch(from var(--hk-core) max(l, 0.8) c h);
+  --hk-edge-peak: oklch(from var(--hk-core) max(l, 0.84) c h);
+  background-color: color-mix(in oklch, var(--hk-core) 16%, transparent) !important;
+  border-color: transparent !important;
+  color: var(--chrome-fg);
+}
+
+/* The normal launch key breathes its one left light. Only the two layers that
+   paint the left edge are modulated: both are below the label, the progress
+   ring and the beta8 hover-rain canvas, so the text and hover feedback keep
+   their stacking order. The material texture/facet layers and an optional
+   shader are appended after `.surface`/`.rim`; positive z-index inside the
+   ornament's isolated stacking context keeps them from painting over the line.
+   The inward glow itself is three static gradients (narrow saturated bleed,
+   mid falloff, wide halo), all in the live theme colour; only their common
+   opacity is animated (no per-frame blur, filter or whole-button outer shadow).
+   The narrow stop starts at the brighter peak under the 2px rim and switches to
+   the fuller-chroma edge immediately inside it; colour, not white, carries the
+   visible falloff. */
+[data-kl-optical][data-kl-area='launchButton'].start-btn > .kl-ornament > :is(.surface, .rim) {
+  animation: kl-start-left-breathe 2.2s ease-in-out infinite;
+}
+[data-kl-optical][data-kl-area='launchButton'].start-btn > .kl-ornament > .surface {
+  z-index: 1;
+  background-image:
+    /* Narrow high-chroma bleed hugging the 2px bar. */
+    linear-gradient(
+      90deg,
+      color-mix(in oklch, var(--hk-edge-peak) 92%, transparent) 0%,
+      color-mix(in oklch, var(--hk-edge) 68%, transparent) 8%,
+      transparent 26%
+    ),
+    /* Mid falloff: keeps the bright band from ending on a hard step. */
+    linear-gradient(
+      90deg,
+      color-mix(in oklch, var(--hk-edge) 54%, transparent) 0%,
+      color-mix(in oklch, var(--hk-edge) 38%, transparent) 20%,
+      transparent 52%
+    ),
+    /* Wide same-theme halo. It reaches under the label at low alpha but is
+       effectively gone before the button's centre text starts. */
+    linear-gradient(
+      90deg,
+      color-mix(in oklch, var(--hk-core) 34%, transparent) 0%,
+      color-mix(in oklch, var(--hk-core) 20%, transparent) 32%,
+      color-mix(in oklch, var(--hk-core) 7%, transparent) 60%,
+      transparent 84%
+    ) !important;
+  opacity: 1;
+}
+[data-kl-optical][data-kl-area='launchButton'].start-btn > .kl-ornament > .rim {
+  z-index: 2;
+  /* rim: 1 in the recipe paints a 1px outline on all four sides (kl-sized-rim).
+     The Signal Deck key is one left line, not a full ring. */
+  border: 0 !important;
+  background-image:
+    linear-gradient(
+      180deg,
+      transparent 3%,
+      color-mix(in oklch, var(--hk-edge) 74%, transparent) 9%,
+      var(--hk-edge) 18%,
+      var(--hk-edge-peak) 46%,
+      var(--hk-edge-peak) 58%,
+      var(--hk-edge) 82%,
+      color-mix(in oklch, var(--hk-edge) 64%, transparent) 92%,
+      transparent 98%
+    ) !important;
+  background-size: 2px 100% !important;
+  background-position: left center !important;
+  background-repeat: no-repeat !important;
+  opacity: 1;
+}
+@keyframes kl-start-left-breathe {
+  0%,
+  100% {
+    opacity: 0.8;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+/* A running game, a hidden launcher or reduced motion gets one bright static
+   edge instead of a frozen mid-fade frame. A disabled key neither breathes nor
+   inherits the paused/reduced-motion bright floor: it stays visibly dimmed. */
+html[data-visual-paused] [data-kl-optical][data-kl-area='launchButton'].start-btn:not(:disabled) > .kl-ornament > :is(.surface, .rim) {
+  animation: none !important;
+  opacity: 1;
+}
+[data-kl-optical][data-kl-area='launchButton'].start-btn:disabled > .kl-ornament > :is(.surface, .rim) {
+  animation: none !important;
+  opacity: 0.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-kl-optical][data-kl-area='launchButton'].start-btn:not(:disabled) > .kl-ornament > :is(.surface, .rim) {
+    animation: none !important;
+    opacity: 1;
+  }
+}
+
+[data-kl-optical][data-kl-area='updateIndicator'] .rail-update-dot,
+[data-kl-optical][data-kl-area='downloadRing'] circle:last-child {
+  color: var(--hk-core);
+}
+
+/* Hide just the three base layers when the area recipe requests it. */
+.kl-ornament[data-kl-ornament='hidden']
+  > :is(.surface, .rim, .facet) {
+  display: none;
+}
+
+/* Signal Deck's launch hover: the shared foreground code rain is the hover
+   feedback, so the stock white sweep is removed only while that rain canvas is
+   actually mounted. Every other theme (and a themed area without Signal Deck)
+   keeps its own existing hover. The canvas rides inside the already-clipped
+   button, below the label and progress layers, and never receives the pointer. */
+.kl-start-rain {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+.start-btn:has(> .kl-start-rain)::after {
+  display: none !important;
+}

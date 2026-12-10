@@ -1,0 +1,105 @@
+{
+  "parameters": [
+    {
+      "scope": "theme",
+      "id": "mist",
+      "name": "雾面深度",
+      "kind": "number",
+      "min": 0,
+      "max": 32,
+      "step": 1,
+      "default": 9,
+      "bindings": [
+        {
+          "to": "material",
+          "property": "blur"
+        }
+      ],
+      "control": {
+        "kind": "surface",
+        "width": 160,
+        "height": 80,
+        "layers": [
+          {
+            "shape": "image",
+            "asset": "assets/chart.svg",
+            "x": 0,
+            "y": 0,
+            "width": 160,
+            "height": 80
+          },
+          {
+            "shape": "line",
+            "x": "mist",
+            "x2": "mist",
+            "y": 0,
+            "y2": 80,
+            "stroke": "#FFB269"
+          }
+        ],
+        "handles": [
+          {
+            "id": "marker",
+            "label": "海图坐标",
+            "x": "mist",
+            "y": "radius"
+          }
+        ]
+      }
+    },
+    {
+      "scope": "theme",
+      "id": "radius",
+      "name": "玻璃圆角",
+      "kind": "number",
+      "min": 0,
+      "max": 30,
+      "step": 1,
+      "default": 14,
+      "bindings": [
+        {
+          "to": "area",
+          "property": "radius"
+        }
+      ]
+    },
+    {
+      "scope": "module.station",
+      "id": "goal",
+      "name": "观测目标",
+      "kind": "number",
+      "min": 1,
+      "max": 24,
+      "step": 1,
+      "default": 12,
+      "bindings": [
+        {
+          "to": "module",
+          "property": "goal"
+        }
+      ],
+      "control": {
+        "kind": "dial"
+      }
+    },
+    {
+      "scope": "hud",
+      "id": "bend",
+      "name": "HUD 切角",
+      "kind": "number",
+      "min": 0,
+      "max": 30,
+      "step": 1,
+      "default": 8,
+      "bindings": [
+        {
+          "to": "hud",
+          "property": "cut"
+        }
+      ],
+      "control": {
+        "kind": "dial"
+      }
+    }
+  ]
+}

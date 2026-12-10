@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.0.0-beta.25",
+  "id": "official.classics",
+  "version": "1.0.0",
+  "name": "经典外观",
+  "author": "KevinLauncher",
+  "license": "MIT",
+  "description": "霆骇列律与星轨手记，以及两款玻璃材质、三款启动特效和两种鼠标反馈。",
+  "capabilities": [
+    "areas",
+    "materials",
+    "transitions",
+    "effects"
+  ]
+}
