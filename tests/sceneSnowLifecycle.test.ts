@@ -3,6 +3,7 @@ import { ambienceSurface } from '../src/renderer/src/theme/ambient'
 import { mountSceneAtmosphere } from '../src/renderer/src/theme/sceneAtmosphereMount'
 import { BUILTIN_SNOW, resolveSceneAtmosphere, type SceneAtmosphereOption } from '../src/shared/sceneAtmosphere'
 import { visualBudget } from '../src/renderer/src/theme/shaderSurface'
+import { compileTheme } from '../src/main/services/themePackage'
 
 type Listener = { type: string; fn: EventListener; capture: boolean }
 
@@ -250,6 +251,11 @@ describe('scene snow lifecycle', () => {
     const signal: SceneAtmosphereOption = {
       id: 'creators.signal-deck',
       label: '码雨',
+      pack: compileTheme(new Map([['manifest.json', Buffer.from(JSON.stringify({
+        id: 'creators.signal-deck', name: '码雨', author: '测试', license: 'MIT',
+        schemaVersion: 2, version: '2.1.0', minLauncherVersion: '3.1.4-beta.2',
+        capabilities: [], accentSource: 'app'
+      }))]]), '3.1.4-beta.2'),
       recipe: {
         ...BUILTIN_SNOW,
         kind: 'digital',
@@ -293,7 +299,7 @@ describe('scene snow lifecycle', () => {
     expect(doc.documentElement.dataset.sceneAtmosphereColor).toBeUndefined()
 
     // A third-party scene and host snow keep their authored appearance.
-    const other: SceneAtmosphereOption = { ...signal, id: 'test.rain' }
+    const other: SceneAtmosphereOption = { ...signal, id: 'test.rain', pack: undefined }
     const stopOther = mountSceneAtmosphere(other, '#E7395C')
     expect(doc.documentElement.dataset.sceneAtmosphereColor).toBe('#17468C')
     stopOther()

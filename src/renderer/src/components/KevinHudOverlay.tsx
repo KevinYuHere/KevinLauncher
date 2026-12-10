@@ -1,3 +1,4 @@
+import { isExtensionMetricId } from '@shared/moduleMetrics'
 import {
   useCallback,
   useEffect,
@@ -38,7 +39,7 @@ import {
 } from './hudHandover'
 import {
   hudSweepEdgePx,
-  isSignalDeckHudSkin,
+  usesHudRainSweep,
   nextHudSweepRun,
   type HudSweepMode,
   type HudSweepRun
@@ -478,7 +479,12 @@ export function KevinHudOverlay({
     lastVisiblePhase.current = phase
   }
   const exitFrom = phase === 'exit' ? lastVisiblePhase.current : null
-  const sweepSkin = isSignalDeckHudSkin(frame?.themeSkin)
+  const skin = frame?.themeSkin
+  const phaseArt = skin?.phases?.[lastVisiblePhase.current]
+  const decoration = phaseArt?.decoration ?? skin?.decoration ?? skin?.glyphFlow
+  const artCss = phaseArt?.css ?? skin?.css
+  const artSvg = phaseArt?.svg ?? skin?.svg
+  const sweepSkin = usesHudRainSweep(frame?.themeSkin)
   // A skin edit while the settled HUD is already on screen is not an entrance.
   // If this session used the sweep before, drop the old entrance animations
   // instead of replaying them when the selection moves to another skin.
@@ -652,11 +658,10 @@ export function KevinHudOverlay({
   }, [entryEpoch, phase, monitorValuesReady])
 
   const handleSweepProgress = useCallback(
-    (progress: number, mode: HudSweepMode) => {
+    (progress: number, mode: HudSweepMode, width: number) => {
       sweepProgress.current = progress
       const surface = surfaceRef.current
       if (!surface) return
-      const width = surface.clientWidth || surface.offsetWidth || 0
       if (!(width > 0)) return
       const edge = hudSweepEdgePx(mode, progress, width)
       // The reveal edge and the rain band share this exact progress. Setting the
@@ -733,7 +738,7 @@ export function KevinHudOverlay({
       next.mode === 'exit' ? '0px' : '20px'
     )
     setSweepRun(next)
-  }, [entryEpoch, frame?.themeSkin, phase])
+  }, [entryEpoch, sweepSkin, phase])
 
   // The already visible HUD's separate content stage: announce → monitor. This
   // runs on the same surface and inside the same host/measurement lifetime. It
@@ -757,6 +762,7 @@ export function KevinHudOverlay({
       token,
       reducedMotion: prefersReducedMotion(),
       skinDirection: frame?.themeSkin?.direction,
+      motion: frame?.themeSkin?.handoverMotion,
       configDirection: config?.direction
     })
     handoverMachine.current = next
@@ -1023,7 +1029,8 @@ export function KevinHudOverlay({
     metric: KevinHudMetric,
     options: { fullMemory?: boolean } = {}
   ): ReactElement => {
-    const item = resolveKevinHudItemVisual(config, metric, appName)
+    const metricLabel = isExtensionMetricId(metric) ? frame?.metricLabels?.[metric] : undefined
+    const item = resolveKevinHudItemVisual(config, metric, appName,metricLabel)
     const alignment = kevinHudItemAlignment(item.style)
 
     if (metric === 'appName') {
@@ -1098,7 +1105,7 @@ export function KevinHudOverlay({
             : { text: '--', unavailable: true }
         : formatKevinHudValue(values[metric])
     const description = item.style.description
-    const aria = kevinHudMetricAriaLabel(metric)
+    const aria = metricLabel ?? kevinHudMetricAriaLabel(metric)
     const ariaValue = value.unavailable ? `${aria}：不可用` : `${aria}：${value.text}`
     return (
       <div
@@ -1133,7 +1140,7 @@ export function KevinHudOverlay({
               <KevinHudMetricGlyph metric={metric} />
             ) : (
               <span className="kevin-hud-metric-label">
-                {kevinHudMetricLabel(metric)}
+                {metricLabel ?? kevinHudMetricLabel(metric)}
               </span>
             )}
           </span>
@@ -1253,7 +1260,9 @@ export function KevinHudOverlay({
           } as CSSProperties : { ...surfaceStyle, ...handoverStyle }}
           data-pack-skin={frame?.themeSkin ? frame.themeSkin.shape??'crystal' : undefined}
           data-pack-direction={frame?.themeSkin?.direction}
-          data-pack-glyph-flow={frame?.themeSkin?.glyphFlow}
+          data-pack-decoration={decoration}
+          data-pack-corner-style={nativeRadius ? undefined : frame?.themeSkin?.cornerStyle}
+          data-pack-glyph-flow={decoration === 'rain' ? 'rain' : undefined}
           data-pack-edge={frame?.themeSkin?.edge}
           data-pack-optics={!!frame?.themeSkin?.facets?.length || undefined}
           data-pack-optical={frame?.themeSkin?.opticalStyle}
@@ -1299,21 +1308,21 @@ export function KevinHudOverlay({
         >
           <div className="kevin-hud-background" aria-hidden="true">
             <span className="kevin-hud-fill" />
-            {frame.themeSkin && (frame.themeSkin.css || frame.themeSkin.svg || frame.themeSkin.glyphFlow === 'rain') && <span className="khud-pack-art" data-theme-pkg={frame.themeSkin.id} data-pack-css={frame.themeSkin.cssPath}>
-              {frame.themeSkin.css && <style>{frame.themeSkin.css}</style>}
+            {skin && (artCss || artSvg || decoration === 'rain' || decoration === 'edge-glow') && <span className="khud-pack-art" data-theme-pkg={skin.id} data-pack-css={phaseArt?.cssPath ?? skin.cssPath}>
+              {artCss && <style>{artCss}</style>}
               {!nativeBackground && <span className="surface"/>}
               {!nativeBorder && <span className="rim"/>}
               {!nativeBackground && <span className="facet"/>}
-              {frame.themeSkin.glyphFlow === 'rain' && (
+              {decoration === 'rain' && (
                 <HudRainCanvas
-                  color={frame.themeSkin.accent}
-                  direction={frame.themeSkin.direction ?? 'right'}
-                  density={frame.themeSkin.rainDensity}
-                  style={frame.themeSkin.rainStyle}
+                  color={skin.accent}
+                  direction={skin.direction ?? 'right'}
+                  density={skin.rainDensity}
+                  style={skin.rainStyle}
                   active={phase !== 'exit'}
                 />
               )}
-              {frame.themeSkin.svg && <img className="mark" alt="" src={frame.themeSkin.svg}/>}
+              {artSvg && <img className="mark" alt="" src={artSvg}/>}
             </span>}
             <span className="kevin-hud-material" />
           </div>

@@ -9,6 +9,14 @@ const names: Record<string, string> = {
 }
 export const paletteHostTokens = [...Object.values(names), '--chrome-fg-3', '--on-brand', '--on-brand-soft']
 
+/** The launcher palette is applied to .app; standalone surfaces inherit the root palette. */
+export function hostBrandColor(): string | undefined {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return undefined
+  const host = document.querySelector?.('.app') ?? document.documentElement
+  const value = getComputedStyle(host).getPropertyValue('--brand').trim()
+  return /^#[\da-f]{6}$/i.test(value) ? value : undefined
+}
+
 export function resolvePackPalette(pack: ThemePack | undefined, native: CSSStyleDeclaration,
   manualBrand: boolean, manualMaterial: boolean, params: Record<string, ThemeParamValue> = {},
   brand?: string | null) {

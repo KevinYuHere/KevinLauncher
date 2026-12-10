@@ -16,6 +16,11 @@
           "to": "hud",
           "property": "css",
           "values": { "rain": "hud/rain.css", "glow": "hud/glow.css" }
+        },
+        {
+          "to": "hud",
+          "property": "decoration",
+          "values": { "rain": "rain", "glow": "edge-glow" }
         }
       ]
     },

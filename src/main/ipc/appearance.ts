@@ -13,6 +13,7 @@ import {
 } from '../services/themeRegistry'
 import type { ThemeChoiceEdit } from '@shared/themePack'
 import { moduleWindowOwner } from '../services/windowRole'
+import { AppStore,requireApp } from '../services/appStore'
 import { floatingThemeView } from '../services/themeModuleView'
 import { moduleDataFile, readModuleData } from '../services/themeModuleState'
 import { handleIpc } from './access'
@@ -40,7 +41,9 @@ export function registerThemeIpc() {
   handleIpc('themes:list', event => serialTheme(async () => {
     const library = await snapshot()
     const owner = moduleWindowOwner(event.sender)
-    return owner ? floatingThemeView(library, owner, await readModuleData(moduleDataFile(app.getPath('userData')))) : library
+    if (!owner) return library
+    const params = owner.appId ? requireApp(await AppStore.load(),owner.appId).themeWorkParams : undefined
+    return floatingThemeView(library,owner,await readModuleData(moduleDataFile(app.getPath('userData'))),params)
   }))
   handleIpc('themes:choose', (_e, choice: ThemeChoiceEdit) => mutate(() => chooseTheme(choice)))
   handleIpc('themes:install', async (_e, drop?: string) => {

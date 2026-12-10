@@ -16,7 +16,7 @@ import {
 } from '../src/renderer/src/components/hudHandover'
 import {
   HUD_SWEEP_DURATION_MS,
-  isSignalDeckHudSkin
+  usesHudRainSweep
 } from '../src/renderer/src/components/hudSweep'
 import {
   KevinHudOverlay,
@@ -375,9 +375,9 @@ describe('HUD handover renderer entry and preserved stages', () => {
   })
 
   it('still recognizes the official Signal Deck skin as the same one HUD', () => {
-    expect(isSignalDeckHudSkin({
+    expect(usesHudRainSweep({
       id: 'creators.signal-deck',
-      glyphFlow: 'rain',
+      visibilityMotion: 'rain-sweep',
       cut: 0,
       accent: '#E7395C',
       snow: false,

@@ -15,6 +15,8 @@ const NO_ITEMS: GalleryItem[] = []
 interface GalleryViewProps {
   entry: AppEntry
   active: boolean
+  range?:{start:number;end:number}
+  onClearRange: () => void
   onBack: () => void
   onEdit: () => void
 }
@@ -69,7 +71,7 @@ function GalleryTile({
   )
 }
 
-export default function GalleryView({ entry, active, onBack, onEdit }: GalleryViewProps): ReactElement {
+export default function GalleryView({ entry, active, range, onClearRange, onBack, onEdit }: GalleryViewProps): ReactElement {
   const dir = entry.screenshotDirectory
   const scope = JSON.stringify([entry.id, dir])
   const [listing, setListing] = useState<{ scope: string; items: GalleryItem[] }>()
@@ -87,7 +89,8 @@ export default function GalleryView({ entry, active, onBack, onEdit }: GalleryVi
   const frame = useRef(0)
   const [focused, setFocused] = useState<number | null>(null)
   const pendingFocus = useRef<number | null>(null)
-  const items = listing?.scope === scope ? listing.items : NO_ITEMS
+  const items = useMemo(()=>listing?.scope === scope ? range ? listing.items.filter(item=>item.mtimeMs>=range.start && item.mtimeMs<=range.end)
+    : listing.items : NO_ITEMS,[listing,scope,range])
   const paths = useMemo(() => items.map((item) => item.path), [items])
 
   useEffect(() => {
@@ -246,7 +249,7 @@ export default function GalleryView({ entry, active, onBack, onEdit }: GalleryVi
     <div className="page gallery-page" ref={pageRef}>
       <div className="page-header">
         <div>
-          <h1 className="page-title">图库 · {entry.name}</h1>
+          <h1 className="page-title">{range ? '本次游戏截图' : '图库'} · {entry.name}</h1>
           <p className="page-subtitle" aria-live="polite">
             {dir
               ? listingError
@@ -258,6 +261,7 @@ export default function GalleryView({ entry, active, onBack, onEdit }: GalleryVi
           </p>
         </div>
         <div className="page-actions">
+          {range && <button className="btn" onClick={onClearRange}>查看全部截图</button>}
           {dir && (
             <button className="btn" onClick={() => void window.api.openPath(dir)}>
               打开截图文件夹
@@ -323,9 +327,9 @@ export default function GalleryView({ entry, active, onBack, onEdit }: GalleryVi
           </div></div>
         ) : !hasItems ? (
           <div className="panel"><div className="empty">
-            <div className="empty-title">{loading || listing?.scope !== scope ? '正在读取截图…' : '没有找到图片'}</div>
+            <div className="empty-title">{loading || listing?.scope !== scope ? '正在读取截图…' : range ? '这次游玩期间没有截图' : '没有找到图片'}</div>
             {!loading && listing?.scope === scope && (
-              <div>请确认截图目录正确，或截图保存后点「刷新」。支持 PNG、JPG、WebP 等常见图片格式。</div>
+              <div>{range ? '可以点「查看全部截图」浏览其他时间保存的图片。' : '请确认截图目录正确，或截图保存后点「刷新」。支持 PNG、JPG、WebP 等常见图片格式。'}</div>
             )}
           </div></div>
         ) : (

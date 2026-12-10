@@ -31,6 +31,13 @@ const api: KevinApi = {
 
   listApps: () => ipcRenderer.invoke('apps:list'),
   moduleData: () => ipcRenderer.invoke('modules:data'),
+  moduleContext: appId => ipcRenderer.invoke('modules:context',appId),
+  moduleHost: (owner,id,appId) => ipcRenderer.invoke('modules:host',owner,id,appId),
+  onModuleGallery: callback => {
+    const listener = (_:unknown,item:{appId:string;range?:{start:number;end:number}})=>callback(item.appId,item.range)
+    ipcRenderer.on('modules:gallery',listener)
+    return ()=>{ipcRenderer.removeListener('modules:gallery',listener)}
+  },
   moduleEdit: edit => ipcRenderer.invoke('modules:edit', edit),
   moduleFloat: (owner,id) => ipcRenderer.invoke('modules:float',owner,id),
   onModuleData: callback => {
@@ -109,6 +116,8 @@ const api: KevinApi = {
   setLauncherFont: (family: string | null) => ipcRenderer.invoke('launcher:setFont', family),
   setLauncherBehavior: (patch: LauncherBehaviorPatch) => ipcRenderer.invoke('launcher:setBehavior', patch),
   gameDiscoveryScan: (...args) => ipcRenderer.invoke('gameDiscovery:scan', ...args),
+  chooseExtensionGameRoot: () => ipcRenderer.invoke('gameDiscovery:chooseProfileRoot'),
+  importExtensionGame: (ticket, useScreenshot) => ipcRenderer.invoke('gameDiscovery:importProfile', ticket, useScreenshot),
   gameDiscoveryCancel: id => ipcRenderer.invoke('gameDiscovery:cancel', id),
   onGameDiscoveryProgress: callback => {
     const listener = (_event: Electron.IpcRendererEvent, ...args: Parameters<typeof callback>): void => callback(...args)

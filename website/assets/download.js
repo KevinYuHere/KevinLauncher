@@ -4,6 +4,9 @@ const container = document.querySelector('#releases')
 function releaseCard(release, channel, isStable) {
   const card = element('article', undefined, 'release-card ' + (isStable ? 'stable' : 'beta'))
   card.append(element('h2', channel))
+  card.append(element('p', isStable
+    ? '适合日常使用。在启动器里选择正式通道，会收到后续正式版更新。'
+    : '体验预发布功能。在启动器里选择测试通道，可以收到更高版本的测试版和正式版。'))
   if (!release) {
     card.append(element('p', '目前没有公开发行。'))
     return card
@@ -15,7 +18,7 @@ function releaseCard(release, channel, isStable) {
       link(
         '下载安装程序' + (installer.size ? ' · ' + bytes(installer.size) : ''),
         installer.url,
-        'btn primary',
+        isStable ? 'btn primary' : 'btn secondary',
       ),
     )
   const links = element('div', undefined, 'release-links')

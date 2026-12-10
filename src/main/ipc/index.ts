@@ -6,7 +6,8 @@ import { broadcast, gacha, playTime, runtime, updates } from './context'
 import { isDataRecoveryRequired, runWithDataAccess, withShutdownDataAccess } from './dataAccess'
 import { registerAppsIpc } from './apps'
 import { registerThemeIpc } from './appearance'
-import { registerThemeModulesIpc } from './themeModules'
+import { dispatchModuleEvent, registerThemeModulesIpc } from './themeModules'
+import { moduleHost } from '../services/moduleHost'
 import { finishThemeSession } from '../services/themeRegistry'
 import { registerAppUpdateIpc } from './appUpdate'
 import { registerBackupIpc } from './backup'
@@ -49,6 +50,10 @@ export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): void
   if (mode !== 'app') return
 
   runtime.onChanged(() => broadcast('runtime:changed'))
+  moduleHost.connect({running:()=>runtime.list(), status:id=>updates.status(id),total:id=>playTime.readableTotal(id),
+    week:(id,start,now)=>playTime.readableWeek(id,start,now),event:dispatchModuleEvent})
+  runtime.onChanged(()=>moduleHost.observe())
+  runtime.onConfirmedEnd((id,start,end,ms)=>moduleHost.ended(id,start,end,ms))
   updates.onProgress((status) => broadcast('update:progress', status))
 
   if (!isDataRecoveryRequired()) void playTime.load().catch((error) => log(`playTime: ${String(error)}`))

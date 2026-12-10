@@ -73,6 +73,7 @@ export function moduleWindowOwner(contents: WebContents) {
 }
 
 export function canReceiveBroadcast(contents: WebContents, channel: string) {
+  if (channel === 'modules:gallery') return owners.get(contents)?.role === 'app'
   return owners.get(contents)?.role !== 'module' || channel === 'themes:changed' || channel === 'modules:changed'
 }
 

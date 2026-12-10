@@ -1,4 +1,5 @@
 import { KEVIN_HUD_METRICS } from '@shared/kevinHud'
+import { isExtensionMetricId } from '@shared/moduleMetrics'
 import type {
   KevinHudAnchor,
   KevinHudConfig,
@@ -162,6 +163,7 @@ export const KEVIN_HUD_MAX_WIDTH = KEVIN_HUD_MAX_ALLOWED_WIDTH
 export type KevinHudWidthConfig = KevinHudSizingConfig
 
 export interface KevinHudContent {
+  metricLabels?:KevinHudFrame['metricLabels']
   appName?: string | null
   /**
    * Trailing announcement status copy. Announcements reserve its measured
@@ -316,7 +318,7 @@ function orderedMetrics(metrics: readonly KevinHudMetric[] | null | undefined): 
   const seen = new Set<string>()
   const result: KevinHudMetric[] = []
   for (const metric of metrics) {
-    if (typeof metric !== 'string' || !METRIC_SET.has(metric) || seen.has(metric)) continue
+    if (typeof metric !== 'string' || (!METRIC_SET.has(metric) && !isExtensionMetricId(metric)) || seen.has(metric)) continue
     seen.add(metric)
     result.push(metric as KevinHudMetric)
   }
@@ -377,7 +379,7 @@ export function measureKevinHudContentWidth(
   const geometry = metricGeometry(content)
   let items = 0
   for (const metric of metrics) {
-    items += measureKevinHudItemWidth(config, metric, geometry)
+    items += measureKevinHudItemWidth(config, metric, isExtensionMetricId(metric) ? {...geometry,metricLabel:content.metricLabels?.[metric]} : geometry)
   }
   return Math.ceil(width + items + Math.max(0, metrics.length - 1) * gap)
 }
@@ -511,7 +513,7 @@ export function measureKevinHudFrameWidth(
     )
   }
 
-  return measureKevinHudWidth(frame.config, { appName: frame.appName })
+  return measureKevinHudWidth(frame.config, { appName: frame.appName,metricLabels:frame.metricLabels })
 }
 
 /**
@@ -544,7 +546,7 @@ export function measureKevinHudStableFrameWidth(
   // it keeps the narrower phase width instead of reserving a bank it never
   // shows.
   if (!frame?.config?.autoWidth || frame.config.alwaysVisible !== true) return own
-  const monitor = measureKevinHudWidth(frame.config, { appName: frame.appName })
+  const monitor = measureKevinHudWidth(frame.config, { appName: frame.appName,metricLabels:frame.metricLabels })
   return Math.max(own, monitor)
 }
 

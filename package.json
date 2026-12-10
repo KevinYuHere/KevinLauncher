@@ -10,7 +10,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build:native": "node scripts/build-native-tools.mjs && node scripts/kevin-hud/build-lens.mjs",
+    "build:native": "node scripts/build-native-tools.mjs && node scripts/kevin-hud/build-lens.mjs && node scripts/build-standard-game.mjs",
     "predev": "npm run build:native",
     "prebuild": "npm run build:native",
     "pretest": "npm run build:native",

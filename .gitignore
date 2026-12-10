@@ -5,6 +5,7 @@ node_modules/
 # source file (the loader shim) and must stay tracked.
 /out/
 /dist/
+/_site/
 /release/
 /release-*/
 /logs/

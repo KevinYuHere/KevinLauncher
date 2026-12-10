@@ -43,14 +43,18 @@ export async function syncSdk(source, website) {
     await replace(join(source, name), join(dest, name))
   }
   await pruneSdkMirrors(source, dest)
+  const guideSources = new Map()
   for (const file of await readdir(join(source, 'docs'))) {
-    if (!/^0[1-6]-.+\.md$/.test(file)) continue
+    if (!/^\d{2}-.+\.md$/.test(file)) continue
     const text = await readFile(join(source, 'docs', file), 'utf8')
     const body = text
       .replace(/\]\(\.\.\//g, '](../assets/downloads/')
-      .replace(/\]\((0[1-6])-[^)]+\.md\)/g, '](./$1-sdk.md)')
-    await writeFile(join(content, file.slice(0, 2) + '-sdk.md'), body)
+      .replace(/\]\((\d{2})-[^)]+\.md\)/g, '](./$1-sdk.md)')
+    const mirror = file.slice(0, 2) + '-sdk.md'
+    await writeFile(join(content, mirror), body)
+    guideSources.set(mirror, 'theme-sdk/docs/' + file)
   }
+  return guideSources
 }
 if (import.meta.main) {
   if (!process.argv[2]) throw Error('Pass the local theme-sdk directory')

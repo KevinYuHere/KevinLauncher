@@ -1,8 +1,8 @@
 import { boundThemeValues } from '@shared/themeParameters'
 import { relativeLuminance, wallpaperScrimAlpha } from '../contrast'
 import { themeAsset, type ScreenPass, type ThemeParamValue, type ThemeMaterial, type ThemePack } from '@shared/themePack'
-import { OFFICIAL_SIGNAL_DECK } from '@shared/officialExtensions'
 import { screenPassShaders } from './screenPass'
+import { hostBrandColor } from './paletteTokens'
 
 export interface ThemeBudget {
   frameMs: number
@@ -37,12 +37,9 @@ export function shaderSurface(
   const source = captured ? screenPassShaders[captured.pass] : pack.shaders[path]
   const pointerTarget = host.closest<HTMLElement>('[data-kl-area]') ?? host
   const accent = getComputedStyle(pointerTarget).getPropertyValue('--kl-accent').trim()
-  const hostBrand = getComputedStyle(document.documentElement).getPropertyValue('--brand').trim()
   const color = captured?.tint ??
     (/^#[\da-f]{6}$/i.test(accent) ? accent :
-      pack.manifest.id === OFFICIAL_SIGNAL_DECK && /^#[\da-f]{6}$/i.test(hostBrand)
-        ? hostBrand
-        : (pack.dark.brand ?? '#9BE8FF'))
+      (pack.manifest.accentSource === 'app' ? hostBrandColor() : undefined) ?? pack.dark.brand ?? '#9BE8FF')
   const brand = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16) / 255)
   if (!source || visualBudget.shaders >= (progress ? 4 : 3) || typeof OffscreenCanvas === 'undefined') {
     if (captured) queueMicrotask(captured.failed)

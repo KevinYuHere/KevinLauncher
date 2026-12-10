@@ -6,8 +6,12 @@ function safeUrl(raw) {
   if (/^(?:\.\.\/|\.\/)?assets\//.test(raw))
     return new URL(raw.replace(/^(?:\.\.\/|\.\/)/, ''), siteRoot).href
   if (/^\.\.?\/[\w%/.-]+\.md(?:#[\w%-]+)?$/i.test(raw)) {
-    const slug = raw.split('/').at(-1).split('#')[0].replace(/\.md$/i, '')
-    return new URL('docs/?doc=' + encodeURIComponent(slug), siteRoot).href
+    const [file, anchor] = raw.split('#')
+    const slug = file.split('/').at(-1).replace(/\.md$/i, '')
+    const url = new URL('docs/', siteRoot)
+    url.searchParams.set('doc', slug)
+    if (anchor) url.hash = anchor
+    return url.href
   }
   return null
 }
@@ -18,7 +22,11 @@ function inline(parent, value) {
     parent.append(value.slice(pos, match.index))
     const text = match[0]
     if (text.startsWith('`')) parent.append(element('code', text.slice(1, -1)))
-    else if (text.startsWith('**')) parent.append(element('strong', text.slice(2, -2)))
+    else if (text.startsWith('**')) {
+      const strong = element('strong')
+      inline(strong, text.slice(2, -2))
+      parent.append(strong)
+    }
     else {
       const parts = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(text)
       const url = safeUrl(parts[2])
@@ -75,8 +83,8 @@ export function markdown(source, { omitTitle = false, copyCode = true, idPrefix 
         const cols = row
           .replace(/^\|/, '')
           .replace(/\|$/, '')
-          .split('|')
-          .map((s) => s.trim())
+          .split(/(?<!\\)\|/)
+          .map((cell) => cell.replace(/\\\|/g, '|').trim())
         if (cols.every((value) => /^:?-+:?$/.test(value))) continue
         const tr = element('tr')
         for (const col of cols) {

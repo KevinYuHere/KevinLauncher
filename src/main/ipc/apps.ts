@@ -2,7 +2,10 @@ import { app, dialog, nativeImage } from 'electron'
 import { handleIpc } from './access'
 import { randomUUID } from 'crypto'
 import { copyFile } from 'fs/promises'
-import { basename, join } from 'path'
+import { basename, dirname, join } from 'path'
+import { isGameDiscoveryCandidateAlreadyAdded } from '@shared/gameDiscovery'
+import { importExtensionGame, type ApprovedExtensionGame } from '../services/extensionGameService'
+import { currentDataGeneration } from './dataAccess'
 import {
   DEFAULT_GLASS_APPEARANCE,
   DEFAULT_HOME_MODULE,
@@ -96,10 +99,12 @@ export function registerAppsIpc(): void {
 
   handleIpc('apps:list', async () => (await AppStore.load()).apps)
 
-  handleIpc('apps:add', async (_e, input: NewAppEntry) => {
+  const createApp = async (input: NewAppEntry, approved?: ApprovedExtensionGame): Promise<AppEntry> => {
     const now = new Date().toISOString()
     let screenshotDirectory: string | null
-    if (input.useSuggestedScreenshotDirectory === true) {
+    if (approved) {
+      screenshotDirectory = approved.screenshot
+    } else if (input.useSuggestedScreenshotDirectory === true) {
       // Re-derive the trust decision here; the renderer only sent the explicit
       // opt-in. A path from the candidate payload is never used for authorization.
       screenshotDirectory = await suggestScreenshotDirectoryForGame(
@@ -135,6 +140,7 @@ export function registerAppsIpc(): void {
     }
 
     const entry: AppEntry = {
+      ...(approved && {extensionGame: approved.binding}),
       id: randomUUID(),
       name: input.name?.trim() || '未命名应用',
       moduleLabel: input.moduleLabel?.trim() || null,
@@ -162,6 +168,7 @@ export function registerAppsIpc(): void {
       updatedAt: now
     }
     const created = await AppStore.mutate(async (store) => {
+      if (approved && isGameDiscoveryCandidateAlreadyAdded(approved.candidate, store.apps)) throw Error('这个游戏已经添加')
       store.apps.push(entry)
       if (methods[0].targetPath) {
         // Use the actual game icon extracted from the verified discovered game
@@ -185,7 +192,16 @@ export function registerAppsIpc(): void {
     log(`apps: added "${entry.name}" (${methods[0].targetPath})`)
     notifyAppsChanged()
     return created
-  })
+  }
+  handleIpc('apps:add', (_e, input: NewAppEntry) => createApp(input))
+  handleIpc('gameDiscovery:importProfile', ({sender}, token: string, useScreenshot: boolean) =>
+    importExtensionGame(sender, currentDataGeneration(), token, useScreenshot, approved => {
+      const {candidate} = approved
+      return createApp({name: candidate.name, moduleLabel: candidate.name, gameDirectory: candidate.installDirectory,
+        launchMethods: [{targetPath: candidate.executablePath, workingDirectory: dirname(candidate.executablePath), runAsAdmin: false}],
+        monitorProcessNames: candidate.monitorProcessNames}, approved)
+    })
+  )
 
   handleIpc('apps:update', async (_e, id: string, patch: AppSettingsPatch) => {
     if (patch?.kevinHud && Object.keys(patch).length === 1) return saveHud(id, patch.kevinHud)

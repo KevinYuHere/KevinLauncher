@@ -147,14 +147,15 @@ if (context) {
     start()
   }
 
-  resize()
   motion.addEventListener?.('change', refresh)
   document.addEventListener('visibilitychange', refresh)
   addEventListener('pagehide', stop)
-  addEventListener('pageshow', start)
+  addEventListener('pageshow', (event) => {
+    if (event.persisted) refresh()
+  })
   addEventListener('resize', () => {
     clearTimeout(resizeTimer)
     resizeTimer = setTimeout(refresh, 160)
   })
-  start()
+  refresh()
 }

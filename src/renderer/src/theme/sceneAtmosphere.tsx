@@ -54,7 +54,7 @@ export function SceneAtmosphereLayer({
   const [hostBrandRevision, setHostBrandRevision] = useState(0)
   const mountedColor = useRef<string | undefined>(undefined)
 
-  // Only Signal Deck's mounted rain that falls back to the host brand needs to
+  // Only a brand-driven rain field that falls back to the host brand needs to
   // follow a theme-palette change. Watch just the root `style` attribute while
   // no explicit app colour owns the scene; repaint only when the effective
   // `--brand` differs. The mount below writes data attributes (not `style`), so

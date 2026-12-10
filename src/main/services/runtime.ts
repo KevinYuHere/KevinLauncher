@@ -118,6 +118,7 @@ export class Runtime {
   private nextLaunchToken = 0
   private readonly listeners = new Set<() => void>()
   private sessionListener: ((record: PlaySessionRecord) => void) | null = null
+  private endedListener?: (appId:string,start:number,end:number,durationMs:number)=>void
 
   constructor(
     private readonly scanner: Pick<ProcessScanner, 'snapshot' | 'dispose'> = new ProcessScanner(),
@@ -131,6 +132,9 @@ export class Runtime {
 
   onSessionEnded(callback: (record: PlaySessionRecord) => void): void {
     this.sessionListener = callback
+  }
+  onConfirmedEnd(callback:(appId:string,start:number,end:number,durationMs:number)=>void):void {
+    this.endedListener = callback
   }
 
   /**
@@ -231,8 +235,10 @@ export class Runtime {
   private endEntry(entry: TrackedEntry): void {
     this.running.delete(entry.appId)
     this.pendingRescan.delete(entry.appId)
-    const segment = this.settleSession(entry, Date.now())
+    const end = Date.now()
+    const segment = this.settleSession(entry, end)
     if (segment) this.sessionListener?.(segment)
+    if (entry.armed && entry.recordSession) this.endedListener?.(entry.appId,Date.parse(entry.startedAt),end,entry.elapsedSec*1000)
   }
 
   private settleSession(entry: TrackedEntry, end: number): PlaySessionRecord | null {
@@ -258,8 +264,8 @@ export class Runtime {
   ): void {
     if (this.disposed) return
     const rule = gameProcessRuleFor(gameId)
-    const gameExecutables = rule?.executables
-    const monitorDirectory = officialGameDirectory(intent, rule)
+    const gameExecutables = intent.monitorExecutable ? [win32.basename(intent.monitorExecutable).toLowerCase()] : rule?.executables
+    const monitorDirectory = intent.monitorExecutable ? win32.dirname(intent.monitorExecutable) : officialGameDirectory(intent, rule)
     const effectiveIntent = monitorDirectory === intent.monitorDirectory
       ? intent
       : { ...intent, monitorDirectory }
@@ -283,7 +289,9 @@ export class Runtime {
       gameExecutables,
       // Only bound games distinguish a launcher/wrapper from the game itself.
       // Ordinary apps and linked tasks keep the legacy root-is-app behavior.
-      rootIsGame: gameId === null
+      rootIsGame: intent.monitorExecutable
+        ? !!effectiveIntent.rootExecutable && canonicalExecutable(effectiveIntent.rootExecutable) === canonicalExecutable(intent.monitorExecutable)
+        : gameId === null
         ? undefined
         : this.rootIsGame(rootPid, effectiveIntent.rootExecutable, monitorNames, gameExecutables),
       armed: false,
@@ -429,6 +437,7 @@ export class Runtime {
     await this.scan
     this.listeners.clear()
     this.sessionListener = null
+    this.endedListener = undefined
   }
 
   /** Reschedule the shared scan after any cadence-changing state changed. */

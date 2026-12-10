@@ -10,7 +10,8 @@ const output = path.join(root, '_site')
 const data = path.join(output, 'data')
 const sdk=path.join(root,'theme-sdk')
 const offline = process.argv.includes('--offline') || process.env.WEBSITE_OFFLINE === '1'
-if(await access(path.join(sdk,'KevinLauncher-Theme-SDK.zip')).then(()=>true,()=>false)) await syncSdk(sdk, website)
+const hasSdk = await access(path.join(sdk, 'KevinLauncher-Theme-SDK.zip')).then(() => true, () => false)
+const sdkGuideSources = hasSdk ? await syncSdk(sdk, website) : new Map()
 await mkdir(data, {recursive:true})
 for (const name of await readdir(website)) {
   if (['tools','content'].includes(name)) continue
@@ -25,7 +26,8 @@ for (const group of ['user','creator']) {
     const body = await readFile(path.join(root,source),'utf8')
     const title = /^# (.+)$/m.exec(body)?.[1]?.trim()
     if (!title) throw Error('Missing title in '+source)
-    docs.push({group,slug:file.slice(0,-3),title,source,body})
+    const authorSource = group === 'creator' ? sdkGuideSources.get(file) : undefined
+    docs.push({group, slug:file.slice(0,-3), title, source:authorSource ?? source, body})
   }
 }
 await json('docs',docs)
@@ -83,7 +85,7 @@ for (const value of (await recipe(sample, 'parameters.json')).parameters) {
 for (const entry of await readdir(path.join(examples, 'examples'), { withFileTypes: true })) {
   if (!entry.isDirectory()) continue
   const dir = path.join(examples, 'examples', entry.name)
-  for (const [sub, group] of [['modules', '模块'], ['pages', '页面'], ['patches', '内容修改']]) {
+  for (const [sub, group] of [['modules', '模块'], ['games', '游戏适配'], ['areas', '区域外观'], ['pages', '页面'], ['patches', '内容修改'], ['materials', '材质'], ['ambience', '场景氛围'], ['hud', 'HUD 皮肤']]) {
     const files = await readdir(path.join(dir, sub)).catch(error => { if (error.code === 'ENOENT') return []; throw error })
     for (const name of files.filter(file => file.endsWith('.json')).sort()) {
       const file = sub + '/' + name

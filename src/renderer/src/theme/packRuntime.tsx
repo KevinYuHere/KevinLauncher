@@ -21,16 +21,16 @@ import {
   type ThemeSweepDirection
 } from '@shared/themePack'
 import { launchTransitionAllowed } from '@shared/launchTransition'
-import { OFFICIAL_SIGNAL_DECK } from '@shared/officialExtensions'
 import { burstMitiaMolecules, burstThemeTriangles, startMitiaHoldStar } from '../themeParticles'
 import { sweepPageText } from '../themeTextSweep'
 import { ambienceSurface } from './ambient'
 import { gamesBarSignal, startGamesBarSignal } from './gamesBarSignal'
+import { mountLaunchHoverRain } from './launchHoverRain'
 import { startLaunchRain, startLaunchSweep } from './launchRain'
 import { mountRainSweep, rainSweepRecipeFromAmbience, type RainSweepRecipe } from './rainSweep'
 import { shaderSurface, visualBudget, visualError } from './shaderSurface'
 import { effectiveFreezeTransition, startFreezeShatter, type FreezeShatterLaunch } from './freezeLaunch'
-import { paletteHostTokens, resolvePackPalette } from './paletteTokens'
+import { hostBrandColor, paletteHostTokens, resolvePackPalette } from './paletteTokens'
 import './themePacks.css'
 import { presentArea, presentKeyboardFocus } from './areaPresentation'
 import { innerCornerRadii, parseRadiusPx, radiusCss } from './cornerRadius'
@@ -93,26 +93,15 @@ export function resolveNativeLaunchEffect(el: Element | null, base: LaunchEffect
   if (!appChoice && pack && !pack.launchTransition) return nativeLaunchWork(base, library)
   return nativeLaunchWork(chosen, library)
 }
-/** The brand currently painted by the host (app colour or the global theme). */
-function hostBrandColor(): string {
-  return typeof document === 'undefined'
-    ? ''
-    : getComputedStyle(document.documentElement).getPropertyValue('--brand').trim()
-}
 /**
- * Resolve the shared sweep ink for a transition. Signal Deck deliberately has
- * no editable sweep colour: its page and launch sweep follow the active app's
- * theme colour exactly like its game-bar rain and HUD.
+ * Resolve the selected pack's shared field and app accent for both sweep slots.
  */
 function rainSweepFor(
   pack: ThemePack,
   choice: ThemeChoice,
-  brand: string | null
+  brand: string | null | undefined
 ): RainSweepRecipe {
-  const recipe = rainSweepRecipeFromAmbience(effectiveThemeAmbience(pack, choice, brand), brand)
-  if (pack.manifest.id === OFFICIAL_SIGNAL_DECK && brand && /^#[\da-f]{6}$/i.test(brand))
-    recipe.color = brand
-  return recipe
+  return rainSweepRecipeFromAmbience(effectiveThemeAmbience(pack, choice, brand), brand)
 }
 /**
  * The parameter binding is the only runtime authority for a sweep axis. A stale
@@ -136,11 +125,9 @@ function pointerEffect(
   const themeValues = boundThemeValues(pack, 'theme', 'effect', params)
   const slotValues = boundThemeValues(pack, 'effect.' + slot, 'effect', params)
   const effect = { ...pack[slot], ...themeValues, ...slotValues }
-  // Signal Deck deliberately has no editable effect colour: its pointer effect
-  // follows the app's current theme colour, falling back to the global brand.
-  if (pack.manifest.id === OFFICIAL_SIGNAL_DECK && themeValues.color === undefined && slotValues.color === undefined) {
+  if (pack.manifest.accentSource === 'app' && themeValues.color === undefined && slotValues.color === undefined) {
     const fallback = brand ?? hostBrandColor()
-    if (/^#[\da-f]{6}$/i.test(fallback)) effect.color = fallback
+    if (fallback && /^#[\da-f]{6}$/i.test(fallback)) effect.color = fallback
   }
   return {
     effect,
@@ -347,7 +334,7 @@ export function playThemeLaunch(point: number[], el?: Element | null, appChoice?
     const start = performance.now()
     const palette = boundThemeValues(intro, 'theme', 'palette', params).brand
     const host = activeNativeBrand ?? hostBrandColor()
-    const hostTint = intro.manifest.id === OFFICIAL_SIGNAL_DECK && /^#[\da-f]{6}$/i.test(host)
+    const hostTint = intro.manifest.accentSource === 'app' && host && /^#[\da-f]{6}$/i.test(host)
       ? host
       : undefined
     const tint = String(tuning.color ?? hostTint ?? palette ?? intro.launchTransition.tint ?? intro.dark.brand ?? '#17468C')
@@ -909,6 +896,8 @@ export function ThemeRuntime({
       const decoration = document.createElement('span')
       decoration.dataset.klOrnament = ''
       decoration.dataset.themePkg = pack.manifest.id
+      if (recipe.hoverMotion) decoration.dataset.klHoverMotion = recipe.hoverMotion
+      if (recipe.ornament) decoration.dataset.klOrnament = recipe.ornament
       if (recipe.css) decoration.dataset.klCss = recipe.css
       decoration.ariaHidden = 'true'
       decoration.className = 'kl-ornament'
@@ -1043,10 +1032,13 @@ export function ThemeRuntime({
             targets.map((t) => 'target.' + t)
           )
       }
+      const hover = recipe.hoverMotion === 'rain' && el instanceof HTMLButtonElement
+        ? mountLaunchHoverRain(el) : undefined
       skin.set(el, {
         key,
         clean: () => {
           removePresentation()
+          hover?.dispose()
           stop()
           el.removeEventListener('pointerdown', ripple)
           rippleAnimation?.cancel()

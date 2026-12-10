@@ -4,7 +4,7 @@ import type { PlayTimeTotals } from '@shared/types'
 import { writeFileAtomic } from './atomicFile'
 import { openJsonStore } from './jsonStore'
 import { log } from './logger'
-import { calculatePlayTime, isPlayTimeData } from './playTimeStats'
+import { calculatePlayTime, isPlayTimeData, recordedWeek } from './playTimeStats'
 
 export interface PlaySessionRecord {
   appId: string
@@ -33,6 +33,8 @@ function sessionKey(record: PlaySessionRecord): string {
 export class PlayTimeStore {
   private sessions: PlaySessionRecord[] = []
   private seen = new Set<string>()
+  private totals = new Map<string,number>()
+  private weeks = new Map<string,ReturnType<typeof recordedWeek>>()
   private loaded = false
   private loading: Promise<void> | undefined
   private revision = 0
@@ -65,6 +67,9 @@ export class PlayTimeStore {
     )
     if (!isPlayTimeData(data)) throw new Error('使用时长文件格式或版本不受支持，已保留原文件')
     this.sessions = data.sessions
+    this.totals.clear()
+    this.weeks.clear()
+    for (const session of this.sessions) this.totals.set(session.appId,(this.totals.get(session.appId) ?? 0)+session.durationSec)
     this.seen = new Set(this.sessions.map(sessionKey))
     this.saveBlocked = !writable
     this.loaded = true
@@ -75,6 +80,8 @@ export class PlayTimeStore {
     if (!Number.isFinite(record.durationSec) || record.durationSec < 1 || this.seen.has(sessionKey(record))) return
     this.seen.add(sessionKey(record))
     this.sessions.push({ ...record })
+    this.totals.set(record.appId,(this.totals.get(record.appId) ?? 0)+record.durationSec)
+    this.weeks.delete(record.appId)
     this.revision += 1
     this.scheduleSave()
   }
@@ -101,19 +108,23 @@ export class PlayTimeStore {
   }
 
   totalForApp(appId: string): number {
-    let total = 0
-    for (const session of this.sessions) {
-      if (session.appId === appId) total += session.durationSec
+    return this.totals.get(appId) ?? 0
+  }
+  readableTotal(appId:string):number | undefined {
+    return this.loaded && !this.saveBlocked ? this.totalForApp(appId) : undefined
+  }
+  readableWeek(appId:string,start:number,now:number):number | undefined {
+    if (!this.loaded || this.saveBlocked) return undefined
+    let week=this.weeks.get(appId)
+    if (!week || week.start!==start || now<week.validFrom || now>=week.validUntil) {
+      week=recordedWeek(this.sessions,appId,start,now)
+      this.weeks.set(appId,week)
     }
-    return total
+    return week.sec
   }
 
   totalsMap(): Record<string, number> {
-    const map: Record<string, number> = Object.create(null)
-    for (const session of this.sessions) {
-      map[session.appId] = (map[session.appId] ?? 0) + session.durationSec
-    }
-    return map
+    return Object.assign(Object.create(null),Object.fromEntries(this.totals))
   }
 
   summary(appId: string, days = 14): PlayTimeTotals {

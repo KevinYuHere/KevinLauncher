@@ -7,7 +7,6 @@ import StarSpiral from './StarSpiral'
 import GlassPopup from './GlassPopup'
 import Icon from './Icon'
 import { useLongPress } from '../drag/useLongPress'
-import { mountLaunchHoverRain } from '../theme/launchHoverRain'
 import { useAreaTheme } from '../theme/ThemeScope'
 
 /** Button colour tone: plain (white) / update (theme) / stop (red). */
@@ -63,7 +62,6 @@ export default function DownloadButton({
   selected
 }: DownloadButtonProps): ReactElement {
   const circleRef = useRef<HTMLButtonElement>(null)
-  const buttonRef = useRef<HTMLButtonElement>(null)
   const [hover, setHover] = useState(false)
   const [shieldBurst, setShieldBurst] = useState(false)
   const shieldTimer = useRef(0)
@@ -93,15 +91,6 @@ export default function DownloadButton({
   // atom core + shield, 星轨手记 the tilted star.
   const launchTheme = useAreaTheme('launchButton')
   const launchThemed = launchTheme !== 'default'
-  // Signal Deck's hover rain is attached to the real launch button. The module
-  // checks the installed area ornament itself, so mixed/other themes keep the
-  // stock hover and this component never reaches into the HUD implementation.
-  useEffect(() => {
-    const button = buttonRef.current
-    if (!button) return
-    const rain = mountLaunchHoverRain(button)
-    return () => rain.dispose()
-  }, [])
   const pulseShield = (): void => {
     if (launchTheme !== 'starsnow') return
     setShieldBurst(true)
@@ -114,7 +103,6 @@ export default function DownloadButton({
     <span className="start-wrap">
       {launchTheme === 'starsnow' && <LaunchShield burst={shieldBurst} />}
       <button
-        ref={buttonRef}
         className={`start-btn${tone !== 'plain' ? ` ${tone}` : ''}${hasCircle ? ' has-circle' : ''}${selected ? ' selected' : ''}`}
         data-kl-paused={paused ? true : undefined}
         aria-keyshortcuts={onLongPress ? 'Alt+ArrowDown' : undefined}

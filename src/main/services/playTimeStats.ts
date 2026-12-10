@@ -20,6 +20,33 @@ function dayKey(date: Date): string {
 function localBoundary(today: Date, offset: number): number {
   return new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset).getTime()
 }
+export function localWeekStart(now:number):number {
+  const today = new Date(now)
+  return localBoundary(today,-((today.getDay()+6)%7))
+}
+
+/** Cumulative allocation preserves rounded legacy durations on both sides of a boundary. */
+function secondsAt(start:number,end:number,seconds:number,point:number):number {
+  if (point <= start) return 0
+  if (point >= end) return seconds
+  return Math.floor(seconds*(point-start)/(end-start))
+}
+
+/** The cache is valid until a stored interval can change the answer, even after a clock rollback. */
+export function recordedWeek(sessions:readonly PlaySessionRecord[],appId:string,start:number,now:number) {
+  let sec=0, validFrom=start, validUntil=Infinity
+  for (const record of sessions) {
+    if (record.appId!==appId) continue
+    const from=Date.parse(record.startUtc),to=Date.parse(record.endUtc)
+    if (to < start) continue
+    if (from > now) { validUntil=Math.min(validUntil,from); continue }
+    if (to<=now) validFrom=Math.max(validFrom,to)
+    else { validFrom=now; validUntil=now }
+    if (to===from) sec+=record.durationSec
+    else sec+=secondsAt(from,to,record.durationSec,now)-secondsAt(from,to,record.durationSec,start)
+  }
+  return {start,sec,validFrom,validUntil}
+}
 
 /** Use local calendar boundaries while preserving stored elapsed seconds. */
 export function calculatePlayTime(
@@ -55,13 +82,8 @@ export function calculatePlayTime(
       if (first < length && start >= boundaries[0]) buckets[first] += session.durationSec
       continue
     }
-    const secondsAt = (point: number): number => {
-      if (point <= start) return 0
-      if (point >= end) return session.durationSec
-      return Math.floor(session.durationSec * (point - start) / elapsed)
-    }
     for (let index = first; index < length && boundaries[index] < end; index++) {
-      buckets[index] += secondsAt(boundaries[index + 1]) - secondsAt(boundaries[index])
+      buckets[index] += secondsAt(start,end,session.durationSec,boundaries[index + 1]) - secondsAt(start,end,session.durationSec,boundaries[index])
     }
   }
   const daily: PlayTimeDay[] = buckets.slice(-days).map((sec, index) => ({

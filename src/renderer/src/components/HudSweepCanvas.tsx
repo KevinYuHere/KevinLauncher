@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { KevinHudFrame } from '@shared/kevinHud'
 import { rainPaceSpeedMultiplier } from '../theme/rainPace'
 import { buildRainSweepField, drawRainSweep } from '../theme/rainSweep'
@@ -20,7 +20,7 @@ export interface HudSweepCanvasProps {
   from?: number
   durationMs?: number
   skin: NonNullable<KevinHudFrame['themeSkin']>
-  onProgress?: (progress: number, mode: HudSweepMode) => void
+  onProgress?: (progress: number, mode: HudSweepMode, width: number) => void
   onDone?: (mode: HudSweepMode) => void
 }
 
@@ -53,12 +53,13 @@ export function HudSweepCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const onProgressRef = useRef(onProgress)
   const onDoneRef = useRef(onDone)
-  const recipeRef = useRef(hudSweepRecipe(skin))
+  const recipe = useMemo(() => hudSweepRecipe(skin), [skin.accent, skin.rainDensity, skin.rainStyle])
+  const recipeRef = useRef(recipe)
   onProgressRef.current = onProgress
   onDoneRef.current = onDone
   // A live colour/density edit updates the next field build without restarting
   // the running clock.
-  recipeRef.current = hudSweepRecipe(skin)
+  recipeRef.current = recipe
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -69,26 +70,31 @@ export function HudSweepCanvas({
     // Reduced motion never paints or masks. The caller still gets a final
     // progress so the mask is removed and the settled values are readable.
     if (motion?.matches) {
-      onProgressRef.current?.(1, mode)
+      onProgressRef.current?.(1, mode, 0)
       onDoneRef.current?.(mode)
       return undefined
     }
 
     const ctx = canvas.getContext('2d')
     if (!ctx) {
-      onProgressRef.current?.(1, mode)
+      onProgressRef.current?.(1, mode, 0)
       onDoneRef.current?.(mode)
       return undefined
     }
 
     let field: RainField | null = null
     let fieldKey = ''
+    let paintedRecipe: typeof recipe | undefined
     let width = 0
     let height = 0
-
-    const measure = (): HudSweepSize | null => {
+    let size: HudSweepSize | null = null
+    const resize = () => {
       const rect = canvas.getBoundingClientRect()
-      if (rect.width < 1 || rect.height < 1) return null
+      if (rect.width < 1 || rect.height < 1) {
+        size = null
+        width = height = 0
+        return
+      }
       const dpr = Math.min(2, devicePixelRatio || 1)
       const pixelWidth = Math.max(1, Math.round(rect.width * dpr))
       const pixelHeight = Math.max(1, Math.round(rect.height * dpr))
@@ -97,8 +103,11 @@ export function HudSweepCanvas({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       width = rect.width
       height = rect.height
-      return { width, height }
+      size = { width, height }
     }
+    resize()
+    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null
+    resizeObserver?.observe(canvas)
 
     const controller = createHudSweepController({
       mode,
@@ -106,9 +115,9 @@ export function HudSweepCanvas({
       durationMs,
       isPaused: pausedNow,
       surface: {
-        measure,
+        measure: () => size,
         reveal(progress) {
-          onProgressRef.current?.(progress, mode)
+          onProgressRef.current?.(progress, mode, width)
         },
         paint(progress, elapsedSeconds, size) {
           // The horizontal HUD sweep travels along the real HUD width; the
@@ -118,7 +127,7 @@ export function HudSweepCanvas({
           // this wiring because the native close budget caps it.
           const multiplier = rainPaceSpeedMultiplier(size.width)
           const key = Math.round(size.height) + ':' + multiplier.toFixed(2)
-          if (!field || fieldKey !== key) {
+          if (!field || fieldKey !== key || paintedRecipe !== recipeRef.current) {
             field = buildRainSweepField(
               recipeRef.current,
               direction,
@@ -126,6 +135,7 @@ export function HudSweepCanvas({
               size.width
             )
             fieldKey = key
+            paintedRecipe = recipeRef.current
             canvas.dataset.klHudSweepSpan = String(Math.round(size.width))
             canvas.dataset.klHudSweepSpeed = multiplier.toFixed(2)
           }
@@ -172,6 +182,7 @@ export function HudSweepCanvas({
 
     return () => {
       controller.dispose()
+      resizeObserver?.disconnect()
       observer?.disconnect()
       document.removeEventListener('visibilitychange', visibility)
       motion?.removeEventListener('change', motionChange)

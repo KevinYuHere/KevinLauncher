@@ -16,9 +16,9 @@
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="../assets/icon.png" rel="icon" />
-    <script src="../assets/theme.js?v=3"></script>
-    <link href="../assets/site.css?v=3" rel="stylesheet" />
-    <link href="../assets/layout.css?v=3" rel="stylesheet" />
+    <script src="../assets/theme.js"></script>
+    <link href="../assets/site.css" rel="stylesheet" />
+    <link href="../assets/layout.css" rel="stylesheet" />
   </head>
   <body data-page="showcase">
     <a class="skip" href="#main">跳到正文</a>
@@ -36,14 +36,14 @@
             <button
               aria-controls="theme-panel"
               aria-expanded="false"
-              aria-label="体验主题"
+              aria-label="切换网站主题"
               class="iconbtn"
               id="theme-toggle"
               title="切换网站主题"
             >
               <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
             </button>
-            <div class="popover" hidden="" id="theme-panel">
+            <div aria-label="网站主题" role="group" class="popover" hidden="" id="theme-panel">
               <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
             </div>
@@ -72,13 +72,13 @@
     </header>
     <main id="main" tabindex="-1">
       <header class="page-head wrap">
-        <h1>视觉与主题展厅</h1>
-        <p>切换材质、拖动视差滑块，看看数据骇客主题与游戏启动时的 HUD。</p>
+        <h1>主题展厅</h1>
+        <p>预览壁纸景深、玻璃材质和 HUD，再为启动器挑一套主题。</p>
       </header>
       <section class="wrap lab-layout">
         <div class="demo-main card">
-          <h2>启动器实览</h2>
-          <p>KevinLauncher 主页，使用示例配置。</p>
+          <h2>启动器主页</h2>
+          <p>拖动滑块，看看游戏主页在不同视角下的样子。</p>
           <div class="preview-frame" data-parallax="">
             <img
               alt="KevinLauncher 游戏主页"
@@ -106,7 +106,7 @@
         </div>
         <div class="card">
           <h2>双层视差</h2>
-          <p>指针或滑块都能控制景深。</p>
+          <p>移动指针或拖动滑块，观察前景与背景的相对位移。</p>
           <div class="depth-scene" data-parallax="">
             <div class="plane plane-back"></div>
             <div class="plane plane-mid"></div>
@@ -124,7 +124,7 @@
         </div>
         <div class="card" id="hud-lab">
           <h2>灵动 HUD</h2>
-          <p>启动后观察窗口收束和指标播报。HUD 皮肤按应用选择，演示使用默认外观。</p>
+          <p>模拟一次游戏启动，预览 HUD 提示和示例指标。可以在启动器里为每个应用更换 HUD 皮肤。</p>
           <div class="hud-demo">
             <div class="miniwin"><i></i><i></i><i></i></div>
             <div aria-live="polite" class="hud"><i></i><b>KEVIN HUD</b><span>就绪</span></div>
@@ -136,7 +136,7 @@
       </section>
       <section class="section wrap">
         <div class="section-top">
-          <div><h2>主题陈列室</h2></div>
+          <div><h2>选择主题</h2></div>
         </div>
         <div class="theme-gallery" data-skin="signal" id="theme-gallery">
           <div aria-hidden="true" class="gallery-art">
@@ -145,14 +145,13 @@
           </div>
           <div class="gallery-copy">
             <h3 id="skin-title">数据骇客</h3>
-            <p id="skin-desc">直角信号甲板、固定码雨与可切方向的扫页码雨；HUD 可换码雨或发光条。</p>
+            <p id="skin-desc">用主题色勾出面板的直角边框。码雨可以常驻背景，也可以只在切页或启动时出现。</p>
             <a
               class="text-link"
-              download=""
-              href="../assets/downloads/creators.signal-deck.kltheme"
+              href="../docs/?doc=03-appearance"
               id="skin-link"
-              ><span id="skin-link-label">下载数据骇客</span>
-              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#download"></use></svg
+              ><span id="skin-link-label">设置内置主题</span>
+              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#arrow"></use></svg
             ></a>
           </div>
           <div aria-label="选择主题" class="gallery-select controls"></div>
@@ -191,7 +190,7 @@
         </div>
       </div>
     </footer>
-    <script src="../assets/site.js?v=3" type="module"></script>
-    <script src="../assets/lab.js?v=3" type="module"></script>
+    <script src="../assets/site.js" type="module"></script>
+    <script src="../assets/lab.js" type="module"></script>
   </body>
 </html>

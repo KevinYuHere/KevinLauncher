@@ -1,8 +1,9 @@
 {
   "schemaVersion": 2,
-  "minLauncherVersion": "3.1.0-beta.4",
+  "minLauncherVersion": "3.1.4-beta.2",
   "id": "creators.signal-deck",
-  "version": "2.0.0",
+  "version": "2.1.0",
+  "accentSource": "app",
   "name": "数据骇客",
   "description": "主题色发光的直角信号甲板：固定慢速码雨、同源点击／长按码雨、可切四向的扫页码雨、可切四向的启动码雨与可切换的码雨／发光条 HUD。保留用户材质与字体，支持 28 个区域混搭。",
   "author": "KevinLauncher",

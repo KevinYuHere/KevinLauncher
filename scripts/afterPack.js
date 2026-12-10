@@ -50,7 +50,9 @@ module.exports = async function afterPack(context) {
     throw new Error('应用构建身份与安装程序配置不一致')
   }
   const versionedOut = path.join(resources, `app-${version}`, 'out')
+  const standardGame = path.join(versionedOut, 'native', 'KevinStandardGame.exe')
   const requiredPayload = [
+    ['普通权限游戏启动程序', standardGame],
     ['Windows 解压工具', path.join(versionedOut, 'native', 'KevinArchive.exe')],
     ['Windows HUD 辅助程序', path.join(versionedOut, 'native', 'KevinHud.exe')],
     ['HUD 镜片合成程序', path.join(versionedOut, 'native', 'KevinHudLens.exe')],
@@ -66,6 +68,7 @@ module.exports = async function afterPack(context) {
   console.log('afterPack: 已验证原生工具与 HUD 页面/预加载')
   const nativeSources = []
   if (context.electronPlatformName === 'win32') {
+    assertExecutionLevel(standardGame, 'asInvoker')
     const name = `${context.packager.appInfo.productFilename}.exe`
     const entryName = windowsLayout.entry
     const runtimeName = windowsLayout.runtime

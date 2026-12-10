@@ -18,7 +18,7 @@ import {
   launchHoverRainOpacity,
   launchHoverRainSpeedMultiplier,
   mountLaunchHoverRain,
-  signalDeckLaunchRendered
+  launchHoverRainOrnament
 } from '../src/renderer/src/theme/launchHoverRain'
 import {
   RAIN_SWEEP_SPEED_MULTIPLIER,
@@ -257,10 +257,11 @@ class FakeOrnament {
   dataset: Record<string, string>
   parent: FakeButton | null = null
   classList = { contains: (name: string) => this.className.split(' ').includes(name) }
-  constructor(pack: string) {
-    this.dataset = { themePkg: pack }
+  constructor(pack: string, hoverMotion = '') {
+    this.dataset = { themePkg: pack, klHoverMotion: hoverMotion }
   }
   getAttribute(name: string): string | null {
+    if (name === 'data-kl-hover-motion') return this.dataset.klHoverMotion || null
     if (name === 'data-theme-pkg') return this.dataset.themePkg ?? null
     if (name === 'class') return this.className
     return null
@@ -345,7 +346,7 @@ function installDom({
 }: { signal?: boolean; reduced?: boolean; brand?: string } = {}) {
   const button = new FakeButton()
   button.style['--brand'] = brand
-  if (signal) button.append(new FakeOrnament('creators.signal-deck'))
+  if (signal) button.append(new FakeOrnament('studio.aurora', 'rain'))
   const root = new FakeRoot()
   const motion = new FakeMotion()
   motion.matches = reduced
@@ -530,14 +531,14 @@ describe('Signal Deck launch hover rain', () => {
     expect(launchHoverRainColor('not-a-colour')).toBeNull()
   })
 
-  it('starts only when Signal Deck actually rendered the launchButton area', () => {
+  it('starts when the selected third-party area declares rain and stops on removal', () => {
     const dom = installDom()
-    expect(signalDeckLaunchRendered(dom.button as unknown as Element)).toBe(false)
+    expect(launchHoverRainOrnament(dom.button as unknown as Element)).toBeUndefined()
     dom.button.dispatch('pointerenter', { pointerType: 'mouse' })
     expect(dom.rain.active).toBe(false)
     expect(dom.canvas()).toBeUndefined()
 
-    const ornament = new FakeOrnament('creators.signal-deck')
+    const ornament = new FakeOrnament('studio.aurora', 'rain')
     dom.button.append(ornament)
     dom.button.flush()
     expect(dom.rain.active).toBe(true)
@@ -550,7 +551,7 @@ describe('Signal Deck launch hover rain', () => {
     expect(dom.canvas()).toBeUndefined()
     expect(dom.pending()).toBe(0)
 
-    dom.button.append(new FakeOrnament('creators.signal-deck'))
+    dom.button.append(new FakeOrnament('studio.aurora', 'rain'))
     dom.button.flush()
     expect(dom.rain.active).toBe(true)
     expect(dom.canvas()).toBeTruthy()
@@ -568,7 +569,7 @@ describe('Signal Deck launch hover rain', () => {
     const dom = installDom()
     dom.button.append(new FakeOrnament('creators.fieldnotes'))
     dom.button.flush()
-    expect(signalDeckLaunchRendered(dom.button as unknown as Element)).toBe(false)
+    expect(launchHoverRainOrnament(dom.button as unknown as Element)).toBeUndefined()
     dom.button.dispatch('pointerenter', { pointerType: 'mouse' })
     expect(dom.rain.active).toBe(false)
     expect(dom.canvas()).toBeUndefined()
@@ -836,13 +837,13 @@ describe('Signal Deck launch hover rain', () => {
 
   it('keeps the stock sweep for every other theme and leaves the idle breathing line', () => {
     const rainSource = readFileSync('src/renderer/src/theme/launchHoverRain.ts', 'utf8')
-    const download = readFileSync('src/renderer/src/components/DownloadButton.tsx', 'utf8')
+    const runtime = readFileSync('src/renderer/src/theme/packRuntime.tsx', 'utf8')
     const main = readFileSync('src/renderer/src/assets/main.css', 'utf8')
     const optics = readFileSync('src/renderer/src/theme/signalOptics.css', 'utf8')
     expect(rainSource).toContain("from './rainSweep'")
     expect(rainSource).toContain('buildRainSweepField')
     expect(rainSource).not.toContain('HudRainCanvas')
-    expect(download).toContain('mountLaunchHoverRain')
+    expect(runtime).toMatch(/recipe\.hoverMotion === 'rain'[^?]+\? mountLaunchHoverRain\(el\)/)
     expect(main).toContain('@keyframes btnFlow')
     expect(main).toContain('.start-btn::after')
     expect(optics).toContain('kl-start-left-breathe')

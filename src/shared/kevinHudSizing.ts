@@ -1,3 +1,4 @@
+import { isExtensionMetricId } from './moduleMetrics'
 import {
   DEFAULT_KEVIN_HUD,
   DEFAULT_KEVIN_HUD_ITEM_STYLE,
@@ -96,6 +97,7 @@ export interface KevinHudMetricTemplate {
 }
 
 export interface KevinHudItemGeometry {
+  metricLabel?:string
   /** Actual app name, used only by the appName identity item. */
   appName?: string | null
   /** Optional override; otherwise derived from the configured height. */
@@ -256,6 +258,7 @@ const KEVIN_HUD_VALUE_TEXT_CANDIDATES: Readonly<
 })
 
 const NO_VALUE_TEXT_CANDIDATES: readonly string[] = Object.freeze([])
+const EXTENSION_VALUE_CANDIDATES = Object.freeze(['000:00:00'])
 
 /**
  * Fixed-slot texts to measure with the real font. The merged app identity has
@@ -263,6 +266,7 @@ const NO_VALUE_TEXT_CANDIDATES: readonly string[] = Object.freeze([])
  * deliberately returns an empty list and is measured from `geometry.appName`.
  */
 export function getKevinHudValueTextCandidates(metric: KevinHudMetric): readonly string[] {
+  if (isExtensionMetricId(metric)) return EXTENSION_VALUE_CANDIDATES
   if (metric === 'appName') return NO_VALUE_TEXT_CANDIDATES
   return KEVIN_HUD_VALUE_TEXT_CANDIDATES[metric] ?? NO_VALUE_TEXT_CANDIDATES
 }
@@ -763,7 +767,7 @@ const monitoredItemIconSize = (style: KevinHudItemStyle): number =>
 function measureDescriptionWidth(
   metric: KevinHudMetric,
   style: KevinHudItemStyle,
-  fontScale: number
+  fontScale: number, metricLabel?:string
 ): number {
   const scale = finitePositive(fontScale) ? fontScale : 1
   if (style.description === 'icon') {
@@ -774,7 +778,7 @@ function measureDescriptionWidth(
       Math.ceil(style.descriptionSize * Math.max(1, scale) * 1.35)
     )
   }
-  const label = KEVIN_HUD_METRIC_TEMPLATES[metric]?.label ?? ''
+  const label = metricLabel ?? KEVIN_HUD_METRIC_TEMPLATES[metric]?.label ?? ''
   if (!label) return 0
   const size = style.descriptionSize * scale
   // The rendered eyebrow adds 0.11em tracking between upper-case letters.
@@ -823,7 +827,7 @@ export function measureKevinHudItemWidth(
           ? Math.ceil(geometry.iconSize)
           : monitoredItemIconSize(style)
       )
-    : measureDescriptionWidth(metric, style, fontScale)
+    : measureDescriptionWidth(metric, style, fontScale,geometry.metricLabel)
   const content =
     style.orientation === 'vertical'
       ? Math.max(descriptionWidth, valueWidth)

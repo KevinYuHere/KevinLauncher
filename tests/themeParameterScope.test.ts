@@ -220,7 +220,7 @@ describe('appearance editor read source', () => {
 describe('shipped Signal Deck compatibility', () => {
   it('keeps the shipped ink retired and lets the active app palette own the signal colour', async () => {
     const archive = await readThemeArchive(resolve('theme-sdk/creators.signal-deck.kltheme'))
-    const current = compileTheme(archive, '3.1.0')
+    const current = compileTheme(archive, '3.1.4-beta.2')
     expect(current.parameters.some(parameter => parameter.id === 'ink')).toBe(false)
     // The retired per-app ink must not become editable again, and an old saved
     // value must not leak into any binding.
@@ -240,9 +240,31 @@ describe('shipped Signal Deck compatibility', () => {
 })
 
 describe('independent HUD snapshot', () => {
+  it('uses the active HUD session application for its rain field and palette', () => {
+    const archive = new Map(Object.entries({
+      'manifest.json':{id, name:'场景测试', author:'本地测试', license:'MIT', version:'1.0.0',
+        schemaVersion:2, minLauncherVersion:'3.0.0', capabilities:['ambience','hud','parameters']},
+      'hud/skin.json':{glyphFlow:'rain'},
+      'ambience/carrier.json':{kind:'digital',density:20},
+      'parameters.json':{parameters:[{scope:'ambience.carrier',id:'drops',name:'密度',storageScope:'app',
+        kind:'number',min:0,max:300,default:20,bindings:[{to:'ambience',property:'density'}]},
+        {...declarations[0],bindings:[{to:'palette',property:'brand'}]}]}
+    }).map(([path, data]) => [path,Buffer.from(JSON.stringify(data))]))
+    const pack = compileTheme(archive, '3.1.0')
+    const density = key('ambience.carrier','drops')
+    updateHudTheme({packs:[pack],safe:false,choice:{...EMPTY_THEME_CHOICE,params:{[density]:30}}})
+    try {
+      const frame = {config:{...DEFAULT_KEVIN_HUD,skin:id},phase:'monitor',appName:'应用',
+        nativeBrand:'#BB8811',iconUrl:null,fontFamily:null,values:{}} as KevinHudFrame
+      expect(themedHudFrame({...frame,appParams:{[density]:50,[ink]:'#AA0000'}}).themeSkin)
+        .toMatchObject({rainDensity:50,accent:'#AA0000'})
+      expect(themedHudFrame(frame).themeSkin).toMatchObject({rainDensity:30,accent:'#BB8811'})
+    } finally { updateHudTheme({packs:[],safe:false}) }
+  })
+
   it('follows the active app theme colour and ignores the retired global signal ink', async () => {
     const archive = await readThemeArchive(resolve('theme-sdk/creators.signal-deck.kltheme'))
-    const pack = compileTheme(archive, '3.1.0')
+    const pack = compileTheme(archive, '3.1.4-beta.2')
     updateHudTheme({
       packs: [pack],
       safe: false,

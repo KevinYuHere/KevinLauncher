@@ -1,3 +1,5 @@
+import { checkCreatorManifest } from './manifest-preflight.mjs'
+
 const dataURL = name => new URL('../data/'+name+'.json',import.meta.url)
 const schemaURL = new URL('downloads/manifest.schema.json',import.meta.url)
 const node = (tag,text,attrs={}) => {
@@ -18,10 +20,11 @@ async function recipes(root){
   const selections=[]
   function choose(item){
     for(const el of selections)el.setAttribute('aria-pressed',String(el.dataset.key===item.group+'/'+item.id))
-    const copy=node('button','复制标识',{type:'button'})
-    copy.onclick=async()=>{try{await navigator.clipboard.writeText(item.id);copy.textContent='已复制'}catch{copy.textContent=item.id}}
+    const copy=node('button','复制 JSON',{type:'button'})
+    const json = JSON.stringify(item.value, null, 2)
+    copy.onclick=async()=>{try{await navigator.clipboard.writeText(json);copy.textContent='已复制'}catch{copy.textContent='请选中下方代码复制'}}
     const code=node('pre'), title=node('strong',item.label??item.id)
-    code.append(node('code',JSON.stringify(item.value,null,2)))
+    code.append(node('code',json))
     const source=node('a','打开源文件',{href:new URL('downloads/'+item.path,import.meta.url).href})
     info.replaceChildren(title,copy,code,source)
   }
@@ -48,44 +51,38 @@ function colors(root){
   const picker=node('input',null,{type:'color','aria-label':'令牌颜色'})
   const line=node('div',null,{class:'ct-controls'}), samples=node('div',null,{class:'ct-samples'})
   const sample=(name,bg)=>{
-    const panel=node('div',null,{class:'ct-sample'}),text=node('strong','KevinLauncher'),detail=node('span'),hex=tokens[select.value]
-    const surface=['glass','brand'].includes(select.value), bgColor=surface?hex:bg,fg=surface?(bg==='#f4f6fb'?'#162038':'#eef3fb'):hex
-    panel.style.backgroundColor=bgColor;panel.style.color=fg;panel.style.borderColor=hex
-    const a=luminance(bgColor),b=luminance(fg)
-    detail.textContent=name+' · 对比度 '+((Math.max(a,b)+.05)/(Math.min(a,b)+.05)).toFixed(2)+' : 1'
-    panel.append(text,detail);return panel
+    const panel=node('div',null,{class:'ct-sample'})
+    const preview=node('strong','KevinLauncher',{class:'ct-color-preview'})
+    const detail=node('span'), token=select.value, hex=tokens[token]
+    const surface=token==='glass'||token==='brand'
+    const decoration=token==='rim'||token==='sheen'
+    const background=surface?hex:bg
+    const foreground=surface||decoration?(name==='浅色'?'#162038':'#eef3fb'):hex
+    preview.style.backgroundColor=background
+    preview.style.color=foreground
+    if(token==='rim')preview.style.boxShadow='inset 0 0 0 2px '+hex
+    if(token==='sheen')preview.style.backgroundImage='linear-gradient(130deg,'+hex+',transparent 55%)'
+    const a=luminance(background),b=luminance(decoration?hex:foreground)
+    const ratio=((Math.max(a,b)+.05)/(Math.min(a,b)+.05)).toFixed(2)
+    detail.textContent=name+'示例 · '+(decoration?'装饰与底色':'文字与底色')+'对比度 '+ratio+' : 1'
+    panel.append(preview,detail);return panel
   }
   const output=node('code')
   function paint(){picker.value=tokens[select.value];output.textContent=select.value+'  '+picker.value;samples.replaceChildren(sample('浅色','#f4f6fb'),sample('深色','#10162c'))}
   select.onchange=paint;picker.oninput=()=>{tokens[select.value]=picker.value;paint()}
   line.append(select,picker,output);root.append(line,samples);paint()
 }
-function validate(value,schema,defs,path='manifest'){
-  if(schema.$ref)return validate(value,defs[schema.$ref.split('/').at(-1)],defs,path)
-  const errors=[]
-  if(schema.const!==undefined&&value!==schema.const)errors.push(path+' 需要使用 '+schema.const)
-  if(schema.enum&&!schema.enum.includes(value))errors.push(path+' 可选 '+schema.enum.join(' / '))
-  if(schema.type==='object'){
-    if(!value||Array.isArray(value)||typeof value!=='object')return [path+' 应当是一个 JSON 对象']
-    for(const key of schema.required??[])if(!Object.hasOwn(value,key))errors.push('缺少 '+key)
-    for(const [key,s] of Object.entries(schema.properties??{}))if(Object.hasOwn(value,key))errors.push(...validate(value[key],s,defs,key))
-  }else if(schema.type==='array'){
-    if(!Array.isArray(value))return [path+' 应当是列表']
-    value.forEach((item,i)=>errors.push(...validate(item,schema.items,defs,path+'['+i+']')))
-  }else if(schema.type==='string'){
-    if(typeof value!=='string')return [path+' 应当是文本']
-    if(value.length<(schema.minLength??0)||value.length>(schema.maxLength??Infinity))errors.push(path+' 长度不在允许范围')
-    if(schema.pattern&&!new RegExp(schema.pattern).test(value))errors.push(path+' 格式有误，请参照示例')
-  }
-  return errors
-}
 async function manifest(root){
-  const schema=await read(schemaURL)
-  const input=node('textarea',null,{'aria-label':'主题清单 JSON',spellcheck:'false',rows:'13'})
-  input.value=JSON.stringify({schemaVersion:2,id:'studio.first-snow',name:'初雪',version:'1.0.0',minLauncherVersion:'3.0.0-beta.20',author:'Studio',license:'MIT',capabilities:['materials','areas','parameters']},null,2)
+  const [schema, example] = await Promise.all([read(schemaURL), read(new URL('downloads/examples/creators.timer/manifest.json', import.meta.url))])
+  const input=node('textarea',null,{'aria-label':'扩展包清单 JSON',spellcheck:'false',rows:'13'})
+  input.value=JSON.stringify(example,null,2)
   const result=node('output',null,{'aria-live':'polite'}),pick=node('input',null,{type:'file',accept:'.json,application/json','aria-label':'选择本机清单文件'})
-  const run=()=>{try{const issues=validate(JSON.parse(input.value),schema,schema.$defs);result.textContent=issues.length?issues.join('\n'):'清单字段通过。导入启动器时还会检查实际资源、兼容版本和着色器。'}catch(e){result.textContent='JSON 无法解析。'+e.message}}
-  async function load(file){if(!file)return;if(file.size>65536){result.textContent='请选择小于 64 KB 的清单文件。';return}input.value=await file.text();run()}
+  const run=()=>{try{const issues=checkCreatorManifest(JSON.parse(input.value),schema);result.textContent=issues.length?issues.join('\n'):'清单字段通过。导入时，启动器还会核对版本、包内文件及其引用。'}catch(e){result.textContent='JSON 无法解析。'+e.message}}
+  async function load(file){
+    if(!file)return
+    if(file.size>512*1024){result.textContent='清单文件最大为 512 KiB，请精简后重试。';return}
+    try{input.value=await file.text();run()}catch{result.textContent='读取文件失败，请重新选择或粘贴文本。'}
+  }
   pick.onchange=()=>void load(pick.files[0]);input.oninput=run
   root.ondragover=e=>e.preventDefault();root.ondrop=e=>{e.preventDefault();void load(e.dataTransfer.files[0])}
   root.append(node('p','粘贴文本、选择或拖入 manifest.json。文件在浏览器本地检查。'),pick,input,result);run()

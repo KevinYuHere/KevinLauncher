@@ -317,6 +317,7 @@ export interface LinkedLaunch {
 export type AppearanceCopyGroup = 'glass' | 'wallpaper'
 
 export interface AppEntry {
+  extensionGame?: import('./extensionGames').ExtensionGameBinding
   id: string
   name: string
   /** Custom subtitle shown under the app name on the home screen. */

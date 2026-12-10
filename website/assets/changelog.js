@@ -21,6 +21,7 @@ function render(rows, filter) {
   })
   timeline.replaceChildren(...nodes)
   if (!nodes.length) timeline.append(element('p', '这里暂时没有版本记录。'))
+  document.getElementById('version-count').textContent = '共 ' + nodes.length + ' 个版本'
   filters.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.filter === filter)))
 }
 data('changelog')

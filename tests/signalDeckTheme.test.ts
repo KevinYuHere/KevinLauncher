@@ -22,7 +22,7 @@ const id = 'creators.signal-deck'
 const source = resolve('theme-sdk',id)
 const entries = unzipSync(readFileSync(source + '.kltheme'))
 const files = new Map(Object.entries(entries).map(([name, value]) => [name, Buffer.from(value)]))
-const pack = compileTheme(files, '3.1.0')
+const pack = compileTheme(files, '3.1.4-beta.2')
 const sourceNames = readdirSync(source,{recursive:true,withFileTypes:true})
   .filter(entry => entry.isFile())
   .map(entry => relative(source,join(entry.parentPath,entry.name)).replaceAll('\\','/'))
@@ -37,9 +37,9 @@ describe('signal deck package', () => {
   })
   it('requires the first compatible local beta and accepts its subsequent stable version', () => {
     const minLauncherVersion = JSON.parse(files.get('manifest.json')!.toString()).minLauncherVersion
-    expect(minLauncherVersion).toMatch(/^3\.1\.0-beta\.\d+$/)
-    expect(() => compileTheme(files,'3.0.0')).toThrow()
-    for (const version of [minLauncherVersion,'3.1.0'])
+    expect(minLauncherVersion).toBe('3.1.4-beta.2')
+    expect(() => compileTheme(files,'3.1.4-beta.1')).toThrow()
+    for (const version of [minLauncherVersion,'3.1.4'])
       expect(compileTheme(files,version).warnings).toEqual([])
   })
   it('ships all sources byte-for-byte, without materials, with one independent HUD module', () => {
@@ -48,7 +48,7 @@ describe('signal deck package', () => {
       expect(files.get(name)!.equals(canonicalPackEntry(name, readFileSync(join(source,name)))), name).toBe(true)
     for (const name of sourceNames.filter(isPackText)) expect(files.get(name)!.toString('utf8'), name).not.toContain('\r')
     expect(pack.warnings).toEqual([])
-    expect(pack.manifest).toMatchObject({id, name:'数据骇客', version:'2.0.0'})
+    expect(pack.manifest).toMatchObject({id, name:'数据骇客', version:'2.1.0'})
     expect(pack.manifest.preview).toBe('preview.png')
     expect(pack.materials).toEqual({})
     expect(pack.manifest.capabilities).not.toContain('materials')
@@ -81,7 +81,7 @@ describe('signal deck package', () => {
     for (const patch of [{alphabet:'0'},{alphabet:'00'},{alphabet:'a#'},{glyphLength:1000},{glyphStepMs:0},{glyphLayout:'fake'},{releaseLayout:'fake'},{glyphPaint:'fake'}]) {
       const modified = new Map(files)
       modified.set('effects/click.json',Buffer.from(JSON.stringify({kind:'glyphs',...patch})))
-      expect(()=>compileTheme(modified,'3.1.0')).toThrow()
+      expect(()=>compileTheme(modified,'3.1.4-beta.2')).toThrow()
     }
   })
   it('uses the shared rain sweep for page and launch and keeps screenPass for other packages', () => {
@@ -149,7 +149,8 @@ describe('signal deck package', () => {
         {value:'rain',label:'码雨'},
         {value:'glow',label:'发光条'}
       ],
-      bindings:[{to:'hud',property:'css',values:{rain:'hud/rain.css',glow:'hud/glow.css'}}]
+      bindings:[{to:'hud',property:'css',values:{rain:'hud/rain.css',glow:'hud/glow.css'}},
+        {to:'hud',property:'decoration',values:{rain:'rain',glow:'edge-glow'}}]
     })
     expect(boundThemeValues(pack,'hud','hud',{}).css).toBe('hud/rain.css')
     expect(boundThemeValues(pack,'hud','hud',{[id+'/hud/pattern']:'glow'}).css).toBe('hud/glow.css')
@@ -217,7 +218,7 @@ describe('signal deck package', () => {
     const hudCss = readFileSync('src/renderer/src/theme/hudPackSkins.css','utf8')
     expect(hudCss).toContain("data-pack-glyph-flow='rain'")
     expect(hudCss).toContain('.khud-rain')
-    expect(hudCss).toContain("data-pack-css='hud/glow.css'")
+    expect(hudCss).toContain("data-pack-decoration='edge-glow'")
     expect(hudCss).toContain("[data-pack-edge='right']")
     expect(hudCss).toContain("[data-pack-edge='bottom']")
     expect(hudCss).toContain("[data-pack-edge='left']")
@@ -271,9 +272,9 @@ describe('signal deck package', () => {
     const optics = readFileSync('src/renderer/src/theme/signalOptics.css','utf8')
     expect(optics).toContain("[data-kl-area='navSelected']")
     expect(optics).toContain('inset 2px 0 0')
-    expect(optics).toContain("[data-kl-area='page.home']")
-    expect(optics).toContain("[data-kl-area='gamesBar']")
-    expect(optics).toContain("data-theme-pkg='creators.signal-deck'")
+    expect(pack.areas['page.home'].ornament).toBe('hidden')
+    expect(pack.areas.gamesBar.ornament).toBe('hidden')
+    expect(optics).toContain("data-kl-ornament='hidden'")
     expect(optics).not.toMatch(/font-family\s*:/)
     expect(optics).not.toMatch(/font-size\s*:/)
     expect(optics).not.toMatch(/kl-hack-sweep|kl-packet-orbit|kl-fiber-flow/)

@@ -7,6 +7,8 @@ import type { LaunchResult } from '@shared/types'
 import { AppStore } from '../services/appStore'
 import { Launcher, type LaunchSpec } from '../services/launcher'
 import { gameInstallDirectory } from '../services/gameInstallDirectory'
+import { checkedProfileLaunch } from '../services/extensionGameDiscovery'
+import { gameRootPolicy } from '../services/extensionGameService'
 import { isFileSystemRoot, realDirectoryPath } from '../services/directoryPath'
 import { arknightsRecoveryPending } from '../update/arknightsCommit'
 import { endfieldRecoveryPending } from '../update/endfieldCommit'
@@ -43,13 +45,14 @@ async function withKevinHud(
 
 async function launchTracked(
   key: string, name: string, spec: LaunchSpec, monitor: string[], monitorRoot: string | null,
-  record = true, gameId: string | null = null
+  record = true, gameId: string | null = null, monitorExecutable?: string
 ): Promise<LaunchResult> {
   const release = runtime.reserveLaunch(key)
   if (!release) return { ok: false, pid: null, elevated: false, error: '这个应用正在启动或运行中' }
   try {
     const { observation, ...result } = await Launcher.launch(spec, name)
     if (!result.ok) return result
+    if (monitorExecutable) observation.monitorExecutable = monitorExecutable
     // Identity V's launch target is idv-login's BAT/embedded Python. Its own
     // directory is not a game directory; only an explicitly configured game
     // directory may supply the dwrg.exe location.
@@ -128,18 +131,21 @@ export function registerLaunchIpc(): void {
     // They may differ (an official launcher in another directory, or a stale
     // entry), and either one can point at a directory with an unfinished
     // transaction. This also covers several entries sharing one installation.
-    const directories = new Set<string>()
-    for (const candidate of [gameInstallDirectory(entry), dirname(method.targetPath)]) {
-      if (!candidate || !isAbsolute(candidate) || isFileSystemRoot(candidate)) continue
-      directories.add(await realDirectoryPath(candidate).catch(() => candidate))
-    }
+    let profile: Awaited<ReturnType<typeof checkedProfileLaunch>> | undefined
     try {
+      if (entry.extensionGame) profile = await checkedProfileLaunch(entry, method.targetPath, gameRootPolicy())
+      const directories = new Set<string>()
+      for (const candidate of [gameInstallDirectory(entry), dirname(method.targetPath)]) {
+        if (!candidate || !isAbsolute(candidate) || isFileSystemRoot(candidate)) continue
+        directories.add(await realDirectoryPath(candidate).catch(() => candidate))
+      }
       for (const directory of directories) await assertGameLaunchAllowed(directory)
     } catch (error) {
       return { ok: false, pid: null, elevated: false, error: launchError(error) }
     }
 
     const spec: LaunchSpec = {
+      ...(profile?.standardUserOnly && {standardUserOnly: true}),
       targetPath: method.targetPath,
       arguments: method.arguments,
       workingDirectory: method.workingDirectory,
@@ -147,7 +153,7 @@ export function registerLaunchIpc(): void {
       environmentVariables: entry.environmentVariables
     }
     const result = await launchTracked(
-      entry.id, entry.name, spec, entry.monitorProcessNames, entry.gameDirectory, true, entry.addonId
+      entry.id, entry.name, spec, entry.monitorProcessNames, entry.gameDirectory, true, entry.addonId, profile?.monitor
     )
     return withKevinHud(e, result, (senderId, window) =>
       prepareAppLaunchHud({

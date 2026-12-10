@@ -1,6 +1,7 @@
 {
   "targets": {
     "page.home": {
+      "ornament": "hidden",
       "shape": "native",
       "inheritArtwork": false,
       "css": "areas/panel.css",
@@ -113,6 +114,7 @@
       "opticalStyle": "filament"
     },
     "launchButton": {
+      "hoverMotion": "rain",
       "shape": "native",
       "inheritArtwork": false,
       "css": "areas/action.css",
@@ -125,6 +127,8 @@
       "opticalStyle": "filament"
     },
     "gamesBar": {
+      "toggleMotion": "rain-sweep",
+      "ornament": "hidden",
       "shape": "native",
       "inheritArtwork": false,
       "css": "areas/edge.css",

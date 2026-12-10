@@ -16,9 +16,9 @@
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="../assets/icon.png" rel="icon" />
-    <script src="../assets/theme.js?v=3"></script>
-    <link href="../assets/site.css?v=3" rel="stylesheet" />
-    <link href="../assets/layout.css?v=3" rel="stylesheet" />
+    <script src="../assets/theme.js"></script>
+    <link href="../assets/site.css" rel="stylesheet" />
+    <link href="../assets/layout.css" rel="stylesheet" />
   </head>
   <body data-page="changelog">
     <a class="skip" href="#main">跳到正文</a>
@@ -36,14 +36,14 @@
             <button
               aria-controls="theme-panel"
               aria-expanded="false"
-              aria-label="体验主题"
+              aria-label="切换网站主题"
               class="iconbtn"
               id="theme-toggle"
               title="切换网站主题"
             >
               <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
             </button>
-            <div class="popover" hidden="" id="theme-panel">
+            <div aria-label="网站主题" role="group" class="popover" hidden="" id="theme-panel">
               <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
             </div>
@@ -73,15 +73,18 @@
     <main id="main" tabindex="-1">
       <header class="page-head wrap">
         <h1>更新日志</h1>
-        <p>查看各版本新增的功能和修复。</p>
+        <a class="text-link" href="../download/">前往下载中心
+          <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#arrow"></use></svg>
+        </a>
       </header>
       <section class="wrap changelog">
-        <div aria-label="筛选更新日志" class="controls filter-log">
+        <div aria-label="筛选更新日志" role="group" class="controls filter-log">
           <button aria-pressed="true" data-filter="all">全部</button
           ><button aria-pressed="false" data-filter="stable">正式版</button
           ><button aria-pressed="false" data-filter="beta">测试版</button>
+          <output aria-live="polite" id="version-count"></output>
         </div>
-        <div aria-live="polite" class="timeline" id="timeline"><p>正在读取版本记录…</p></div>
+        <div class="timeline" id="timeline"><p role="status">正在读取版本记录…</p></div>
         <noscript
           ><a href="https://github.com/KevinYuHere/KevinLauncher/blob/main/CHANGELOG.md"
             >在仓库阅读完整更新日志</a
@@ -111,7 +114,7 @@
         </div>
       </div>
     </footer>
-    <script src="../assets/site.js?v=3" type="module"></script>
-    <script src="../assets/changelog.js?v=3" type="module"></script>
+    <script src="../assets/site.js" type="module"></script>
+    <script src="../assets/changelog.js" type="module"></script>
   </body>
 </html>

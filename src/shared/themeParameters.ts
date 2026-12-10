@@ -92,6 +92,7 @@ const rules: Record<string, Record<string, Rule>> = {
     direction: [...THEME_SWEEP_DIRECTIONS]
   },
   hud: {
+    decoration: ['rain', 'edge-glow'],
     opticalStyle: [...AREA_PRESENTATION.opticalStyle],
     cut: [0, 32],
     radius: [0, 48],
@@ -108,6 +109,14 @@ const rules: Record<string, Record<string, Rule>> = {
 function binding(raw: unknown, parameter: ThemeParameter, assets: ReadonlySet<string>): ThemeParameter['bindings'][number] {
   if (!record(raw) || !simpleId(raw.property) || typeof raw.to !== 'string') throw Error('主题参数绑定无效')
   const { to, property } = raw
+  if (to === 'hud' && property === 'decoration' && raw.values !== undefined) {
+    const mapping = raw.values
+    if (parameter.kind !== 'enum' || !record(mapping) || Object.keys(mapping).length !== parameter.options!.length ||
+        !parameter.options!.every(({value}) => Object.hasOwn(mapping, value) &&
+          (mapping[value] === 'rain' || mapping[value] === 'edge-glow')))
+      throw Error('HUD 装饰选项映射无效')
+    return {to, property, values: Object.fromEntries(parameter.options!.map(({value}) => [value, String(mapping[value])]))}
+  }
   if (to === 'transition') {
     if (property !== 'screenPass' || parameter.scope !== 'transition.launch' || parameter.kind !== 'enum')
       throw Error('截屏转场参数必须使用启动作用域的枚举')
@@ -461,14 +470,17 @@ export function nativeBrandParameters(packs:readonly ThemePack[],saved:Record<st
 /** A published parameter owns its bound recipe property, including when reset to its default. */
 export function effectiveThemeAmbience(pack: ThemePack, choice: ThemeChoice, brand?: string | null) {
   if (!pack.ambience) return undefined
+  const theme = boundThemeValues(pack, 'theme', 'ambience', choice.params)
+  const scoped = boundThemeValues(pack, 'ambience.' + pack.ambienceId, 'ambience', choice.params)
   const recipe = {
     ...pack.ambience,
     ...choice.snow,
-    ...boundThemeValues(pack, 'theme', 'ambience', choice.params),
-    ...boundThemeValues(pack, 'ambience.' + pack.ambienceId, 'ambience', choice.params)
+    ...theme,
+    ...scoped
   }
   // A theme without its own ambience colour follows the host brand instead of
   // baking the package's old default into the field.
-  if (!recipe.color && brand && /^#[\da-f]{6}$/i.test(brand)) recipe.color = brand
+  if ((!recipe.color || (pack.manifest.accentSource === 'app' && !theme.color && !scoped.color)) &&
+      brand && /^#[\da-f]{6}$/i.test(brand)) recipe.color = brand
   return recipe
 }

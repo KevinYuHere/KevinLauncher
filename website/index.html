@@ -22,9 +22,9 @@
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="./assets/icon.png" rel="icon" />
-    <script src="./assets/theme.js?v=3"></script>
-    <link href="./assets/site.css?v=3" rel="stylesheet" />
-    <link href="./assets/layout.css?v=3" rel="stylesheet" />
+    <script src="./assets/theme.js"></script>
+    <link href="./assets/site.css" rel="stylesheet" />
+    <link href="./assets/layout.css" rel="stylesheet" />
   </head>
   <body data-page="home">
     <a class="skip" href="#main">跳到正文</a>
@@ -42,14 +42,14 @@
             <button
               aria-controls="theme-panel"
               aria-expanded="false"
-              aria-label="体验主题"
+              aria-label="切换网站主题"
               class="iconbtn"
               id="theme-toggle"
               title="切换网站主题"
             >
               <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#palette"></use></svg>
             </button>
-            <div class="popover" hidden="" id="theme-panel">
+            <div aria-label="网站主题" role="group" class="popover" hidden="" id="theme-panel">
               <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
             </div>
@@ -79,19 +79,18 @@
     <main id="main" tabindex="-1">
       <section class="hero wrap">
         <div class="hero-copy">
-          <span class="eyebrow">3.1.0 · 数据骇客 / DATA HACKER</span>
+          <p class="product-kind">开源 Windows 游戏启动器</p>
           <h1>KevinLauncher</h1>
           <p class="hero-lede">
-            八款游戏、桌面应用和脚本，收进同一个直角信号界面。码雨氛围、玻璃材质与按应用换肤的 HUD，都跟随启动器当前使用的主题色。
+            从同一个主页启动游戏、桌面应用和脚本。给每款游戏搭配壁纸与 HUD，随时查看更新、记录和游戏时长。
           </p>
           <div class="cta-row">
             <a class="btn primary" href="download/"
               ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#windows"></use></svg> 下载
-              Windows 版
-              <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#arrow"></use></svg></a
-            ><a class="btn secondary" href="showcase/"
-              >主题展厅
-              <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#diagonal"></use></svg
+              Windows 版</a
+            ><a class="btn secondary" href="docs/"
+              >用户手册
+              <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#book"></use></svg
             ></a>
           </div>
         </div>
@@ -103,60 +102,49 @@
             height="602"
             fetchpriority="high"
           />
+          <figcaption>
+            <span>启动器主页</span>
+            <a class="text-link" href="showcase/">进入主题展厅
+              <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#arrow"></use></svg>
+            </a>
+          </figcaption>
         </figure>
       </section>
-      <div class="index-rail">
+      <nav aria-label="功能导览" class="index-rail">
         <div class="wrap rail-inner">
           <a href="#features"
             ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#layers"></use></svg>
-            多材质玻璃</a
+            启动与外观</a
           ><a href="#games"
             ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#compass"></use></svg>
-            八款游戏适配</a
-          ><a href="showcase/#hud-lab"
-            ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#activity"></use></svg> 灵动
-            HUD</a
+            游戏适配</a
+          ><a href="showcase/#theme-gallery"
+            ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#palette"></use></svg> 主题与特效</a
           ><a href="#sdk"
-            ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#code"></use></svg> 开放主题
-            SDK</a
+            ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#code"></use></svg> 扩展开发</a
           >
         </div>
-      </div>
+      </nav>
       <section class="section wrap" id="features">
         <div class="section-top">
-          <div><h2>交互实验室</h2></div>
+          <div><h2>启动与外观</h2></div>
+          <a class="text-link" href="showcase/">体验材质、景深与 HUD
+            <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#arrow"></use></svg>
+          </a>
         </div>
         <div class="bento">
-          <article class="card material-card">
-            <h3>玻璃材质</h3>
-            <p>毛玻璃、云母、液态与高光。亮度和模糊分开调，文字会按玻璃亮度自动选黑或白。</p>
+          <article class="card">
+            <h3>按应用搭配壁纸与玻璃</h3>
+            <p>用自己的图片或视频作背景，再挑一种玻璃材质。亮度和模糊可以分别调整。</p>
             <div class="glass-demo" data-glass="frost">
               <div class="material-ribbon"></div>
               <div class="glass-tile"><i></i><b>玻璃</b></div>
             </div>
             <div aria-label="选择玻璃材质" class="controls materials"></div>
           </article>
-          <article class="card depth-card">
-            <h3>双层景深视差</h3>
-            <p>移动指针或拖动滑块，观察前后两层错位。</p>
-            <div class="depth-scene" data-parallax="">
-              <div class="plane plane-back"></div>
-              <div class="plane plane-mid"></div>
-              <div class="plane plane-front"></div>
-            </div>
-            <label class="range-label"
-              >视角偏移<input
-                aria-label="双层视差角度"
-                class="depth-range"
-                max="100"
-                min="-100"
-                type="range"
-                value="0"
-            /></label>
-          </article>
           <article class="card">
-            <h3>从桌面进入游戏</h3>
-            <p>KEVIN HUD 按应用选择皮肤，启动提示接通实时指标。指标为模拟值。</p>
+            <h3>用 HUD 查看游戏状态</h3>
+            <p>每个应用都能选择自己的 HUD 皮肤。点一下模拟启动，预览提示和示例指标。</p>
             <div class="hud-demo">
               <div class="miniwin"><i></i><i></i><i></i></div>
               <div aria-live="polite" class="hud"><i></i><b>KEVIN HUD</b><span>就绪</span></div>
@@ -166,29 +154,27 @@
             </button>
           </article>
           <article class="card">
-            <h3>一个入口，多种启动方式</h3>
+            <h3>为应用保存多个启动方式</h3>
             <p>程序、脚本和快捷方式可以各自保存参数与工作目录。</p>
             <div aria-label="启动类型" class="file-pills controls"></div>
             <p aria-live="polite" class="method-copy"></p>
           </article>
           <article class="card">
-            <h3>更新前，先留一份快照</h3>
-            <p>升级前自动备份配置和应用数据。运行库版本相同时，可以只下载启动器的应用包。</p>
+            <h3>更新与数据备份</h3>
+            <p>启动器在升级前备份配置和应用数据。已安装的运行环境和模型兼容时，可以只下载应用更新包。</p>
+            <a class="text-link" href="docs/?doc=06-recovery">查看更新与备份说明
+              <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#arrow"></use></svg>
+            </a>
           </article>
         </div>
       </section>
       <section class="section wrap" id="games">
         <div class="section-top">
-          <div><h2>八款游戏，一套启动器</h2></div>
-          <p>扫描、启动、更新、记录与时长</p>
+          <div><h2>八款游戏的适配范围</h2></div>
         </div>
         <div class="game-grid">
           <div aria-label="选择游戏模块" class="game-choices"></div>
-          <article class="game-detail">
-            <div class="game-top">
-              <span class="chip" data-tone="stable">长期支持</span
-              ><span class="module-code">/ genshin</span>
-            </div>
+          <article aria-live="polite" class="game-detail">
             <h3 id="game-name">原神</h3>
             <p id="game-copy">
               从游戏缓存同步祈愿记录，按卡池查看统计。游戏更新与预下载支持断点续传，预下载的资源可在正式更新时复用。
@@ -202,50 +188,13 @@
             ></a>
           </article>
         </div>
-        <p class="game-note">
-          第五人格只绑定第三方 idv-login，启动和更新都只针对该工具，不改动游戏本体；星布谷地以官方客户端开放状态为准。新增模块遇到不明确的渠道或协议会停止，不会猜测。
-        </p>
-      </section>
-      <section class="section wrap" id="themes">
-        <div class="section-top">
-          <div><h2>主题陈列室</h2></div>
-          <a class="text-link" href="showcase/"
-            >进入展厅 <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#arrow"></use></svg
-          ></a>
-        </div>
-        <div class="theme-gallery" data-skin="signal" id="theme-gallery">
-          <div aria-hidden="true" class="gallery-art">
-            <div class="gallery-ellipse"></div>
-            <div class="gallery-gem"></div>
-          </div>
-          <div class="gallery-copy">
-            <h3 id="skin-title">数据骇客</h3>
-            <p id="skin-desc">直角信号甲板、固定码雨与可切方向的扫页码雨；HUD 可换码雨或发光条。</p>
-            <a
-              class="text-link"
-              download=""
-              href="./assets/downloads/creators.signal-deck.kltheme"
-              id="skin-link"
-              ><span id="skin-link-label">下载数据骇客</span>
-              <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#download"></use></svg
-            ></a>
-          </div>
-          <div aria-label="选择主题" class="gallery-select controls"></div>
-        </div>
       </section>
       <section class="section wrap" id="sdk">
         <div class="sdk-grid">
           <div>
-            <h2>把你的设计<br />装进启动器</h2>
+            <h2>开发自己的主题与扩展</h2>
             <p>
-              用清单声明区域、材质、氛围、点击、转场、HUD、参数、模块、页面和内容补丁。用户可以选择、混搭并保存。
-            </p>
-            <div aria-label="扩展能力" class="cap-list">
-              <span>区域</span><span>材质</span><span>场景氛围</span><span>点击反馈</span><span>转场</span
-              ><span>HUD</span><span>参数</span><span>模块</span><span>页面</span><span>补丁</span>
-            </div>
-            <p class="sdk-note">
-              HUD 皮肤按应用选择；场景氛围与点击／长按反馈为启动器级；切页和启动方向分别保存。
+              从「专注时钟」做第一张主页卡片。开发版的「游玩回顾」示例还演示了怎样读取游戏时长、添加 HUD 指标、设计动效和识别新游戏。
             </p>
             <div class="cta-row">
               <a class="btn primary" href="docs/?group=creator"
@@ -256,22 +205,24 @@
                 <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#download"></use></svg
               ></a>
             </div>
+            <a class="text-link" href="docs/?doc=08-sdk">阅读游玩回顾的制作教程
+              <svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#arrow"></use></svg>
+            </a>
           </div>
           <div class="code-window">
             <span
               ><svg aria-hidden="true" class="icon"><use href="./assets/icons.svg#code"></use></svg>
-              manifest.json
+              creators.timer / manifest.json
             </span>
             <pre><code>{
   <i>"schemaVersion"</i>: <em>2</em>,
-  <i>"id"</i>: <b>"studio.signal"</b>,
-  <i>"name"</i>: <b>"信号实验室"</b>,
-  <i>"capabilities"</i>: [
-    <b>"areas"</b>, <b>"materials"</b>, <b>"ambience"</b>,
-    <b>"effects"</b>, <b>"transitions"</b>, <b>"hud"</b>,
-    <b>"parameters"</b>, <b>"modules"</b>, <b>"pages"</b>,
-    <b>"patches"</b>
-  ]
+  <i>"minLauncherVersion"</i>: <b>"3.0.0-beta.20"</b>,
+  <i>"id"</i>: <b>"creators.timer"</b>,
+  <i>"version"</i>: <b>"1.0.0"</b>,
+  <i>"name"</i>: <b>"专注时钟"</b>,
+  <i>"author"</i>: <b>"KevinLauncher"</b>,
+  <i>"license"</i>: <b>"MIT"</b>,
+  <i>"capabilities"</i>: [<b>"modules"</b>, <b>"pages"</b>, <b>"patches"</b>, <b>"parameters"</b>]
 }</code></pre>
           </div>
         </div>
@@ -297,7 +248,7 @@
         </div>
       </div>
     </footer>
-    <script src="./assets/site.js?v=3" type="module"></script>
-    <script src="./assets/lab.js?v=3" type="module"></script>
+    <script src="./assets/site.js" type="module"></script>
+    <script src="./assets/lab.js" type="module"></script>
   </body>
 </html>

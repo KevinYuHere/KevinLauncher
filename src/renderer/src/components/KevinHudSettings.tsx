@@ -1,4 +1,6 @@
-import { DEFAULT_HUD_SKIN_ID } from '@shared/themePack'
+import { DEFAULT_HUD_SKIN_ID, type ThemeParamValue } from '@shared/themePack'
+import { activeDataModules, extensionMetricId, isExtensionMetricId } from '@shared/moduleMetrics'
+import { effectiveThemeParameterValue, nativeThemeParameters } from '@shared/themeParameters'
 import {
   applyHudSkinChoice,
   hudSkinChoices,
@@ -264,7 +266,7 @@ export function sanitizeHudItemStyles(
   const metrics = new Set<string>([...Object.keys(secondary), ...Object.keys(primary)])
   const result: KevinHudItemStyles = {}
   for (const metric of metrics) {
-    if (!HUD_METRIC_BY_ID.has(metric as KevinHudMetric)) continue
+    if (!HUD_METRIC_BY_ID.has(metric as KevinHudMetric) && !isExtensionMetricId(metric)) continue
     const override = sanitizeHudMetricStyleOverride(primary[metric], secondary[metric])
     if (Object.keys(override).length > 0) {
       result[metric as KevinHudMetric] = override
@@ -1540,6 +1542,8 @@ export interface KevinHudSettingsProps {
   updatedAt?: string
   appId: string
   appName: string
+  nativeBrand?: string | null
+  appParams?: Record<string, ThemeParamValue>
   config: KevinHudConfig
   /** Persist one complete config. The editor serializes calls per component. */
   onSave: (appId: string, config: KevinHudConfig) => Promise<unknown>
@@ -1567,6 +1571,8 @@ export interface KevinHudSettingsProps {
 export default function KevinHudSettings({
   appId,
   appName,
+  nativeBrand,
+  appParams,
   config,
   updatedAt,
   onSave,
@@ -1578,7 +1584,10 @@ export default function KevinHudSettings({
   const [savedDraft, setDraft] = useState<HudSettingsConfig>(() => hudEdits.current(appId, normalizeHudSettings(config), updatedAt))
   const library = useThemeLibrary(), modules = useModuleData()
   const extensions = useMemo(() => library && modules ? hudSkinExtensions(library, modules) : [], [library, modules])
-  const selection = useMemo(() => hudSkinSelection(savedDraft, extensions), [savedDraft, extensions])
+  const inheritedParams = useMemo(() => library
+    ? nativeThemeParameters(library.packs, library.choice.params, nativeBrand, appParams)
+    : {}, [library, nativeBrand, appParams])
+  const selection = useMemo(() => hudSkinSelection(savedDraft, extensions, inheritedParams), [savedDraft, extensions, inheritedParams])
   const skinChoices = useMemo(() => hudSkinChoices(extensions), [extensions])
   const skinOptions = useMemo(() => {
     const current = selection.choice
@@ -2277,14 +2286,21 @@ export default function KevinHudSettings({
     scheduleLiveUpdate()
   }
 
+  const metricOptions = useMemo(()=>{
+    const options = new Map(HUD_METRIC_BY_ID)
+    if (library && modules) for (const {def,pack} of activeDataModules(library,modules).values()) {
+      for (const metric of def.hudMetrics ?? []) {
+        const id = extensionMetricId(pack.manifest.id,def.id,metric.id)
+        options.set(id,{id,label:metric.label,desc:pack.manifest.name+' · '+def.name,reserve:'扩展指标'})
+      }
+    }
+    return options
+  },[library,modules])
   const selectedMetrics = useMemo(
-    () =>
-      draft.metrics
-        .map((id) => HUD_METRIC_BY_ID.get(id))
-        .filter((metric): metric is HudMetricInfo => !!metric),
-    [draft.metrics]
+    () => draft.metrics.map(id=>metricOptions.get(id)).filter((metric):metric is HudMetricInfo=>!!metric),
+    [draft.metrics,metricOptions]
   )
-  const availableMetrics = HUD_METRIC_INFO.filter((metric) => !draft.metrics.includes(metric.id))
+  const availableMetrics = [...metricOptions.values()].filter((metric) => !draft.metrics.includes(metric.id))
   const sampleOptions = useMemo(() => {
     const values = [...SAMPLE_SECONDS]
     if (!values.includes(draft.sampleSeconds)) values.push(draft.sampleSeconds)
@@ -2429,6 +2445,8 @@ export default function KevinHudSettings({
                 pack={selectedSkin.pack}
                 scope={selectedSkin.extension.settings.parameters}
                 values={savedDraft.skinSettings?.[selectedSkin.pack.manifest.id]?.params ?? {}}
+                inherited={Object.fromEntries(selectedSkin.pack.parameters.filter(p => p.scope === 'hud')
+                  .map(p => [p.id, effectiveThemeParameterValue(selectedSkin.pack, p, inheritedParams)]))}
                 exclude={variantParameters}
                 onChange={async (patch) => {
                   persistDraft(patchHudSkin(draftRef.current, selectedSkin.pack.manifest.id, {}, patch))

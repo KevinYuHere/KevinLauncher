@@ -2,16 +2,37 @@ import { effectiveHudSkinId, resolveHudSkinConfig, type KevinHudFrame } from '@s
 import { crystalOptics, hudSnowClip } from '@shared/hudOptics'
 import { boundThemeValues,effectiveThemeAmbience,effectiveThemeParameterValue,nativeThemeParameters } from '@shared/themeParameters'
 import { emptyModuleData, type ModuleData } from '@shared/themeModules'
-import { hudSkinExtensions, type RegisteredHudSkin } from '@shared/hudSkinExtensions'
+import { hudSkinExtensions, hudSkinParameters, type RegisteredHudSkin } from '@shared/hudSkinExtensions'
 import { classicCatalog, effectiveClassicGlass, effectiveClassicMaterial } from '@shared/classicAppearance'
 import { OFFICIAL_CLASSICS } from '@shared/officialExtensions'
+import { updateModuleContributions, moduleMetricFrame } from './moduleContributions'
 import {
   DEFAULT_HUD_SKIN_ID,
   EMPTY_THEME_CHOICE,
   themeAsset,
-  themeParameterKey,
-  type ThemeRegistrySnapshot, type ThemeParamValue
+  type ThemePack,
+  type ThemeRegistrySnapshot
 } from '@shared/themePack'
+
+type PhaseArt = NonNullable<KevinHudFrame['themeSkin']>['phases']
+const phaseArtwork = new WeakMap<ThemePack, PhaseArt>()
+function hudPhaseArtwork(pack: ThemePack): PhaseArt {
+  if (!pack.hud?.phases) return undefined
+  if (!phaseArtwork.has(pack)) {
+    const resolved: NonNullable<PhaseArt> = {}
+    for (const phase of ['announce', 'monitor'] as const) {
+      const art = pack.hud.phases[phase]
+      if (art) resolved[phase] = {
+        cssPath: art.css,
+        css: art.css ? pack.css[art.css] : undefined,
+        svg: art.svg ? themeAsset(pack.manifest.id, art.svg, pack.assetRevision) : undefined,
+        decoration: art.decoration
+      }
+    }
+    phaseArtwork.set(pack, resolved)
+  }
+  return phaseArtwork.get(pack)
+}
 
 let skins = new Map<string, RegisteredHudSkin>()
 let activeLibrary: ThemeRegistrySnapshot | null = null
@@ -26,6 +47,10 @@ export function updateHudTheme(state: Pick<ThemeRegistrySnapshot, 'packs' | 'saf
   const previousClassics = classicCatalog(activeLibrary)
   const previousParams = activeLibrary?.choice.params ?? {}
   activeLibrary = { warnings: [], choice: EMPTY_THEME_CHOICE, ...state }
+  updateModuleContributions(activeLibrary,modules)
+  const hasMetrics = activeLibrary.packs.some(p=>Object.values(p.modules ?? {}).some(m=>m.hudMetrics?.length))
+  if (hasMetrics || previousMetrics) changed.add('hud.metrics')
+  previousMetrics = hasMetrics
   if (classicCatalog(activeLibrary) !== previousClassics) changed.add(OFFICIAL_CLASSICS)
   for (const id of skins.keys()) if (!next.has(id)) changed.add(id)
   for (const [id, skin] of next) if (skin.pack !== skins.get(id)?.pack) changed.add(id)
@@ -38,23 +63,23 @@ export function updateHudTheme(state: Pick<ThemeRegistrySnapshot, 'packs' | 'saf
   if (changed.size) for (const listener of listeners) listener(changed)
 }
 
+let previousMetrics = false
 export function themedHudFrame(frame: KevinHudFrame): KevinHudFrame {
   const wanted = effectiveHudSkinId(frame.config)
   const registered = skins.get(wanted)
   const pack = registered?.pack
   const id = pack?.manifest.id ?? (wanted === 'off' ? 'off' : DEFAULT_HUD_SKIN_ID)
   let config = resolveHudSkinConfig(frame.config, id)
+  frame = moduleMetricFrame(frame,config)
+  if (frame.metricLabels) config = frame.config
   const material = effectiveClassicMaterial(config.material, activeLibrary)
   if (config.material !== material) config = {...config, material}
   if (frame.appGlass && effectiveClassicMaterial(frame.appGlass.material, activeLibrary) !== frame.appGlass.material)
     frame = {...frame, appGlass: effectiveClassicGlass(frame.appGlass, activeLibrary)}
   if (!pack?.hud || !registered)
     return config === frame.config ? frame : { ...frame, config }
-  const params: Record<string, ThemeParamValue> = {
-    ...nativeThemeParameters([pack],activeLibrary?.choice?.params ?? {},frame.nativeBrand,frame.appParams)
-  }
-  for (const [key, v] of Object.entries(config.skinSettings?.[id]?.params ?? {}))
-    params[themeParameterKey(id, 'hud', key)] = v
+  const choice = activeLibrary?.choice ?? EMPTY_THEME_CHOICE
+  const params = hudSkinParameters(pack, config, nativeThemeParameters([pack], choice.params, frame.nativeBrand, frame.appParams))
   const settings = boundThemeValues(pack, 'hud', 'hud', params)
   const uniforms = boundThemeValues(pack, 'theme', 'uniform', params)
   const optics = crystalOptics(uniforms)
@@ -63,15 +88,18 @@ export function themedHudFrame(frame: KevinHudFrame): KevinHudFrame {
   const skin = { ...pack.hud, ...settings }
   // HUD code rain is the same scene field; only its density/style are read from
   // the package ambience. Colour stays the app's current theme colour.
-  const rain = skin.glyphFlow === 'rain' && pack.ambience
+  const decoration = skin.decoration ?? skin.glyphFlow
+  const needsRain = decoration === 'rain' || skin.visibilityMotion === 'rain-sweep' ||
+    skin.phases?.announce?.decoration === 'rain' || skin.phases?.monitor?.decoration === 'rain'
+  const rain = needsRain && pack.ambience
     ? effectiveThemeAmbience(
         pack,
-        activeLibrary?.choice ?? EMPTY_THEME_CHOICE,
+        {...choice, params},
         frame.nativeBrand
       )
     : undefined
   const profile = config.skinSettings?.[id]?.settings ?? {}
-  const declaredColor = typeof settings.color === 'string' ? settings.color : skin.color
+  const boundColor = typeof settings.color === 'string' ? settings.color : undefined
   const brandParameter = pack.parameters.find(parameter =>
     parameter.scope === 'theme' && parameter.kind === 'color' &&
     parameter.bindings.some(binding => binding.to === 'palette' && binding.property === 'brand'))
@@ -79,8 +107,9 @@ export function themedHudFrame(frame: KevinHudFrame): KevinHudFrame {
   const nativeBrand = frame.nativeBrand && /^#[\da-f]{6}$/i.test(frame.nativeBrand) ? frame.nativeBrand : null
   // A skin may own an authored accent; otherwise the current application's
   // theme colour (including the launcher fallback) paints the HUD decoration.
-  const accent = declaredColor ?? nativeBrand ??
-    (themedBrand && /^#[\da-f]{6}$/i.test(themedBrand) ? themedBrand : '#3778e5')
+  const inherited = themedBrand ?? nativeBrand
+  const accent = boundColor ?? (pack.manifest.accentSource === 'app' ? inherited : undefined) ??
+    skin.color ?? inherited ?? '#3778e5'
   const nativeControls = skin.standardControls?.filter((control) => {
     if (control === 'radius') return Object.hasOwn(profile, 'radius')
     const keys = control === 'background'
@@ -113,7 +142,12 @@ export function themedHudFrame(frame: KevinHudFrame): KevinHudFrame {
       accent,
       direction: skin.direction,
       edge: skin.edge,
-      glyphFlow: skin.glyphFlow,
+      decoration,
+      phases: hudPhaseArtwork(pack),
+      cornerStyle: skin.cornerStyle,
+      visibilityMotion: skin.visibilityMotion,
+      handoverMotion: skin.handoverMotion,
+      glyphFlow: decoration === 'rain' ? 'rain' : undefined,
       rainDensity: rain?.density,
       rainStyle: rain?.signalField,
       snow: accumulation !== 'off',

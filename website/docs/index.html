@@ -22,10 +22,10 @@
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="../assets/icon.png" rel="icon" />
-    <script src="../assets/theme.js?v=3"></script>
-    <link href="../assets/site.css?v=3" rel="stylesheet" />
-    <link href="../assets/layout.css?v=3" rel="stylesheet" />
-    <link href="../assets/docs.css?v=3" rel="stylesheet" />
+    <script src="../assets/theme.js"></script>
+    <link href="../assets/site.css" rel="stylesheet" />
+    <link href="../assets/layout.css" rel="stylesheet" />
+    <link href="../assets/docs.css" rel="stylesheet" />
   </head>
   <body data-page="docs">
     <a class="skip" href="#main">跳到正文</a>
@@ -43,14 +43,14 @@
             <button
               aria-controls="theme-panel"
               aria-expanded="false"
-              aria-label="体验主题"
+              aria-label="切换网站主题"
               class="iconbtn"
               id="theme-toggle"
               title="切换网站主题"
             >
               <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
             </button>
-            <div class="popover" hidden="" id="theme-panel">
+            <div aria-label="网站主题" role="group" class="popover" hidden="" id="theme-panel">
               <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
             </div>
@@ -81,19 +81,19 @@
     <main id="main" tabindex="-1">
       <section class="wrap docs-top">
         <div><h1>文档中心</h1></div>
-        <button class="search-trigger" id="open-search">
+        <button aria-haspopup="dialog" aria-controls="search-dialog" class="search-trigger" id="open-search">
           <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#search"></use></svg>
-          搜索全部文档 <kbd>Ctrl K</kbd>
+          搜索全部文档 <kbd aria-hidden="true">Ctrl K</kbd>
         </button>
       </section>
-      <div class="wrap docs-modes">
+      <nav aria-label="文档分类" class="wrap docs-modes">
         <a data-doc-group="user" href="?group=user"
           ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#book"></use></svg> 用户手册</a
         ><a data-doc-group="creator" href="?group=creator"
           ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#code"></use></svg>
           创作者与开发者</a
         >
-      </div>
+      </nav>
       <section class="wrap docs-layout">
         <aside class="doc-nav">
           <details id="doc-catalog" open="">
@@ -104,22 +104,21 @@
             <nav aria-label="文档目录" id="docs-list"></nav>
           </details>
         </aside>
-        <article aria-live="polite" class="prose" id="doc-article">
-          <p>正在读取文档…</p>
-          <noscript
-            ><a href="https://github.com/KevinYuHere/KevinLauncher">在 GitHub 阅读项目说明</a></noscript
-          >
-        </article>
         <aside class="doc-toc">
-          <strong>本页目录</strong>
-          <nav id="doc-outline"></nav>
-          <a hidden="" href="https://github.com/KevinYuHere/KevinLauncher" id="doc-edit"
-            >在 GitHub 编辑此页
-            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#diagonal"></use></svg
-          ></a>
+          <details id="doc-contents" open>
+            <summary>本页目录
+              <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#chevron"></use></svg>
+            </summary>
+            <nav aria-label="本页目录" id="doc-outline"></nav>
+            <a hidden href="https://github.com/KevinYuHere/KevinLauncher" id="doc-edit">在 GitHub 编辑此页 ↗</a>
+          </details>
         </aside>
+        <article class="prose" id="doc-article" tabindex="-1">
+          <p role="status">正在读取文档…</p>
+          <noscript><a href="https://github.com/KevinYuHere/KevinLauncher/tree/main/website/content">在 GitHub 阅读项目文档</a></noscript>
+        </article>
       </section>
-      <dialog id="search-dialog">
+      <dialog aria-label="搜索全部文档" id="search-dialog">
         <div class="search-head">
           <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#search"></use></svg>
           <input
@@ -157,7 +156,7 @@
         </div>
       </div>
     </footer>
-    <script src="../assets/site.js?v=3" type="module"></script>
-    <script src="../assets/docs.js?v=3" type="module"></script>
+    <script src="../assets/site.js" type="module"></script>
+    <script src="../assets/docs.js" type="module"></script>
   </body>
 </html>

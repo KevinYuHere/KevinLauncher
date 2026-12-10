@@ -1,6 +1,8 @@
 import type { ThemeModule, ThemeModulePage, ThemeModulePatch } from './themeModules'
+/** First payload with explicit per-surface motion and HUD phase artwork. */
+export const THEME_VISUAL_PROTOCOL_VERSION = '3.1.4-beta.2'
 
-export type ThemeCapability = 'materials' | 'areas' | 'ambience' | 'effects' | 'transitions' | 'hud' | 'parameters' | 'modules' | 'pages' | 'patches'
+export type ThemeCapability = 'materials' | 'areas' | 'ambience' | 'effects' | 'transitions' | 'hud' | 'parameters' | 'modules' | 'pages' | 'patches' | 'gameProfiles'
 export type ThemeParamValue = number | string | boolean
 export type ThemeParameterScope = 'theme' | 'hud' | `material.${string}` | `module.${string}` | `ambience.${string}` | `target.${string}` | 'effect.click' | 'effect.hold' | 'transition.page' | 'transition.launch'
 /** Persistence and settings-page layer, independent of the visual scope above. */
@@ -78,6 +80,9 @@ export const AREA_PRESENTATION = {
 } as const
 export type AreaPresentation = { [K in keyof typeof AREA_PRESENTATION]?: typeof AREA_PRESENTATION[K][number] }
 export interface ThemeAreaRecipe extends AreaPresentation {
+  hoverMotion?: 'rain'
+  toggleMotion?: 'rain-sweep' | 'none'
+  ornament?: 'hidden'
   inheritArtwork?: boolean
   shape?: 'crystal' | 'native'
   material?:string
@@ -94,7 +99,18 @@ export interface ThemeAreaRecipe extends AreaPresentation {
 export type StandardHudControl = 'background' | 'border' | 'radius'
 /** Polygon in local 0..1 UVs (top-left origin), with a screen-space offset in DIP. */
 export interface RefractionFacet { points: [number, number][]; offset: [number, number] }
+export interface HudPhaseArtwork {
+  css?: string
+  svg?: string
+  decoration?: 'rain' | 'edge-glow' | 'none'
+}
+export type HudArtworkPhases = Partial<Record<'announce' | 'monitor', HudPhaseArtwork>>
 export interface ThemeHudRecipe extends ThemeAreaRecipe {
+  phases?: HudArtworkPhases
+  decoration?: 'rain' | 'edge-glow'
+  visibilityMotion?: 'rain-sweep'
+  handoverMotion?: 'wipe' | 'fade' | 'none'
+  cornerStyle?: 'square'
   facets?: RefractionFacet[]
   standardControls?: StandardHudControl[]
   /** Direction of a horizontal HUD decoration (for example code rain). */
@@ -148,6 +164,8 @@ export interface ThemeEffect {
   svg?: string
 }
 export interface ThemeManifest {
+  /** Selected visual effects may take their accent from the active application. */
+  accentSource?: 'app'
   schemaVersion: 2
   minLauncherVersion: string
   id: string
@@ -162,6 +180,7 @@ export interface ThemeManifest {
   works?: ThemeWorkSlot[]
 }
 export interface ThemePack {
+  gameProfiles?: Record<string, import('./extensionGames').ExtensionGameProfile>
   classics?: import('./classicAppearance').ClassicCatalog
   /** Assigned only when the main process loads a matching application-bundled archive. */
   source?: 'bundled'

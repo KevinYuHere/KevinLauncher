@@ -173,7 +173,9 @@ describe('launcher scene atmosphere contract', () => {
   })
 
   it('follows each active app colour for Signal Deck without owning the selection', () => {
-    const signal = { ...rainPack(OFFICIAL_SIGNAL_DECK), source: 'bundled' as const }
+    const signal = rainPack(OFFICIAL_SIGNAL_DECK)
+    signal.source = 'bundled'
+    signal.manifest.accentSource = 'app'
     signal.ambience = {
       ...signal.ambience!,
       color: '#17468C',
@@ -206,7 +208,9 @@ describe('launcher scene atmosphere contract', () => {
   })
 
   it('uses the current host brand when the app has no explicit colour', () => {
-    const signal = { ...rainPack(OFFICIAL_SIGNAL_DECK), source: 'bundled' as const }
+    const signal = rainPack(OFFICIAL_SIGNAL_DECK)
+    signal.source = 'bundled'
+    signal.manifest.accentSource = 'app'
     signal.ambience = {
       ...signal.ambience!,
       color: '#17468C',
@@ -245,7 +249,9 @@ describe('launcher scene atmosphere contract', () => {
   })
 
   it('restores Signal Deck brand rain when the extension is re-enabled, without rewriting config', () => {
-    const signal = { ...rainPack(OFFICIAL_SIGNAL_DECK), source: 'bundled' as const }
+    const signal = rainPack(OFFICIAL_SIGNAL_DECK)
+    signal.source = 'bundled'
+    signal.manifest.accentSource = 'app'
     const enabled = library([signal])
     const disabled = library([signal], [OFFICIAL_SIGNAL_DECK])
 

@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { themeAsset, type ThemePack, type ThemeRegistrySnapshot } from '@shared/themePack'
-import { boundThemeValues } from '@shared/themeParameters'
-import { moduleKey, moduleValue, type ModuleData, type ModuleEdit, type ModuleInstance, type ThemeModule } from '@shared/themeModules'
-import { useThemeLibrary, useEffectiveThemeParams, ThemeRuntime } from './packRuntime'
+import { appWorkParamsFor, boundThemeValues, parameterStorageScope } from '@shared/themeParameters'
+import { formatModuleDuration, scopedModuleInstance, moduleKey, moduleValue, type ModuleData, type ModuleEdit, type ModuleInstance, type ThemeModule } from '@shared/themeModules'
+import { useThemeLibrary, useActiveAppAppearance, ThemeRuntime } from './packRuntime'
+import type { AppEntry } from '@shared/types'
 import { useJellyDrag } from '../drag/useJellyDrag'
+import { useWindowVisible } from '../useWindowVisible'
 import SortableGrip from '../components/SortableGrip'
 import Row from '../components/KevinHudRow'
 import Switch from '../components/Switch'
@@ -49,36 +51,62 @@ export function moduleDisplay(pack: ThemePack, id: string, lib: ThemeRegistrySna
   if (!lib.safe && !lib.choice.disabled.includes(pack.manifest.id) && def && moduleEnabled(data,pack.manifest.id,id)) return {pack,def,choice:lib.choice,instance:data.instances[moduleKey(pack.manifest.id,id)] ?? EMPTY}
   return undefined
 }
-function duration(ms: number) {
-  const seconds = Math.max(0,Math.floor(ms / 1000))
-  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':')
-}
-export function ModuleCard({pack,def,instance,grip}: Display & {grip?:ReactNode}) {
+export function ModuleCard({pack,def,instance:stored,choice,grip,floating=false}: Display & {grip?:ReactNode;floating?:boolean}) {
   const [now,setNow] = useState(Date.now)
-  const params = useEffectiveThemeParams()
+  const visible = useWindowVisible()
+  const app = useActiveAppAppearance()
+  const instance = floating ? stored : scopedModuleInstance(def,stored,app?.id)
+  const hostId = JSON.stringify([pack.manifest.id,def.id,pack.assetRevision,app?.id])
+  const [host,setHost] = useState<{id:string;values:Record<string,string|number>}>()
+  useEffect(()=>{
+    if (!visible || !def.host || (!app && !floating)) return
+    let active = true
+    let timer: number | undefined
+    const refresh = async () => {
+      try {
+        const values = await window.api.moduleHost(pack.manifest.id,def.id,app?.id)
+        if (active) setHost(previous => {
+          const keys = Object.keys(values)
+          if (previous?.id === hostId && keys.length === Object.keys(previous.values).length &&
+              keys.every(key => values[key] === previous.values[key])) return previous
+          return {id: hostId, values}
+        })
+      } catch {
+        if (active) setHost(undefined)
+      } finally {
+        if (active) timer = window.setTimeout(refresh, 1000)
+      }
+    }
+    void refresh()
+    return () => { active = false; window.clearTimeout(timer) }
+  },[hostId,visible,floating,def.host])
+  const params = appWorkParamsFor(pack, choice.params, app?.params)
   const running = Object.keys(instance.started ?? {}).length > 0
   useEffect(() => {
-    if (!running) return
+    if (!running || !visible) return
     setNow(Date.now())
     const id = window.setInterval(() => setNow(Date.now()),250)
     return () => window.clearInterval(id)
-  },[running])
+  },[running,visible])
   const bindings = boundThemeValues(pack,'module.'+def.id,'module',params)
   const target = 'module.'+def.id
-  const send = (element:string,value?:string) => editModule({type:'act',pack:pack.manifest.id,module:def.id,element,value})
+  const send = (element:string,value?:string) => editModule({
+    type:'act',pack:pack.manifest.id,module:def.id,element,value,...(app && {appId:app.id})
+  })
   return <section className="panel glass dynamic-module" data-module-pack={pack.manifest.id}
     data-appearance-target={target} data-appearance-name={def.name} aria-label={def.name}>
     <div className="dynamic-module-title"><strong>{def.name}</strong>{grip}</div>
     {def.elements.map(el => {
       const attrs = {key:el.id,'data-appearance-target':target + '.' + el.id,'data-appearance-name':el.text || el.id}
-      const value = el.bind ? moduleValue(def,instance,el.bind,running ? Math.max(now,instance.started?.[el.bind] ?? 0) : now,bindings) : ''
+      const value = el.bind && Object.hasOwn(def.host ?? {},el.bind) ? host?.id===hostId && Object.hasOwn(host.values,el.bind) ? host.values[el.bind] : undefined :
+        el.bind ? moduleValue(def,instance,el.bind,running ? Math.max(now,instance.started?.[el.bind] ?? 0) : now,bindings) : ''
       if (el.kind === 'button') return <button {...attrs} className="btn sm" onClick={() => send(el.id)}
         aria-pressed={el.action?.type === 'timer' ? instance.started?.[el.action.key] !== undefined : undefined}>{el.text}</button>
       if (el.kind === 'input') return <div {...attrs}><InlineEdit value={String(value)} title={el.text || def.name} placeholder={el.text} onCommit={v => send(el.id,v)} /></div>
-      if (el.kind === 'meter') return <progress {...attrs} max={el.max} value={Number(value)} aria-label={el.text || def.name}/>
+      if (el.kind === 'meter') return <progress {...attrs} max={el.max} value={value === undefined ? undefined : Number(value)} aria-label={el.text || def.name}/>
       if (el.kind === 'drawing') return <img {...attrs} src={themeAsset(pack.manifest.id,el.asset!,pack.assetRevision)} alt={el.text || ''}/>
       if (el.kind === 'text') return <p {...attrs}>{el.text}</p>
-      return <div {...attrs} className="dynamic-module-value">{el.text && <span>{el.text}</span>}<output>{el.format === 'duration' ? duration(Number(value)) : String(value)}</output></div>
+      return <div {...attrs} className="dynamic-module-value">{el.text && <span>{el.text}</span>}<output>{value === undefined ? '—' : el.format === 'duration' ? formatModuleDuration(Number(value)) : String(value)}</output></div>
     })}
   </section>
 }
@@ -121,7 +149,9 @@ export function HomeExtensionModules() {
     return display?.def.home ? [display] : []
   })).map((display,index)=><HomeCard key={moduleKey(display.pack.manifest.id,display.def.id)} display={display} index={index}/>)}</>
 }
-export function ExtensionModulesManager({onPage,emptyMessage}:{onPage:(pack:string,id:string)=>void;emptyMessage?:string}) {
+export function ExtensionModulesManager({onPage,emptyMessage,app}:{
+  onPage:(pack:string,id:string)=>void;emptyMessage?:string;app?:Pick<AppEntry,'id'|'themeWorkParams'>
+}) {
   const lib=useThemeLibrary(),data=useModuleData()
   const [editing,setEditing]=useState('')
   // HUD skins are selected in the one per-app HUD dropdown, never by a
@@ -142,12 +172,14 @@ export function ExtensionModulesManager({onPage,emptyMessage}:{onPage:(pack:stri
         {regularModules(pack).map(m=>{
           const on=moduleEnabled(data,owner,m.id)
           const key=moduleKey(owner,m.id), scope='module.'+m.id
-          const hasParameters=pack.parameters.some(p=>p.scope===scope)
+          const layers = (['launcher','app'] as const).filter(layer => (layer === 'launcher' || app) &&
+            pack.parameters.some(p => p.scope === scope && parameterStorageScope(p) === layer))
           return <Collapse key={key} open={editing===key} header={<Row name={m.name}><div className="module-controls">
             {m.floating && <button className="btn sm ghost" disabled={!on} onClick={()=>float(owner,m.id)}>打开悬浮窗</button>}
-            {hasParameters && <button className="btn sm ghost" aria-expanded={editing===key} onClick={()=>setEditing(editing===key?'':key)}>模块参数</button>}
+            {!!layers.length && <button className="btn sm ghost" aria-expanded={editing===key} onClick={()=>setEditing(editing===key?'':key)}>模块参数</button>}
             <Switch label="启用" checked={on} onChange={enabled=>editModule({type:'enable',pack:owner,module:m.id,enabled})}/>
-          </div></Row>}>{editing===key && <ThemeParameterSettings {...packParameterProps(pack,scope,lib.choice.params,moduleFailure)}/>}</Collapse>
+          </div></Row>}>{editing===key && layers.map(layer => <ThemeParameterSettings key={layer}
+            {...packParameterProps(pack,scope,lib.choice.params,moduleFailure,app,{layer})}/>)}</Collapse>
         })}
         {Object.values(pack.pages ?? {}).map(p=><Row key={p.id} name={p.name}><button className="btn sm ghost" onClick={()=>onPage(owner,p.id)}>打开页面</button></Row>)}
       </div>
@@ -169,6 +201,6 @@ export function FloatingModule({owner,id}:{owner:string;id:string}) {
   const display=lib && data && pack ? moduleDisplay(pack,id,lib,data) : undefined
   useEffect(()=>{void import('../theme').then(({applyGlass})=>applyGlass(null)).catch(moduleFailure)},[])
   useEffect(()=>{if(lib && data && !display) void window.api.windowClose().catch(moduleFailure)},[!!display,lib,data])
-  return <div className="dynamic-float" data-appearance-target="floating">{display ? <ModuleCard {...display}/> : <p role="status">正在读取模块…</p>}
+  return <div className="dynamic-float" data-appearance-target="floating">{display ? <ModuleCard {...display} floating/> : <p role="status">正在读取模块…</p>}
     <ThemeRuntime active manualBrand={false} manualMaterial={false}/><Toaster/></div>
 }

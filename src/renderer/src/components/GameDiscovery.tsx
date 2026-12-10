@@ -5,11 +5,13 @@ import {
   discoveredGameToNewApp,
   isGameDiscoveryCandidateAlreadyAdded,
   normalizeGamePath,
-  type GameDiscoveryCandidate,
+  type ReviewGameCandidate,
   type GameDiscoveryMode,
   type GameDiscoveryResult
 } from '@shared/gameDiscovery'
 import Checkbox from './Checkbox'
+import { hasGameProfiles } from '@shared/extensionGames'
+import { useThemeLibrary } from '../theme/packRuntime'
 import { showToast } from './toast'
 
 interface GameDiscoveryProps {
@@ -25,11 +27,11 @@ interface GameDiscoveryProps {
 const errorText = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error)).replace(/^\[[A-Z_]+\]\s*/, '')
 
-const candidateKey = (candidate: GameDiscoveryCandidate): string =>
+const candidateKey = (candidate: ReviewGameCandidate): string =>
   `${candidate.game}|${normalizeGamePath(candidate.installDirectory)}`
 
-const sourceLabel = (source: GameDiscoveryCandidate['source']): string =>
-  source === 'registry' ? '系统记录' : source === 'third-party' ? '第三方启动器' : source === 'volume' ? '本机磁盘' : '常见位置'
+const sourceLabel = (source: ReviewGameCandidate['source']): string =>
+  source === 'registry' ? '系统记录' : source === 'selected-folder' ? '所选目录' : source === 'third-party' ? '第三方启动器' : source === 'volume' ? '本机磁盘' : '常见位置'
 
 const samePath = (left: string | undefined, right: string | undefined): boolean =>
   normalizeGamePath(left) !== '' && normalizeGamePath(left) === normalizeGamePath(right)
@@ -48,6 +50,7 @@ const samePath = (left: string | undefined, right: string | undefined): boolean 
  * default launch merely opens the idv-login UI.
  */
 export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = false }: GameDiscoveryProps): ReactElement {
+  const library = useThemeLibrary()
   const [manual, setResult] = useState<GameDiscoveryResult | null>(null)
   const [expanded,setExpanded] = useState(false)
   const firstUseReview: ReleaseOperation | undefined = firstUse ? {
@@ -65,6 +68,9 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
   const review = upgrade ?? firstUseReview
   const stored = review && !review.reviewed ? review : undefined
   const result = manual ?? (expanded ? stored?.result : null)
+  const candidates: ReviewGameCandidate[] = [...(result?.candidates ?? []), ...(manual?.extensionCandidates ?? []).filter(candidate =>
+    library && !library.safe && !library.choice.disabled.includes(candidate.owner) &&
+    library.packs.some(pack => pack.manifest.id === candidate.owner))]
   const autoOpened = useRef(false)
   const request = useRef<{ id: string; mode: GameDiscoveryMode } | null>(null)
   const previousResult = useRef<GameDiscoveryResult | null>(null)
@@ -113,6 +119,7 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
     previousResult.current = manual
     setScanning(true)
     setError('')
+    setScreenshotChoices({})
     setResult({mode, candidates:[], warnings:[], scannedAt:new Date().toISOString()})
     setSelected(new Set())
     setConfirmed(false)
@@ -154,10 +161,24 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
     setError('')
   }
 
-  const gameDirectoryFor = (candidate: GameDiscoveryCandidate): string =>
+  const chooseProfileRoot = async (): Promise<void> => {
+    setAdding(true)
+    try {
+      const next = await window.api.chooseExtensionGameRoot()
+      if (!next) return
+      setError('')
+      setResult(next)
+      setSelected(new Set())
+      setConfirmed(false)
+      setScreenshotChoices({})
+    } catch (reason) { setError(errorText(reason)) }
+    finally { setAdding(false) }
+  }
+
+  const gameDirectoryFor = (candidate: ReviewGameCandidate): string =>
     (gameDirectories[candidateKey(candidate)] || candidate.suggestedGameDirectory || '').trim()
 
-  const pickGameDirectory = async (candidate: GameDiscoveryCandidate): Promise<void> => {
+  const pickGameDirectory = async (candidate: ReviewGameCandidate): Promise<void> => {
     const picked = await window.api.pickDirectory()
     if (!picked) return
     const key = candidateKey(candidate)
@@ -176,7 +197,7 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
     setConfirmed(false)
   }
 
-  const toggle = (candidate: GameDiscoveryCandidate): void => {
+  const toggle = (candidate: ReviewGameCandidate): void => {
     const key = candidateKey(candidate)
     setSelected((current) => {
       const next = new Set(current)
@@ -187,21 +208,19 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
     setConfirmed(false)
   }
 
-  const useScreenshot = (candidate: GameDiscoveryCandidate): boolean =>
-    screenshotChoices[candidateKey(candidate)] ?? (!!manual && !!candidate.suggestedScreenshotDirectory)
+  const useScreenshot = (candidate: ReviewGameCandidate): boolean =>
+    screenshotChoices[candidateKey(candidate)] ?? (candidate.game !== 'extension' && !!manual && !!candidate.suggestedScreenshotDirectory)
 
-  const chooseScreenshot = (candidate: GameDiscoveryCandidate, checked: boolean): void => {
+  const chooseScreenshot = (candidate: ReviewGameCandidate, checked: boolean): void => {
     const key = candidateKey(candidate)
     setScreenshotChoices(current => ({...current, [key]: checked}))
     setConfirmed(false)
   }
 
-  const selectable = (candidate: GameDiscoveryCandidate): boolean =>
+  const selectable = (candidate: ReviewGameCandidate): boolean =>
     !candidate.alreadyAdded && !addedKeys.has(candidateKey(candidate))
 
-  const selectedCandidates =
-    result?.candidates.filter((candidate) => selectable(candidate) && selected.has(candidateKey(candidate))) ??
-    []
+  const selectedCandidates = candidates.filter(candidate => selectable(candidate) && selected.has(candidateKey(candidate)))
 
   const addSelected = async (): Promise<void> => {
     if (!confirmed || selectedCandidates.length === 0 || adding) return
@@ -227,10 +246,13 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
           const gameDirectory = candidate.requiresGameDirectory
             ? gameDirectoryFor(candidate) || null
             : undefined
-          const app = await window.api.addApp(discoveredGameToNewApp(candidate, {
+          const app = candidate.game === 'extension'
+            ? await window.api.importExtensionGame(candidate.ticket, useScreenshot(candidate))
+            : await window.api.addApp(discoveredGameToNewApp(candidate, {
             gameDirectory,
             useScreenshotSuggestion: useScreenshot(candidate)
           }))
+          if (!app) continue
           apps.push(app)
           justAdded.add(key)
           added++
@@ -296,6 +318,8 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
               </button>}
             <button className="btn sm game-discovery-scan" disabled={adding} title="遍历本机磁盘，查找未登记或已移动的副本"
               onClick={() => void scan('deep')}>深度查找</button>
+            {hasGameProfiles(library) && <button className="btn sm" disabled={adding}
+              onClick={() => void chooseProfileRoot()}>选择扩展游戏目录</button>}
           </>}
         </div>
       </div>
@@ -331,7 +355,7 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
         </div>
       )}
 
-      {result && result.candidates.length === 0 && !scanning && (manual || !stored || stored.phase === 'done') && (
+      {result && candidates.length === 0 && !scanning && (manual || !stored || stored.phase === 'done') && (
         <div className="game-discovery-empty">
           {result.mode === 'quick' ? '未找到已安装的游戏。可深度查找未登记或已移动的副本。' : '在已检查的位置未找到可添加的游戏。'}
           {firstUse && stored && (
@@ -344,7 +368,7 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
         </div>
       )}
 
-      {result && result.candidates.length > 0 && (
+      {result && candidates.length > 0 && (
         <div
           className="game-discovery-list"
           // The review workspace gives this list the only scroll area. Making
@@ -353,7 +377,7 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
           tabIndex={0}
           aria-label="发现的游戏列表，可使用鼠标滚轮或方向键浏览"
         >
-          {result.candidates.map((candidate) => {
+          {candidates.map((candidate) => {
             const key = candidateKey(candidate)
             const added = candidate.alreadyAdded || addedKeys.has(key)
             const available = selectable(candidate)
@@ -376,6 +400,9 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
                   <div className="game-discovery-path" title={candidate.executablePath}>
                     {candidate.executablePath}
                   </div>
+                  {candidate.game === 'extension' && <div className="game-discovery-meta">
+                    扩展来源：{candidate.owner} · 计时程序：{candidate.monitorPath}。添加时请在文件选择框中选定上方启动程序。
+                  </div>}
                   <div className="game-discovery-meta">
                     已核对启动文件与安装目录特征：{candidate.marker}
                   </div>
@@ -446,7 +473,7 @@ export default function GameDiscovery({ onAdded, upgrade, firstUse, autoOpen = f
         </div>
       )}
 
-      {result && result.candidates.length > 0 && (
+      {result && candidates.length > 0 && (
         <div className="game-discovery-confirm">
           <Checkbox
             checked={confirmed}

@@ -85,12 +85,13 @@ const id = 'creators.signal-deck'
 const source = resolve('theme-sdk', id)
 const entries = unzipSync(readFileSync(source + '.kltheme'))
 const files = new Map(Object.entries(entries).map(([name, value]) => [name, Buffer.from(value)]))
-const signal: ThemePack = { ...compileTheme(files, '3.1.0'), source: 'bundled' }
+const signal: ThemePack = { ...compileTheme(files, '3.1.4-beta.2'), source: 'bundled' }
 const plain: ThemePack = {
   ...signal,
   manifest: { ...signal.manifest, id: 'test.plain', name: '普通' },
   ambience: undefined,
   ambienceId: undefined,
+  areas: {},
   parameters: []
 }
 

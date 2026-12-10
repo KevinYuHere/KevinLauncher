@@ -1,4 +1,4 @@
-import type { AddonId, NewAppEntry, NewLaunchMethod } from './types'
+import type { AddonId, AppEntry, NewAppEntry, NewLaunchMethod } from './types'
 
 /**
  * Read-only local game discovery.
@@ -83,7 +83,19 @@ export interface GameDiscoveryCandidate {
 
 export type GameDiscoveryMode = 'quick' | 'deep'
 
+export interface ExtensionGameCandidate extends Omit<GameDiscoveryCandidate, 'game' | 'source'> {
+  game: 'extension'
+  source: 'registry' | 'selected-folder'
+  ticket: string
+  owner: string
+  monitorPath: string
+}
+
+export type ReviewGameCandidate = GameDiscoveryCandidate | ExtensionGameCandidate
+
 export interface GameDiscoveryResult {
+  /** Manual review only. Tickets are private to the requesting window/session. */
+  extensionCandidates?: ExtensionGameCandidate[]
   /** Missing in results saved by older releases. Only deep scans enumerate volumes. */
   mode?: GameDiscoveryMode
   candidates: GameDiscoveryCandidate[]
@@ -153,6 +165,8 @@ export function isGameDiscoveryResult(value: unknown): value is GameDiscoveryRes
 
 /** Game discovery methods merged into `KevinApi` and exposed by preload. */
 export interface GameDiscoveryApi {
+  chooseExtensionGameRoot(): Promise<GameDiscoveryResult | null>
+  importExtensionGame(ticket: string, useScreenshot: boolean): Promise<AppEntry | null>
   gameDiscoveryScan(options?: GameDiscoveryRequest): Promise<GameDiscoveryResult>
   gameDiscoveryCancel(requestId: string): Promise<void>
   onGameDiscoveryProgress(callback: (id: string, progress: GameDiscoveryProgress) => void): () => void

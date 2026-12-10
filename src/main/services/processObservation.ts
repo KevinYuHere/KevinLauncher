@@ -7,6 +7,8 @@ export interface LaunchObservation {
   rootExecutable?: string
   targetExecutable?: string
   monitorDirectory?: string
+  /** The exact game binary the user confirmed for a third-party layout. */
+  monitorExecutable?: string
   indirect?: boolean
 }
 
@@ -95,6 +97,9 @@ function countsAsGame(
   source: ClaimSource,
   previouslyGame: boolean | undefined
 ): boolean {
+  if (entry.intent.monitorExecutable) {
+    return canonicalExecutable(process.executable) === canonicalExecutable(entry.intent.monitorExecutable)
+  }
   // A verified launcher/wrapper is lineage evidence only. Counting it as the
   // game would flip the launch to "running" before the game exists and would
   // end the request as soon as the wrapper exits.

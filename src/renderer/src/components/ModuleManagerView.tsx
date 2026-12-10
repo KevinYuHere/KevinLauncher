@@ -202,11 +202,13 @@ export default function ModuleManagerView({
 
   return (
     <div ref={pageRef}>
-        <ExtensionModulesManager onPage={onExtensionPage} />
+        <ExtensionModulesManager onPage={onExtensionPage} app={entry} />
         {extensionEnabled(library, OFFICIAL_KEVIN_HUD) && <KevinHudSettings
           key={entry.id}
           appId={entry.id}
           appName={entry.name}
+          nativeBrand={entry.themeColor}
+          appParams={entry.themeWorkParams}
           config={readKevinHud(entry)}
           updatedAt={entry.updatedAt}
           onSave={saveKevinHud}

@@ -1,12 +1,12 @@
 import type { HudSkinExtension, HudSkinVariant, ModuleData } from './themeModules'
-import { DEFAULT_HUD_SKIN_ID, type ThemePack, type ThemeParamValue, type ThemeRegistrySnapshot } from './themePack'
+import { DEFAULT_HUD_SKIN_ID, themeParameterKey, type ThemePack, type ThemeParamValue, type ThemeRegistrySnapshot } from './themePack'
 import {
   effectiveHudSkinId,
   patchHudSkin,
   selectHudSkin,
   type KevinHudConfig
 } from './kevinHud'
-import { effectiveThemeParameterValue } from './themeParameters'
+import { effectiveThemeParameterValue, validThemeParameterValue } from './themeParameters'
 
 export interface RegisteredHudSkin {
   pack: ThemePack
@@ -74,6 +74,20 @@ export function hudSkinChoices(skins: readonly RegisteredHudSkin[]): HudSkinChoi
   return [DEFAULT_CHOICE, ...skins.flatMap(variantChoices)]
 }
 
+/** Profiles store local HUD ids. Binding and inheritance resolution uses fully qualified keys. */
+export function hudSkinParameters(pack: ThemePack, config: KevinHudConfig, inherited: Record<string, ThemeParamValue>) {
+  const profile = config.skinSettings?.[pack.manifest.id]?.params
+  if (!profile) return inherited
+  const params = {...inherited}
+  for (const parameter of pack.parameters) {
+    if (parameter.scope !== 'hud') continue
+    const value = profile[parameter.id]
+    if (validThemeParameterValue(parameter, value))
+      params[themeParameterKey(pack.manifest.id, 'hud', parameter.id)] = value
+  }
+  return params
+}
+
 function variantMatches(
   pack: ThemePack,
   variant: HudSkinVariant,
@@ -98,7 +112,8 @@ function variantMatches(
  */
 export function hudSkinSelection(
   config: KevinHudConfig,
-  skins: readonly RegisteredHudSkin[]
+  skins: readonly RegisteredHudSkin[],
+  inherited: Record<string, ThemeParamValue> = {}
 ): { choice: HudSkinChoice; unavailable?: string } {
   const wanted = effectiveHudSkinId(config)
   // `off` was a historical "no skin" marker and still renders the native HUD.
@@ -115,9 +130,9 @@ export function hudSkinSelection(
       unavailable: wanted
     }
   }
-  const saved = config.skinSettings?.[wanted]?.params ?? {}
   const variants = skin.extension.entry.variants ?? []
   if (!variants.length) return {choice: variantChoices(skin)[0]}
+  const saved = hudSkinParameters(skin.pack, config, inherited)
   for (let index = 0; index < variants.length; index++) {
     if (variantMatches(skin.pack, variants[index], saved)) {
       return {choice: variantChoices(skin)[index]}

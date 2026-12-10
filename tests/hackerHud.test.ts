@@ -24,7 +24,7 @@ function sourceFiles() {
     }))
 }
 
-const pack = compileTheme(sourceFiles(), '3.1.0')
+const pack = compileTheme(sourceFiles(), '3.1.4-beta.2')
 const skins = () => hudSkinExtensions({packs: [pack], safe: false, choice: EMPTY_THEME_CHOICE}, emptyModuleData())
 
 function frame(config = normalizeKevinHudConfig({...DEFAULT_KEVIN_HUD, skin: id})): KevinHudFrame {

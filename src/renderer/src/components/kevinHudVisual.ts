@@ -6,6 +6,7 @@
  * deterministic function of the frame's configuration. Keeping colour/layout
  * arithmetic here makes the React part small and testable without a DOM.
  */
+import { isExtensionMetricId } from '@shared/moduleMetrics'
 import {
   DEFAULT_KEVIN_HUD,
   KEVIN_HUD_ITEM_STYLE_LIMITS,
@@ -322,7 +323,7 @@ const kevinHudItemIconSize = (style: KevinHudItemStyle): number =>
 export function resolveKevinHudItemVisual(
   config: KevinHudSizingConfig,
   metric: KevinHudMetric,
-  appName?: string | null
+  appName?: string | null,metricLabel?:string
 ): KevinHudItemVisual {
   const layoutConfig = kevinHudLayoutConfig(config)
   const style = resolveKevinHudItemStyle(config, metric)
@@ -332,7 +333,7 @@ export function resolveKevinHudItemVisual(
   // bound: it widens a short item but never caps a wider content reserve. The
   // dedicated memory composition also receives it as a separate token.
   const measuredWidth = measureKevinHudItemWidth(layoutConfig, metric, {
-    appName,
+    appName,metricLabel,
     iconSize: kevinHudItemIconSize(style)
   })
   const width = Math.max(measuredWidth, style.minWidth)
@@ -453,7 +454,7 @@ export function orderKevinHudMetrics(
   const seen = new Set<KevinHudMetric>()
   const result: KevinHudMetric[] = []
   for (const value of metrics) {
-    if (typeof value !== 'string' || !METRIC_SET.has(value)) continue
+    if (typeof value !== 'string' || (!METRIC_SET.has(value) && !isExtensionMetricId(value))) continue
     const metric = value as KevinHudMetric
     if (seen.has(metric)) continue
     seen.add(metric)

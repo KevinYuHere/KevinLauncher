@@ -2,12 +2,19 @@ import { parameterScope, semanticTarget } from './themeChoice'
 
 export type ModuleValue = string | number | boolean
 export interface ThemeModuleAction { type: 'increment' | 'toggle' | 'timer' | 'reset'; key: string; by?: number }
+export const MODULE_HOST_FIELDS = ['app.name','playtime.totalMs','playtime.sessionMs','playtime.weekMs','update.percent','preDownload.percent',
+  'game.endedAt','game.lastSessionMs','gallery.count','gallery.addedAt','gallery.sessionCount','gallery.lastSessionCount'] as const
+export type ModuleHostField = typeof MODULE_HOST_FIELDS[number]
+export type ModuleHostValues = Partial<Record<ModuleHostField, string | number>>
+export type ModuleEvent = 'game.ended' | 'gallery.added'
+export interface ModuleHudMetric { id: string; label: string; bind: string; format?: 'duration' | 'percent'; max?:number|string }
+export interface ModuleGalleryAction { type:'openGallery'; scope?:'session' }
 export interface ThemeModuleElement {
   id: string
   kind: 'text' | 'value' | 'button' | 'input' | 'meter' | 'drawing'
   text?: string
   bind?: string
-  action?: ThemeModuleAction
+  action?: ThemeModuleAction | ModuleGalleryAction
   asset?: string
   max?: number
   format?: 'duration'
@@ -37,6 +44,9 @@ export interface ThemeModule {
   floating: boolean
   width: number
   state: Record<string, ModuleValue>
+  host?: Record<string, ModuleHostField>
+  events?: Partial<Record<ModuleEvent, ThemeModuleAction>>
+  hudMetrics?: ModuleHudMetric[]
   elements: ThemeModuleElement[]
   extension?: HudSkinExtension
 }
@@ -54,6 +64,7 @@ export interface ModuleInstance {
   position?: { x: number; y: number }
   values?: Record<string, ModuleValue>
   started?: Record<string, number>
+  apps?: Record<string, Pick<ModuleInstance,'values'|'started'>>
 }
 export interface ModuleData {
   version: 1
@@ -64,9 +75,12 @@ export type ModuleEdit =
   | { type: 'pack'; pack: string; enabled: boolean }
   | { type: 'enable'; pack: string; module: string; enabled: boolean }
   | { type: 'position'; pack: string; module: string; x: number; y: number }
-  | { type: 'act'; pack: string; module: string; element: string; value?: string }
+  | { type: 'act'; pack: string; module: string; element: string; value?: string; appId?: string }
 
 export interface ModulePlatformApi {
+  moduleContext(appId: string | null): Promise<void>
+  moduleHost(pack: string, module: string, appId?: string): Promise<Record<string, string | number>>
+  onModuleGallery(listener:(appId:string, range?: {start:number;end:number})=>void):()=>void
   moduleData(): Promise<ModuleData>
   moduleEdit(edit: ModuleEdit): Promise<void>
   moduleFloat(pack: string, module: string): Promise<void>
@@ -80,6 +94,16 @@ export const isModuleValue = (v: unknown): v is ModuleValue =>
   typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER) ||
   (typeof v === 'string' && v.length <= 512)
 const fail = (field: string): never => { throw Error('模块声明无效：' + field) }
+export const appScopedModule = (def:ThemeModule) => !!(def.host || def.events || def.hudMetrics)
+export function scopedModuleInstance(def:ThemeModule, instance:ModuleInstance, appId?:string):ModuleInstance {
+  if (!appScopedModule(def)) return instance
+  return {...(instance.enabled !== undefined && {enabled:instance.enabled}), ...(instance.position && {position:instance.position}),
+    ...(appId && Object.hasOwn(instance.apps ?? {},appId) ? instance.apps![appId] : {})}
+}
+export function formatModuleDuration(ms:number) {
+  const seconds = Math.max(0,Math.floor(ms / 1000))
+  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':')
+}
 function object(value: unknown, fields?: string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return fail('对象')
   if (fields && Object.keys(value).some(key => !fields.includes(key))) return fail('未知字段')
@@ -114,7 +138,7 @@ function hudVariants(value: unknown): HudSkinVariant[] {
 }
 
 export function compileThemeModule(name: string, raw: unknown, assetNames: ReadonlySet<string>): ThemeModule {
-  const obj = object(raw, ['name','home','floating','width','state','elements','extension'])
+  const obj = object(raw, ['name','home','floating','width','state','elements','extension','host','events','hudMetrics'])
   let extension: HudSkinExtension | undefined
   if (obj.extension !== undefined) {
     const contribution = object(obj.extension, ['slot', 'entry', 'settings', 'render'])
@@ -141,33 +165,72 @@ export function compileThemeModule(name: string, raw: unknown, assetNames: Reado
     const key = id(value)
     return Object.hasOwn(state,key) ? key : fail('未声明的状态 ' + key)
   }
-  const elements = obj.elements ?? (extension ? [] : undefined)
-  if (!Array.isArray(elements) || (!elements.length && (!extension || obj.home || obj.floating)) || elements.length > 48) return fail('元素数量')
+  const host = Object.fromEntries(Object.entries(object(obj.host ?? {})).map(([alias, field]) => {
+    if (Object.hasOwn(state,id(alias)) || !MODULE_HOST_FIELDS.includes(field as ModuleHostField)) return fail('宿主绑定')
+    return [alias,field as ModuleHostField]
+  }))
+  if (Object.keys(host).length > 32) fail('宿主绑定数量')
+  const readKey = (value:unknown) => Object.hasOwn(host,id(value)) ? id(value) : stateKey(value)
+  const numeric = (key:string) => Object.hasOwn(host,key) ? host[key] !== 'app.name' : typeof state[key] === 'number'
+  const stateAction = (raw:unknown):ThemeModuleAction => {
+    const a = object(raw,['type','key','by']), key = stateKey(a.key)
+    if (a.type !== 'increment' && a.type !== 'timer' && a.type !== 'toggle' && a.type !== 'reset') return fail('动作类型')
+    if (a.type === 'toggle' && typeof state[key] !== 'boolean') fail('布尔状态')
+    if ((a.type === 'increment' || a.type === 'timer') && typeof state[key] !== 'number') fail('数字状态')
+    if (a.by !== undefined && a.type !== 'increment') fail('步长')
+    return {type:a.type,key,...(a.by !== undefined && {by:range(a.by,-1000000,1000000)})}
+  }
+  const events = Object.fromEntries(Object.entries(object(obj.events ?? {},['game.ended','gallery.added'])).map(([event,raw])=> {
+    const action = stateAction(raw)
+    if (action.type === 'timer') fail('事件动作')
+    return [event,action]
+  }))
+  const metrics = obj.hudMetrics ?? []
+  if (!Array.isArray(metrics) || metrics.length > 16) return fail('HUD 指标数量')
+  const hudMetrics = metrics.map((entry):ModuleHudMetric => {
+    const m = object(entry,['id','label','bind','format','max']), bind = readKey(m.bind), title = label(m.label)
+    if (title.length > 32 || (m.format !== undefined && !numeric(bind))) return fail('HUD 指标')
+    const result:ModuleHudMetric = {id:id(m.id),label:title,bind}
+    if (m.format === 'percent') {
+      result.format='percent'
+      if (typeof m.max === 'string') {
+        const key = stateKey(m.max)
+        if (typeof state[key] !== 'number') fail('HUD 目标数值')
+        result.max = key
+      } else {
+        if (typeof m.max !== 'number' || m.max <= 0) return fail('HUD 目标数值')
+        result.max = range(m.max,0,Number.MAX_SAFE_INTEGER)
+      }
+    } else {
+      if (m.max !== undefined || (m.format !== undefined && m.format !== 'duration')) fail('HUD 指标格式')
+      if (m.format==='duration') result.format='duration'
+    }
+    return result
+  })
+  unique(hudMetrics.map(m=>m.id))
+  const contribution = extension || hudMetrics.length || Object.keys(events).length
+  const elements = obj.elements ?? (contribution ? [] : undefined)
+  if (!Array.isArray(elements) || (!elements.length && (!contribution || obj.home || obj.floating)) || elements.length > 48) return fail('元素数量')
   const items = elements.map((entry): ThemeModuleElement => {
     const e = object(entry, ['id','kind','text','bind','action','asset','max','format'])
     const kind = e.kind
     if (kind !== 'text' && kind !== 'value' && kind !== 'button' && kind !== 'input' && kind !== 'meter' && kind !== 'drawing') return fail('元素类型')
     const item: ThemeModuleElement = { id: id(e.id), kind }
     if (e.text !== undefined) item.text = label(e.text)
-    if (e.bind !== undefined) item.bind = stateKey(e.bind)
+    if (e.bind !== undefined) item.bind = kind === 'input' ? stateKey(e.bind) : readKey(e.bind)
     if (kind === 'button') {
       if (!item.text) fail('按钮文字')
-      const a = object(e.action, ['type','key','by'])
-      const key = stateKey(a.key)
-      if (a.type !== 'increment' && a.type !== 'timer' && a.type !== 'toggle' && a.type !== 'reset') return fail('动作类型')
-      if (a.type === 'toggle' && typeof state[key] !== 'boolean') fail('布尔状态')
-      if ((a.type === 'increment' || a.type === 'timer') && typeof state[key] !== 'number') fail('数字状态')
-      item.action = {type: a.type,key}
-      if (a.by !== undefined) {
-        if (a.type !== 'increment') fail('步长')
-        item.action.by = range(a.by,-1000000,1000000)
-      }
+      if (object(e.action).type === 'openGallery') {
+        const a = object(e.action,['type','scope'])
+        if (a.scope !== undefined && a.scope !== 'session') fail('图库范围')
+        item.action = {type:'openGallery',...(a.scope === 'session' && {scope:a.scope})}
+      } else item.action = stateAction(e.action)
     } else if (e.action !== undefined) fail('只有按钮允许动作')
     if (kind === 'text' && !item.text) fail('静态文字')
     if ((kind === 'value' || kind === 'input' || kind === 'meter') && !item.bind) fail('绑定状态')
     if (kind === 'input' && typeof state[item.bind!] !== 'string') fail('输入绑定文本')
     if (kind === 'meter') {
-      if (typeof state[item.bind!] !== 'number') fail('进度绑定数字')
+      if (!numeric(item.bind!)) fail('进度绑定数字')
       item.max = range(e.max ?? 100,1,1000000)
     }
     if (kind === 'drawing') {
@@ -175,14 +238,15 @@ export function compileThemeModule(name: string, raw: unknown, assetNames: Reado
       item.asset = e.asset
     }
     if (e.format !== undefined) {
-      if (e.format !== 'duration' || kind !== 'value' || typeof state[item.bind!] !== 'number') fail('数值格式')
+      if (e.format !== 'duration' || kind !== 'value' || !numeric(item.bind!)) fail('数值格式')
       item.format = 'duration'
     }
     return item
   })
   unique(items.map(e => e.id))
   return {id: id(name),name: label(obj.name),home: flag(obj.home,false),floating: flag(obj.floating,false),
-    width: range(obj.width ?? 240,160,600), state,elements: items,...(extension && {extension})}
+    width: range(obj.width ?? 240,160,600), state,elements: items,...(extension && {extension}),
+    ...(Object.keys(host).length && {host}), ...(Object.keys(events).length && {events}), ...(hudMetrics.length && {hudMetrics})}
 }
 
 export function compileThemePage(name: string, raw: unknown): ThemeModulePage {

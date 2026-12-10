@@ -18,7 +18,7 @@ import {
   hudSweepExitFromEnter,
   hudSweepProgress,
   hudSweepRecipe,
-  isSignalDeckHudSkin,
+  usesHudRainSweep,
   nextHudSweepRun,
   type HudSweepRun,
   type HudSweepScheduler,
@@ -33,6 +33,7 @@ type Skin = NonNullable<KevinHudFrame['themeSkin']>
 
 const rainSkin: Skin = {
   id: OFFICIAL_SIGNAL_DECK,
+  visibilityMotion: 'rain-sweep',
   cssPath: 'hud/rain.css',
   glyphFlow: 'rain',
   direction: 'right',
@@ -59,7 +60,8 @@ const glowSkin: Skin = {
 
 const otherSkin: Skin = {
   ...rainSkin,
-  id: 'studio.other-hud'
+  id: 'studio.other-hud',
+  visibilityMotion: undefined
 }
 
 function run(overrides: Partial<HudSweepRun> = {}): HudSweepRun {
@@ -81,12 +83,12 @@ function state(
 }
 
 describe('Signal Deck HUD sweep selection and geometry', () => {
-  it('opts in both built-in rain and glow HUD modes only', () => {
-    expect(isSignalDeckHudSkin(rainSkin)).toBe(true)
-    expect(isSignalDeckHudSkin(glowSkin)).toBe(true)
-    expect(isSignalDeckHudSkin(otherSkin)).toBe(false)
-    expect(isSignalDeckHudSkin(undefined)).toBe(false)
-    expect(isSignalDeckHudSkin({ ...rainSkin, glyphFlow: undefined })).toBe(false)
+  it('opts in both declared rain and glow HUD modes', () => {
+    expect(usesHudRainSweep(rainSkin)).toBe(true)
+    expect(usesHudRainSweep(glowSkin)).toBe(true)
+    expect(usesHudRainSweep(otherSkin)).toBe(false)
+    expect(usesHudRainSweep(undefined)).toBe(false)
+    expect(usesHudRainSweep({ ...rainSkin, visibilityMotion: undefined })).toBe(false)
     expect(hudSweepDirection('enter')).toBe('right')
     expect(hudSweepDirection('exit')).toBe('left')
   })
@@ -449,7 +451,7 @@ describe('HUD sweep integration', () => {
     values: {}
   })
 
-  it('marks only the built-in skins for the sweep and keeps other HUDs on their entrance', () => {
+  it('marks only the declared skins for the sweep and keeps other HUDs on their entrance', () => {
     const rain = render(frame(rainSkin))
     expect(rain).toContain('data-motion="sweep"')
     expect(render(frame(glowSkin))).toContain('data-motion="sweep"')

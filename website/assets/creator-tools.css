@@ -1,2 +1,112 @@
-.creator-tool{display:grid;gap:1rem}.ct-map{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;padding:.6rem;border:1px solid currentColor;border-radius:0}.ct-zone{padding:.55rem;background:color-mix(in srgb,currentColor 5%,transparent)}.ct-zone strong{display:block;margin-bottom:.3rem;font-size:.85rem}.ct-zone button,.ct-info button{display:inline-block;margin:.15rem;padding:.34rem .48rem;border:1px solid color-mix(in srgb,currentColor 25%,transparent);border-radius:0;background:none;color:inherit;cursor:pointer}.ct-zone button[aria-pressed=true]{border-color:#3778e5;box-shadow:inset 0 -2px #3778e5}.ct-info{border-inline-start:3px solid #3778e5;padding:.75rem 1rem}.ct-controls,.ct-samples{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap}.ct-sample{display:grid;gap:.5rem;min-width:140px;flex:1;padding:1rem;border:1px solid;border-radius:0}.creator-tool textarea,.creator-tool output{width:100%;white-space:pre-wrap}.creator-tool textarea{font:inherit;font-family:ui-monospace,monospace;background:color-mix(in srgb,currentColor 4%,transparent);border:1px solid currentColor;border-radius:0;color:inherit;padding:.75rem}.creator-tool input[type=color]{min-width:2.8rem;height:2.5rem}@media(max-width:640px){.ct-map{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.ct-zone,.ct-info{min-width:0}.ct-zone button{max-width:100%;overflow-wrap:anywhere}.ct-info pre{max-width:100%;overflow:auto}.ct-info a{overflow-wrap:anywhere}@media(max-width:420px){.ct-map{grid-template-columns:minmax(0,1fr)}}
+.creator-tool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+.ct-map {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+.ct-zone,
+.ct-info {
+  min-width: 0;
+}
+.ct-zone {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+}
+.ct-zone > strong {
+  display: block;
+  margin-bottom: 0.4rem;
+}
+.ct-zone button,
+.ct-info button,
+.creator-tool select,
+.creator-tool input::file-selector-button {
+  max-width: 100%;
+  min-height: 2.55rem;
+  margin: 0.14rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--line-strong);
+  color: var(--fg);
+  background: var(--surface);
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.ct-zone button:hover,
+.ct-info button:hover,
+.ct-zone button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--soft);
+  color: var(--accent);
+}
+.ct-zone button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px currentColor;
+}
+.ct-info {
+  padding: 0.8rem 1rem;
+  border-inline-start: 3px solid var(--brand);
+  background: var(--soft);
+}
+.ct-info > strong {
+  margin-inline-end: 0.5rem;
+}
+.ct-info pre {
+  margin-block: 0.65rem;
+}
+.ct-controls,
+.ct-samples {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.ct-sample {
+  display: grid;
+  gap: 0.55rem;
+  min-width: min(100%, 10rem);
+  flex: 1;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+}
+.ct-color-preview {
+  display: block;
+  padding: 1rem;
+}
+.ct-sample > span {
+  color: var(--body);
+}
+.creator-tool input,
+.creator-tool textarea,
+.creator-tool output {
+  min-width: 0;
+  max-width: 100%;
+}
+.creator-tool textarea,
+.creator-tool output {
+  width: 100%;
+  white-space: pre-wrap;
+}
+.creator-tool textarea {
+  padding: 0.8rem;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--fg);
+  font: 1rem/1.6 var(--mono);
+  resize: vertical;
+}
+.creator-tool output {
+  display: block;
+  padding: 0.65rem 1rem;
+  border-inline-start: 3px solid var(--brand);
+  background: var(--soft);
+  color: var(--fg);
+}
+.creator-tool input[type='color'] {
+  width: 3rem;
+  height: 2.75rem;
+  padding: 0.15rem;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}

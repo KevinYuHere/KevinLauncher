@@ -97,6 +97,8 @@ describe('one per-application HUD skin dropdown', () => {
     expect(next.enabled).toBe(false)
     expect(next.width).toBe(712)
     expect(next.skinSettings?.[id]?.params).toMatchObject({pattern: 'glow'})
+    expect(hudSkinSelection(normalizeKevinHudConfig(next), skins).choice.value).toBe(glow.value)
+    expect(hudSkinSelection(config(), skins, {[id + '/hud/pattern']:'glow'}).choice.value).toBe(glow.value)
   })
 
   it('keeps an old valid pack selection, maps retired params to the authored default, and keeps a removed skin unavailable', () => {

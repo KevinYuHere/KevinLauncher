@@ -359,16 +359,10 @@ html[data-visual-paused] [data-kl-optical][data-kl-area='launchButton'].start-bt
   color: var(--hk-core);
 }
 
-/* The homepage and the game-bar container keep the rain, not a bright left
-   edge. Other controls (including the selected rail row) are owned by the
-   shared preview treatment. Scoped to the signal package so another theme
-   that only reuses optical styles is not stripped. */
-[data-kl-optical]:is([data-kl-area='page.home'], [data-kl-area='gamesBar'])
-  > .kl-ornament[data-theme-pkg='creators.signal-deck']
+/* Hide just the three base layers when the area recipe requests it. */
+.kl-ornament[data-kl-ornament='hidden']
   > :is(.surface, .rim, .facet) {
-  background-image: none !important;
-  box-shadow: none !important;
-  opacity: 0 !important;
+  display: none;
 }
 
 /* Signal Deck's launch hover: the shared foreground code rain is the hover

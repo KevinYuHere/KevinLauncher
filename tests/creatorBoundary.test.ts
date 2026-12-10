@@ -1,13 +1,15 @@
 import { readThemeArchive } from '../src/main/services/settingsBackupArchive'
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { watch } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { bindWindowRole, canReceiveBroadcast } from '../src/main/services/windowRole'
 import { compileTheme } from '../src/main/services/themePackage'
 import { installThemeFile, serveThemeAsset, zipTheme } from '../src/main/services/themeRegistry'
 import { registerThemeIpc } from '../src/main/ipc/appearance'
-import { registerThemeModulesIpc } from '../src/main/ipc/themeModules'
+import { dispatchModuleEvent, registerThemeModulesIpc } from '../src/main/ipc/themeModules'
+import { moduleHost } from '../src/main/services/moduleHost'
 import { appWorkParamsFor, boundThemeValues } from '../src/shared/themeParameters'
 import { EMPTY_THEME_CHOICE, themeParameterKey, type ThemeRegistrySnapshot } from '../src/shared/themePack'
 import { extensionEnabled, isOfficialPack, OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD, OFFICIAL_SIGNAL_DECK } from '../src/shared/officialExtensions'
@@ -16,12 +18,17 @@ import type { IpcMainInvokeEvent } from 'electron'
 
 const host = vi.hoisted(() => ({
   root: '',
+  version: '3.1.0',
   handlers: new Map<string, (event: IpcMainInvokeEvent, ...args: any[]) => unknown>()
 }))
 vi.mock('electron', () => ({
-  app: {getPath: () => host.root, getVersion: () => '3.1.0', isPackaged: false},
+  app: {getPath: () => host.root, getVersion: () => host.version, isPackaged: false},
   ipcMain: {handle: (channel: string, handler: never) => host.handlers.set(channel, handler)}
 }))
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  return {...fs, watch:vi.fn(fs.watch)}
+})
 vi.mock('../src/main/ipc/context', () => ({broadcast: vi.fn(), notifyAppsChanged: vi.fn()}))
 vi.mock('../src/main/ipc/dataAccess', () => ({runWithDataAccess: (_: string, action: () => unknown) => action()}))
 vi.mock('../src/main/services/logger', () => ({log: vi.fn(), recordDiagnostic: vi.fn()}))
@@ -55,11 +62,11 @@ function files(id = owner, caps = capabilities) {
     }]}))]
   ])
 }
-function event(role: 'app' | 'module', pack = owner) {
+function event(role: 'app' | 'module', pack = owner, appId?:string) {
   const url = 'http://localhost:4173/'
   const mainFrame = {url}
   const sender = {mainFrame, on: vi.fn()}
-  bindWindowRole(sender as never, role, url, role === 'module' ? {pack, id: 'card'} : undefined)
+  bindWindowRole(sender as never, role, url, role === 'module' ? {pack, id: 'card',appId} : undefined)
   return {sender, senderFrame: mainFrame} as unknown as IpcMainInvokeEvent
 }
 const invoke = async (actor: IpcMainInvokeEvent, channel: string, ...args: unknown[]) => host.handlers.get(channel)!(actor, ...args)
@@ -76,6 +83,7 @@ beforeAll(() => {
   registerThemeModulesIpc()
 })
 beforeEach(async () => {
+  host.version = '3.1.0'
   const base = process.env.KL_CREATOR_AUDIT_TMP || tmpdir()
   await mkdir(base, {recursive: true})
   work = await mkdtemp(join(base, 'kl-creator-boundary-'))
@@ -87,6 +95,76 @@ afterEach(async () => {
 })
 
 describe('creator package admission', () => {
+  it('projects only declared scalars and keeps floating actions, events and metric state bound to their application',async()=>{
+    const pack=files(), key=owner+'/card'
+    const initial=setting(owner,'module.card','initial')
+    pack.set('parameters.json',Buffer.from(JSON.stringify({parameters:[{...param,storageScope:'app'}]})))
+    pack.set('modules/card.json',Buffer.from(JSON.stringify({...counter,host:{title:'app.name'},
+      events:{'game.ended':{type:'increment',key:'count'}},hudMetrics:[{id:'runs',label:'场次',bind:'count'}]})))
+    await writeFile(join(host.root,'config.json'),JSON.stringify({version:14,apps:[
+      {id:'one',name:'甲',themeWorkParams:{[initial]:7}},{id:'two',name:'乙',themeWorkParams:{[initial]:3}}]}))
+    await installThemeFile(await source(pack))
+    moduleHost.connect({running:()=>[],total:()=>0,status:()=>{ throw Error('unrequested') },event:()=>{}})
+    const launcher=event('app'),floating=event('module',owner,'one'), act={type:'act',pack:owner,module:'card',element:'add'}
+    await invoke(launcher,'modules:context','two')
+    const floatingLibrary=await invoke(floating,'themes:list') as ThemeRegistrySnapshot
+    const floatingPack=floatingLibrary.packs.find(p=>p.manifest.id===owner)!
+    expect(floatingLibrary.choice.params).toEqual({})
+    expect(floatingPack.parameters.map(p=>[p.scope,p.id])).toEqual([['module.card','initial']])
+    expect(boundThemeValues(floatingPack,'module.card','module',{})).toEqual({count:7})
+    expect(await invoke(floating,'modules:host',owner,'card')).toEqual({title:'甲'})
+    expect(await invoke(launcher,'modules:host',owner,'card','two')).toEqual({title:'乙'})
+    expect(await invoke(launcher,'modules:host',owner,'card','one')).toEqual({})
+    await expect(invoke(floating,'modules:host',owner,'card','two')).rejects.toThrow()
+    await expect(invoke(floating,'modules:host',owner,'sibling')).rejects.toThrow()
+    await expect(invoke(floating,'modules:context','two')).rejects.toThrow()
+    await expect(invoke(floating,'gallery:list','one')).rejects.toThrow()
+    expect(canReceiveBroadcast(floating.sender,'modules:gallery')).toBe(false)
+    await invoke(floating,'modules:edit',act)
+    expect((await invoke(floating,'modules:data') as ModuleData).instances[key].values).toEqual({count:8})
+    await invoke(launcher,'modules:edit',{...act,appId:'two'})
+    await dispatchModuleEvent('one','game.ended')
+    const instances=async()=> (await invoke(launcher,'modules:data') as ModuleData).instances
+    expect((await instances())[key].apps).toMatchObject({one:{values:{count:9}},two:{values:{count:4}}})
+    const privateView=(await invoke(floating,'modules:data') as ModuleData).instances[key]
+    expect(privateView).toMatchObject({values:{count:9}})
+    expect(privateView.apps).toBeUndefined()
+    expect((await invoke(floating,'themes:list') as ThemeRegistrySnapshot).packs.find(p=>p.manifest.id===owner)?.modules.card.events).toBeUndefined()
+    await invoke(launcher,'modules:edit',{type:'enable',pack:owner,module:'card',enabled:false})
+    expect(await invoke(floating,'modules:host',owner,'card')).toEqual({})
+    await dispatchModuleEvent('one','game.ended')
+    expect((await instances())[key].apps?.one.values?.count).toBe(9)
+    await invoke(launcher,'themes:remove',owner)
+  })
+  it('installs, disables, re-enables and removes the downloadable play recap as a regular third-party package', async () => {
+    const archive = resolve('theme-sdk/examples/studio.playdesk.kltheme')
+    const id = 'studio.playdesk'
+    const actor = event('app')
+    await expect(installThemeFile(archive)).rejects.toThrow('不兼容')
+    host.version = '3.1.4-beta.2'
+    const installed = await installThemeFile(archive)
+    const pack = installed.packs.find(entry => entry.manifest.id === id)!
+    expect(pack).toBeDefined()
+    expect(isOfficialPack(pack)).toBe(false)
+    expect(pack.warnings).toEqual([])
+    expect(pack.modules.recap).toMatchObject({
+      host: {game: 'app.name'},
+      hudMetrics: [
+        expect.objectContaining({id:'sessions', bind:'runs'}),
+        expect.objectContaining({id:'weekly', bind:'week', format:'percent', max:36000000})
+      ],
+    })
+    expect(pack.areas.gamesBar).toMatchObject({toggleMotion:'rain-sweep'})
+    expect(pack.hud).toMatchObject({visibilityMotion:'rain-sweep'})
+    expect(pack.manifest.capabilities).toContain('gameProfiles')
+    for (const enabled of [false, true]) {
+      const next = await invoke(actor, 'themes:choose', {enable: {id, enabled}}) as ThemeRegistrySnapshot
+      expect(extensionEnabled(next, id)).toBe(enabled)
+    }
+    await invoke(actor, 'themes:remove', id)
+    const final = await invoke(actor, 'themes:list') as ThemeRegistrySnapshot
+    expect(final.packs.some(entry => entry.manifest.id === id)).toBe(false)
+  })
   it.each([
     {globalClick:'off', legacy:'mitia', apps:['starsnow','mitia'], expected:'off'},
     {globalClick:undefined, legacy:'mitia', apps:['starsnow'], expected:'mitia'},
@@ -357,7 +435,7 @@ describe('creator package admission', () => {
       await writeFile(path, JSON.stringify({...counter, name: ''}))
       await vi.waitFor(() => expect(changed).toHaveBeenCalled(), {timeout: 5000})
       const paused = await registry.snapshot()
-      expect(paused.warnings.length).toBeGreaterThan(0)
+      expect(paused.warnings.join(' ')).toContain('modules/card.json')
       expect(paused.packs.find(p => p.manifest.id === owner)?.assetRevision).toBe(revision)
       changed.mockClear()
       await writeFile(path, JSON.stringify({...counter, name:'修改已生效'}))
@@ -365,6 +443,14 @@ describe('creator package admission', () => {
         expect((await registry.snapshot()).packs.find(p => p.manifest.id === owner)?.modules.card.name).toBe('修改已生效')
       }, {timeout:5000})
       expect((await registry.snapshot()).warnings).toEqual([])
+      const replacement = join(work, 'replacement')
+      await cp(workspace, replacement, {recursive:true})
+      vi.mocked(watch).mockImplementationOnce(() => { throw Error('测试监听不可用') })
+      await expect(registry.developTheme(replacement, changed)).rejects.toThrow('监听不可用')
+      await writeFile(path, JSON.stringify({...counter, name:'原目录仍在监听'}))
+      await vi.waitFor(async () => {
+        expect((await registry.snapshot()).packs.find(p => p.manifest.id === owner)?.modules.card.name).toBe('原目录仍在监听')
+      }, {timeout:5000})
       expect(await readdir(join(host.root,'theme-packs'))).toEqual([])
     } finally {
       await registry.finishThemeSession()
@@ -420,6 +506,45 @@ describe('creator package admission', () => {
 })
 
 describe('floating module dispatch and storage', () => {
+  it('starts a shared module action with the same app-specific value shown on the launcher card', async () => {
+    const pack = files()
+    pack.set('parameters.json', Buffer.from(JSON.stringify({parameters:[{...param, storageScope:'app'}]})))
+    pack.set('modules/card.json', Buffer.from(JSON.stringify({...counter, elements:[
+      ...counter.elements, {id:'reset',kind:'button',text:'重置',action:{type:'reset',key:'count'}}
+    ]})))
+    const key = setting(owner,'module.card','initial')
+    await writeFile(join(host.root,'config.json'), JSON.stringify({version:14,apps:[
+      {id:'app-a',name:'甲',themeWorkParams:{[key]:5}}, {id:'app-b',name:'乙',themeWorkParams:{[key]:8}}
+    ]}))
+    await installThemeFile(await source(pack))
+    const launcher = event('app'), floating = event('module')
+    const edit = {type:'act',pack:owner,module:'card',element:'add'}
+    const count = async () => (await invoke(launcher,'modules:data') as ModuleData).instances[owner+'/card'].values?.count
+    for (const [appId, expected] of [['app-a',6], ['app-b',9]] as const) {
+      await invoke(launcher,'modules:edit',{...edit, appId})
+      expect(await count()).toBe(expected)
+      await invoke(launcher,'modules:edit',{...edit, element:'reset', appId})
+    }
+    await expect(invoke(floating,'modules:edit',{...edit, appId:'app-b'})).rejects.toThrow('只能操作自身')
+    await invoke(floating,'modules:edit',edit)
+    expect(await count()).toBe(2)
+  })
+
+  it('resolves inherited module bindings before projecting the floating card', async () => {
+    const pack = files()
+    pack.set('parameters.json', Buffer.from(JSON.stringify({parameters:[
+      {...param, scope:'theme', id:'base', bindings:[]},
+      {...param, inherit:{parameter:'base'}}
+    ]})))
+    await installThemeFile(await source(pack))
+    await invoke(event('app'), 'themes:choose', {params:{[setting(owner,'theme','base')]:8}})
+    const view = await invoke(event('module'), 'themes:list') as ThemeRegistrySnapshot
+    const own = view.packs.find(p => p.manifest.id === owner)!
+    expect(own.parameters.map(p => p.id)).toEqual(['initial'])
+    expect(view.choice.params).toEqual({})
+    expect(boundThemeValues(own, 'module.card', 'module', view.choice.params)).toEqual({count:8})
+  })
+
   it('returns the owned card and visible mixed appearance while keeping sibling state and diagnostics private', async () => {
     const main = event('app'), floating = event('module')
     const pack = files()

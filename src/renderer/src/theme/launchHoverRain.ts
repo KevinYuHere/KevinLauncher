@@ -7,15 +7,14 @@ import { buildRainSweepField, rainSweepLanes, type RainSweepRecipe } from './rai
 import { RAIN_DEFAULT_DENSITY, type RainDirection, type RainField } from './signalField'
 
 /**
- * The launch button's Signal Deck hover rain. It is a renderer-local canvas
+ * The launch button's declared hover rain. It is a renderer-local canvas
  * controller around the one shared foreground painter and the same
  * game-bar/HUD sweep recipe: the same glyph atlas, 11 CSS px glyphs, head/tail
  * fade, mutation and speed family. Only the horizontal axis and the button clip
  * differ.
  *
  * The controller never imports the HUD module or checks a HUD skin. It starts
- * when this specific launch button is actually rendered by Signal Deck (the
- * installed `.kl-ornament` carries the package id), so a mixed or disabled
+ * when the launch button's installed ornament declares hover rain. A mixed or disabled
  * launchButton area keeps its own hover treatment.
  *
  * Entry/exit are deliberately not a canvas show/hide:
@@ -31,7 +30,6 @@ import { RAIN_DEFAULT_DENSITY, type RainDirection, type RainField } from './sign
  */
 
 export const LAUNCH_HOVER_RAIN_CLASS = 'kl-start-rain'
-export const LAUNCH_HOVER_RAIN_THEME = 'creators.signal-deck'
 export const LAUNCH_HOVER_RAIN_DIRECTION: RainDirection = 'right'
 export const LAUNCH_HOVER_RAIN_FALLBACK = '#17468C'
 /** Keep the button useful in a zero-sized/display:none host. */
@@ -243,18 +241,13 @@ export function launchHoverRainInk(button: Element): string {
 }
 
 /**
- * True only while packRuntime has installed Signal Deck's own recipe on this
- * button. The ornament is created and removed by the generic runtime, so this
+ * Find the current area recipe's rain ornament on this button. The ornament is created and removed by the generic runtime, so this
  * also covers a mixed launchButton area and a disabled package without teaching
  * the button how HUD skins work.
  */
-export function signalDeckLaunchRendered(button: Element): boolean {
-  for (const child of Array.from(button.children ?? [])) {
-    if (child.classList?.contains('kl-ornament')) {
-      return child.getAttribute('data-theme-pkg') === LAUNCH_HOVER_RAIN_THEME
-    }
-  }
-  return false
+export function launchHoverRainOrnament(button: Element): Element | undefined {
+  return Array.from(button.children).find(child => child.classList?.contains('kl-ornament') &&
+    child.getAttribute('data-kl-hover-motion') === 'rain')
 }
 
 /** One hover-owned canvas; never a visible control and never a hit target. */
@@ -299,6 +292,7 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
   let canvas: HTMLCanvasElement | null = null
   let brush: CanvasRenderingContext2D | null = null
   let field: RainField | null = null
+  let owner: Element | undefined
   let timing: LaunchHoverRainTiming = createLaunchHoverRainTiming()
   let frame = 0
   let width = 0
@@ -326,9 +320,8 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
     last = 0
   }
 
-  function measure(): boolean {
+  function measure(rect: DOMRect): boolean {
     if (!canvas) return false
-    const rect = button.getBoundingClientRect()
     const nextWidth = px(rect.width)
     const nextHeight = px(rect.height)
     if (nextWidth < MIN_RAIN_SIZE || nextHeight < MIN_RAIN_SIZE) return false
@@ -431,6 +424,7 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
 
   function stop(): void {
     active = false
+    owner = undefined
     cancelFrame()
     canvas?.remove()
     canvas = null
@@ -461,8 +455,9 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
   }
 
   function start(): void {
-    if (active || disposed || !hovered) return
-    if (!signalDeckLaunchRendered(button)) return
+    if (active || disposed || !hovered || paused()) return
+    const ornament = launchHoverRainOrnament(button)
+    if (!ornament) return
     const rect = button.getBoundingClientRect()
     if (px(rect.width) < MIN_RAIN_SIZE || px(rect.height) < MIN_RAIN_SIZE) return
     const nextCanvas = createLaunchHoverRainCanvas()
@@ -478,11 +473,12 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
     brush = nextBrush
     field = nextField
     nextCanvas.dataset.klStartRainColor = color
-    if (!measure()) {
+    if (!measure(rect)) {
       stop()
       return
     }
     active = true
+    owner = ornament
     timing = createLaunchHoverRainTiming()
     elapsed = 0
     last = 0
@@ -493,10 +489,9 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
   /** Called by observers: theme area changes must stop, hover changes may start. */
   function refresh(): void {
     if (disposed) return
-    if (!signalDeckLaunchRendered(button)) {
-      stop()
-      return
-    }
+    const ornament = launchHoverRainOrnament(button)
+    if (active && owner !== ornament) stop()
+    if (!ornament) return
     if (hovered) {
       if (!active) start()
       else if (motion?.matches) drawStatic()
@@ -529,7 +524,7 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
   }
   const onMotionChange = (): void => {
     if (!active) {
-      if (hovered && !motion?.matches && signalDeckLaunchRendered(button)) start()
+      if (hovered && !motion?.matches) start()
       return
     }
     if (motion?.matches) {
@@ -542,7 +537,10 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
     }
   }
   const onVisibility = (): void => {
-    if (!active) return
+    if (!active) {
+      if (!paused() && hovered) start()
+      return
+    }
     if (paused()) cancelFrame()
     else if (!motion?.matches) startLoop()
   }
@@ -557,7 +555,7 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
     typeof MutationObserver === 'function'
       ? new MutationObserver(() => refresh())
       : null
-  areaObserver?.observe(button, { childList: true, subtree: true })
+  areaObserver?.observe(button, { childList: true })
   const pauseObserver =
     typeof MutationObserver === 'function'
       ? new MutationObserver(onPauseAttribute)
@@ -566,6 +564,10 @@ export function mountLaunchHoverRain(button: HTMLButtonElement): LaunchHoverRain
     attributes: true,
     attributeFilter: ['data-visual-paused']
   })
+  if (button.matches?.(':hover') && matchMedia('(hover: hover)').matches) {
+    hovered = true
+    start()
+  }
 
   return {
     get active() {

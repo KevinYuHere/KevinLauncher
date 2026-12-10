@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { calculatePlayTime } from '../src/main/services/playTimeStats'
+import { calculatePlayTime, localWeekStart } from '../src/main/services/playTimeStats'
 import { PlayTimeStore } from '../src/main/services/playTimeStore'
 import { Runtime } from '../src/main/services/runtime'
 
@@ -31,6 +31,26 @@ const session = (start: Date, end: Date, seconds = (end.getTime() - start.getTim
 })
 
 describe('使用时长', () => {
+  it('computes the local Monday week across DST, clock rollback, checkpoints and reloads', async()=>{
+    vi.stubEnv('TZ','America/New_York')
+    const store = new PlayTimeStore()
+    const week=(now:Date)=>store.readableWeek('example',localWeekStart(now.getTime()),now.getTime())
+    const sunday=local(8,0,2), monday=local(9,0,2)
+    expect(week(monday)).toBeUndefined()
+    await store.load()
+    expect(week(monday)).toBe(0)
+    await store.addSession(session(sunday,local(9,1,2)))
+    expect(week(monday)).toBe(0)
+    expect(week(local(9,2,2))).toBe(3600)
+    expect(week(local(8,23,2))).toBe(22*3600)
+    expect(week(new Date(+monday+1800000))).toBe(1800)
+    expect(week(local(9,2,2))).toBe(3600)
+    await store.addSession(session(local(10,1,2),local(10,2,2)))
+    expect(week(local(10,3,2))).toBe(7200)
+    await store.reload()
+    expect(week(local(10,3,2))).toBe(7200)
+    expect(week(local(16,0,2))).toBe(0)
+  })
   it('splits at local midnight and uses whole days for the rolling windows', () => {
     const records = [
       session(local(1, 0), local(1, 1)),

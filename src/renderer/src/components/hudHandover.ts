@@ -46,6 +46,7 @@ export interface HudHandoverEvent {
   /** New attempt id from the caller; only used when a run actually starts. */
   token: number
   reducedMotion: boolean
+  motion?: 'wipe' | 'fade' | 'none'
   skinDirection?: 'left' | 'right' | null
   configDirection?: KevinHudDirection | null
 }
@@ -150,7 +151,7 @@ export function advanceHudHandover(
     run: sameSession ? state.run : null
   }
 
-  if (!event.phase || event.reducedMotion || event.phase !== 'monitor') {
+  if (!event.phase || event.reducedMotion || event.motion === 'none' || event.phase !== 'monitor') {
     next.run = null
     return next
   }
@@ -162,9 +163,10 @@ export function advanceHudHandover(
   // keeps the in-flight run without restarting it.
   if (next.run) return next
 
+  const front = hudHandoverFront(event.skinDirection, event.configDirection)
   next.run = {
     token: event.token,
-    direction: hudHandoverFront(event.skinDirection, event.configDirection),
+    direction: event.motion === 'fade' ? 'center' : event.motion === 'wipe' && front === 'center' ? 'right' : front,
     durationMs: HUD_HANDOVER_DURATION_MS,
     from: 'announce',
     to: 'monitor'

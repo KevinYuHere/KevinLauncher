@@ -12,14 +12,14 @@
           "scope": {"type": "string", "maxLength": 180, "pattern": "^(theme|hud|(material|module|ambience)\\.[A-Za-z][\\w-]*|target\\.[A-Za-z][\\w-]*(\\.[A-Za-z][\\w-]*)*|effect\\.(click|hold)|transition\\.(page|launch))$"},
           "id": {"$ref": "#/$defs/id"}, "name": {"type": "string", "minLength": 1, "maxLength": 96},
           "kind": {"enum": ["number", "color", "boolean", "enum"]},
-          "storageScope": {"enum": ["app", "launcher"], "description": "Persistence and settings-page layer. Missing keeps the historical contract: launch and HUD parameters are per app, every other scope is launcher-wide."},
+          "storageScope": {"enum": ["app", "launcher"], "description": "app 按应用保存，launcher 由整个启动器共用。省略时，HUD 和启动特效按应用保存，其余参数由启动器共用。"},
           "default": {"type": ["number", "string", "boolean"]},
-          "storageScope": {"enum": ["app"]},
-          "min": {"type": "number", "minimum": -10000}, "max": {"type": "number", "maximum": 10000},
+          "min": {"type": "number", "minimum": -10000, "maximum": 10000}, "max": {"type": "number", "minimum": -10000, "maximum": 10000},
           "step": {"type": "number", "exclusiveMinimum": 0},
           "options": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "object", "required": ["value", "label"], "properties": {"value": {"type": "string", "pattern": "^[\\w.-]{1,80}$"}, "label": {"type": "string", "minLength": 1, "maxLength": 96}}}},
           "bindings": {"type": "array", "maxItems": 32, "items": {"type": "object", "required": ["to", "property"], "properties": {"to": {"enum": ["uniform", "material", "area", "ambience", "effect", "hud", "module", "palette", "transition"]}, "property": {"$ref": "#/$defs/id"}, "values": {"type": "object", "minProperties": 1, "maxProperties": 64, "additionalProperties": {"type": ["string","null"], "maxLength": 180}}}}},
           "visibleWhen": {"type": "object", "required": ["parameter", "equals"], "properties": {"parameter": {"$ref": "#/$defs/id"}, "equals": {"type": ["number", "string", "boolean"]}}},
+          "inherit": {"type": "object", "required": ["parameter"], "properties": {"parameter": {"$ref": "#/$defs/id"}, "values": {"type": "object", "minProperties": 1, "maxProperties": 64, "additionalProperties": {"type": ["number", "string", "boolean"]}}}},
           "control": {"oneOf": [
             {"type": "object", "required": ["kind"], "properties": {"kind": {"enum": ["slider", "dial", "swatch", "switch", "select"]}, "svg": {"type": "string"}, "css": {"type": "string"}}},
             {"type": "object", "required": ["kind", "width", "height", "layers", "handles"], "properties": {
@@ -30,6 +30,7 @@
           ]}
         },
         "allOf": [
+          {"if": {"properties": {"scope": {"const": "hud"}}}, "then": {"properties": {"storageScope": {"const": "app"}}}},
           {"if": {"properties": {"kind": {"const": "number"}}}, "then": {"properties": {"default": {"type": "number"}}}},
           {"if": {"properties": {"kind": {"const": "boolean"}}}, "then": {"properties": {"default": {"type": "boolean"}}}},
           {"if": {"properties": {"kind": {"const": "color"}}}, "then": {"properties": {"default": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}}}},

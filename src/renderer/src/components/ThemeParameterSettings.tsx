@@ -14,6 +14,7 @@ import ColorPicker from './ColorPicker'
 import Collapse from './Collapse'
 import type { AppEntry } from '@shared/types'
 import {
+  appWorkParamsFor,
   effectiveThemeParameterValue,
   parameterStorageScope,
   sortThemeParameterScopes,
@@ -57,14 +58,17 @@ export function packParameterProps(
   const layers = new Set(declared.map(parameterStorageScope))
   const layer: ParameterLayer =
     options.layer ?? (app && layers.size === 1 && layers.has('app') ? 'app' : 'launcher')
-  const params = declared.filter(parameter => parameterStorageScope(parameter) === layer)
   const own = layer === 'app' ? app?.themeWorkParams : undefined
   const effective = options.effective ?? saved
-  const inheritedBase = layer === 'app' && own ? { ...effective, ...own } : effective
+  const inheritedBase = appWorkParamsFor(pack, effective, app?.themeWorkParams)
   const values: Props['values'] = {}
   const inherited: Props['values'] = {}
-  for (const parameter of params) {
+  for (const parameter of declared) {
     const key = themeParameterKey(pack.manifest.id, scope, parameter.id)
+    if (parameterStorageScope(parameter) !== layer) {
+      inherited[parameter.id] = effectiveThemeParameterValue(pack, parameter, inheritedBase)
+      continue
+    }
     const explicit = layer === 'app' ? own?.[key] : saved[key]
     // Only parameters without an explicit value at this layer inherit. A global
     // value is already shown by `values`, so reporting it as inherited would
@@ -118,9 +122,9 @@ export function PackParameterSections({
     return props.hidden ? null : <ThemeParameterSettings key={[app?.id, scope].join('/')} {...props}/>
   })}</>
 }
-export default function ThemeParameterSettings({ pack, scope, values, inherited, onChange, hidden, exclude }: Props) {
+export default function ThemeParameterSettings({ pack, scope, values, inherited, onChange, hidden, exclude, layer }: Props) {
   const declared = pack.parameters.filter((p) => p.scope === scope)
-  const params = declared.filter((p) => !exclude?.has(p.id))
+  const params = declared.filter((p) => !exclude?.has(p.id) && (!layer || parameterStorageScope(p) === layer))
   const [color, setColor] = useState(''),
     [draft, setDraft] = useState<Record<string, ThemeParamValue>>({})
   const gesture = useRef<{
@@ -133,10 +137,10 @@ export default function ThemeParameterSettings({ pack, scope, values, inherited,
   // Stored values that no longer fit the declared range/options fall back too.
   const value = (id: string) => {
     const parameter = declared.find((p) => p.id === id)
-    const saved = draft[id] ?? values[id] ?? inherited?.[id]
-    return parameter && saved !== undefined && validThemeParameterValue(parameter, saved)
-      ? saved
-      : parameter?.default
+    if (!parameter) return undefined
+    const saved = draft[id] ?? values[id]
+    if (validThemeParameterValue(parameter, saved)) return saved
+    return inherited?.[id] ?? parameter.default
   }
   const clamp = (p: ThemeParameter, v: number) =>
     Number(
@@ -227,7 +231,7 @@ export default function ThemeParameterSettings({ pack, scope, values, inherited,
     const dimension = { x: control.width, y: control.height }
     const coord = (v: string | number | undefined, size: number) => {
       if (typeof v !== 'string') return v ?? 0
-      const p = params.find((item) => item.id === v)!
+      const p = declared.find((item) => item.id === v)!
       return ((Number(value(v)) - p.min!) / (p.max! - p.min!)) * size
     }
     const paint = (v: string | undefined) => (typeof value(v ?? '') === 'string' ? String(value(v!)) : v)
@@ -279,7 +283,8 @@ export default function ThemeParameterSettings({ pack, scope, values, inherited,
         const id = active.handle[axis],
           size = dimension[axis]
         if (typeof id !== 'string') continue
-        const p = params.find((v) => v.id === id)!
+        const p = params.find((v) => v.id === id)
+        if (!p) continue
         active.patch[id] = clamp(p, p.min! + ((p.max! - p.min!) * point[axis]) / size)
       }
       setDraft({ ...active.patch })
@@ -304,7 +309,7 @@ export default function ThemeParameterSettings({ pack, scope, values, inherited,
         }}
       >
         {layers}
-        {control.handles.map((h) => (
+        {control.handles.filter(h => params.some(p => p.id === h.x || p.id === h.y)).map((h) => (
           <circle
             key={h.id}
             tabIndex={0}
@@ -326,9 +331,10 @@ export default function ThemeParameterSettings({ pack, scope, values, inherited,
               if (!horizontal && !vertical) return
               const id = horizontal ? h.x : h.y
               if (typeof id !== 'string') return
+              const p = params.find((v) => v.id === id)
+              if (!p) return
               event.preventDefault()
-              const p = params.find((v) => v.id === id)!,
-                direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
+              const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
               void onChange({ [id]: clamp(p, Number(value(id)) + (p.step ?? 1) * direction) })
             }}
           >

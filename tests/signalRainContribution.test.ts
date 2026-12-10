@@ -65,10 +65,10 @@ describe('signal pack scene-atmosphere contribution', () => {
 
   it('strips the left edge from the homepage and game-bar containers only', () => {
     const optics = readFileSync('src/renderer/src/theme/signalOptics.css', 'utf8')
-    expect(optics).toContain("[data-kl-area='page.home']")
-    expect(optics).toContain("[data-kl-area='gamesBar']")
-    expect(optics).toContain("data-theme-pkg='creators.signal-deck'")
-    expect(optics).toContain('background-image: none !important')
+    const { targets } = JSON.parse(readFileSync(resolve(source, 'areas/targets.json'), 'utf8'))
+    expect(Object.entries(targets).filter(([, recipe]) => (recipe as { ornament?: string }).ornament === 'hidden').map(([key]) => key))
+      .toEqual(['page.home', 'gamesBar'])
+    expect(optics).toContain("data-kl-ornament='hidden'")
     expect(optics).toMatch(/\[data-kl-optical\]\[data-kl-area='navSelected'\]/)
   })
 })

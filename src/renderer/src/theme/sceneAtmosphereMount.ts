@@ -1,19 +1,19 @@
 import type { SceneAtmosphereOption } from '@shared/sceneAtmosphere'
-import { OFFICIAL_SIGNAL_DECK } from '@shared/officialExtensions'
 import { ambienceSurface } from './ambient'
+export { hostBrandColor as hostSceneBrand } from './paletteTokens'
 
 const BRAND_COLOR = /^#[\da-f]{6}$/i
 const validBrand = (value: string | null | undefined): value is string =>
   typeof value === 'string' && BRAND_COLOR.test(value)
 
-/** Signal Deck's digital rain is the only scene contribution that is brand-driven. */
+/** Digital fields can opt into the current application's accent. */
 export function isBrandDrivenScene(option: SceneAtmosphereOption): boolean {
-  return option.id === OFFICIAL_SIGNAL_DECK && option.recipe?.kind === 'digital'
+  return option.pack?.manifest.accentSource === 'app' && option.recipe?.kind === 'digital'
 }
 
 /**
  * The application's explicit or wallpaper-extracted theme colour owns the
- * Signal Deck scene rain. Other contributions keep their authored colour, and
+ * opted-in scene rain. Other contributions keep their authored colour, and
  * host snow is never retinted.
  */
 export function sceneAtmosphereBrandColor(
@@ -25,23 +25,9 @@ export function sceneAtmosphereBrandColor(
 }
 
 /**
- * The brand already painted by the host for the current theme. Prefer the app
- * host (`.app`), where the theme palette scopes `--brand`, and fall back to the
- * document root. The stylesheet owns the native default (#3778e5), so this does
- * not hard-code a package fallback. Mirrors packRuntime's hostBrandColor while
- * retaining the palette-scoped brand.
- */
-export function hostSceneBrand(): string | undefined {
-  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return undefined
-  const host = document.querySelector?.('.app') ?? document.documentElement
-  const value = getComputedStyle(host).getPropertyValue('--brand').trim()
-  return validBrand(value) ? value : undefined
-}
-
-/**
  * Resolve one mounted scene colour: an explicit/auto app colour wins, otherwise
  * the current host brand (global theme palette or the centralized CSS default).
- * Both candidates are validated and only Signal Deck's digital rain is touched.
+ * Both candidates are validated before use by a digital field.
  */
 export function resolveSceneAtmosphereColor(
   option: SceneAtmosphereOption,

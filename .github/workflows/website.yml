@@ -33,6 +33,8 @@ jobs:
         run: node website/tools/build.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - name: Check guide links and downloadable examples
+        run: node --test website/tools/site.test.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

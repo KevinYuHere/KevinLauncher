@@ -1,55 +1,56 @@
-# 场景氛围、交互、转场与 HUD
+# 场景氛围、指针反馈、转场与 HUD
 
-## 启动器级场景氛围
+## 给氛围起一个用户能找到的名字
 
-「启动器外观」提供唯一的「场景氛围」下拉，默认「无」。内置项是「下雪」：它由启动器宿主绘制，保留原凛冬的飘雪粒子与动态顶边积雪，但不依赖霜冕主题、材质、HUD 或启动转场。切换主题或应用都不会改变这个选择。
+打开 `examples/creators.tidewatch/` 的副本，更换清单中的 `id` 和 `name`，例如 `lin.tide` 和「我的海图」。在 `ambience/tide.json` 的对象里加上 `"name": "岸边萤火"` 并保存。预览开发目录，在「启动器外观 → 场景氛围」选「岸边萤火」。调高同一文件的 `density`，回到启动器观察粒子数量。
 
-扩展包可以在 manifest 的 capabilities 与 works 中声明 `ambience`，并在 `ambience/<id>.json` 放恰好一份配方。选中扩展后，下拉会多出该作品提供的选项；停用或卸载时选项消失，已保存的值不会被改写，重新启用后恢复。配方可用 `name` 指定下拉显示名（1–24 个字符）；省略时按 `kind` 显示通用名称。数据骇客贡献「码雨」，使用 `kind: "digital"` 并声明 `"name": "码雨"`。
+一个扩展包最多定义一种场景氛围。除了萤火，还支持雪、花瓣、雨、星光、落叶和数字字符。场景氛围由整个启动器共用。数据骇客的「码雨」用 `kind: "digital"`，还可用 `field` 选择 `drops`、`dots` 或 `scanlines`。[萤火配方](../assets/downloads/examples/creators.tidewatch/ambience/tide.json) · [码雨配方](../assets/downloads/creators.signal-deck/ambience/carrier.json)
+
+## 分别预览点击、长按和松开
+
+1. 在「我的海图」副本中，把 `effects/click.json` 的 `color` 改为 `"#FFAA44"`。保留示例的 `"kind": "ring"`。长按由同目录的 `hold.json` 控制。
+2. 在「启动器外观 → 点击与长按特效」选择「我的海图」。点「预览点击」看橙色圆环，点「预览长按」看另一套按住和松开反馈。
+3. 想让字符持续变化，可从数据骇客的两份文件查看 `kind: "glyphs"` 和 `glyphLayout: "rain"`。在长按配方里用 `releaseLayout` 控制松手轨迹。自定义字符集 `alphabet` 可填 2–16 个英文字母或数字，至少含两种字符。[数据骇客点击](../assets/downloads/creators.signal-deck/effects/click.json) · [数据骇客长按](../assets/downloads/creators.signal-deck/effects/hold.json)
+
+## 让启动动画向上扫过
+
+把「我的海图」副本的 `effects/launchTransition.json` 整个替换成下面的内容。示例清单已经声明 `transitions`。
 
 ```json
-{"kind":"snow","density":80,"wind":0.4,"mouse":true,"accumulation":"off","thickness":0,"seconds":32,"sprite":"assets/flake.svg"}
+{
+  "runtime": "rain-sweep",
+  "direction": "up",
+  "sweepMs": 800
+}
 ```
 
-density 控制粒子数量（0–300），wind 控制水平漂移（−3 到 3）。depth 可设置一至三层的相对粒子数。accumulation 可选 dynamic、static 或 off。thickness 是积雪最大厚度（0–14 px），seconds 是积聚时间（4–150 秒）。启用鼠标交互后从卡片上缘划过可拂落积雪。
+为当前应用打开「应用外观 → 启动特效」，选「我的海图」并点「预览」。码雨会从下向上扫过。这个变动只作用于启动。切页仍由 `effects/pageTransition.json` 控制。两种文件都可用 `rain-sweep` 的四个方向。也可以用 `template` 选 `fade`、`bloom`、`ripple`，或用 `shader` 指定包内片元。选择 `rain-sweep` 时只写该运行方式支持的字段。
 
-数字氛围可以配置 `digitalRows`（每列 1 到 8 行）和六位十六进制 `color`。使用 `field` 切换 `drops`（运动粒子）、`dots`（静态点阵）和 `scanlines`（静态横线）。静态背景只在尺寸或画面发生变化时重绘。三个字段都可绑定到已有环境参数控件。
+启动转场还可选 `freeze-shatter` 或 `screen-pass`。后者捕获启动器窗口画面，例如用 `{"runtime":"screen-pass","screenPass":"sobel"}` 提取画面边缘。预览动效时，请同时检查系统「减少动态效果」设置。
 
-## 交互与转场
+## 把自己的皮肤加进 HUD 列表
 
-| 触发时机 | 配方 |
+| 示例文件（从潮汐观测站包根开始） | 用户最终看到什么 |
 | --- | --- |
-| 点击 | `effects/click.json` |
-| 长按 | `effects/hold.json` |
-| 长按后松开 | `effects/hold.json` 中的释放样式 |
-| 切换页面 | `effects/pageTransition.json` |
-| 启动应用 | `effects/launchTransition.json` |
+| `modules/chartHud.json` | 模块声明 `hud.skin` 插槽，`entry.label` 为下拉选项「海图浮标皮肤」，`render.recipe` 指向皮肤文件 |
+| `hud/skin.json` | 海图配色、切角和浮标图案。示例的 `standardControls` 同时开放背景、边框和圆角 |
+| `parameters.json` | 作用域 `hud` 中的「HUD 切角」绑定 `hud.cut`，皮肤选中后可在当前应用的 HUD 设置里调节 |
 
-点击和长按各有一份配方，用户通过同一项设置选择作品。每份配方可选择 frost、ring 或 spark，设置 color、count、trail，也可引用包内 SVG。切页支持 fade、bloom、ripple 或自定义片元；启动转场还可以选择 `"runtime": "freeze-shatter"`，把点击按钮作为几何中心，先冻结当前窗口画面再按连续碎面裂开。`freezeMs`、`shatterMs` 分别控制冻结与碎裂时长，`shards` 是碎面预算，`tint` 是深冰色；此时可选的自定义片元只负责冻结阶段的霜层，仍可读取 u_origin 和 u_progress。sweepMs 是整个转场的总时长。
+启用官方 KEVIN HUD 和「我的海图」扩展，选中一款应用，进入「高级功能 → 模块管理 → KEVIN HUD」。在「HUD 皮肤」选「海图浮标皮肤」，点「预览 HUD」，调节「HUD 切角」观察边缘。同一作品可以用 `entry.variants` 提供多个命名选项，数据骇客的码雨和发光条就是这样声明的。[海图换肤模块](../assets/downloads/examples/creators.tidewatch/modules/chartHud.json) · [海图皮肤](../assets/downloads/examples/creators.tidewatch/hud/skin.json) · [多皮肤示例](../assets/downloads/creators.signal-deck/modules/receiver.json)
 
-当前窗口也可使用宿主提供的截屏转场。在 `effects/launchTransition.json` 写入 `{"runtime":"screen-pass","screenPass":"sobel"}`。宿主在绘制转场前捕获一次启动器窗口。可选 `siphon`（1050 毫秒，切片收束为光纤）、`sobel`（950 毫秒，从实景提取边缘并叠加字符瀑布）、`prism`（1100 毫秒，沿斜向光缝扭转画面）。在 `transition.launch` 作用域使用枚举绑定 `{"to":"transition","property":"screenPass"}` 可按应用切换方案。开启减少动态效果时直接启动。
+皮肤还可用 `facets` 声明最多 12 个折射面。每面用 3–6 个归一化顶点描述轮廓，`offset` 两轴各为 −8 到 8 个逻辑像素。Windows 局部放大镜不可用时，皮肤仍显示基础透明表面。
 
-宿主还提供不截屏的共享码雨扫过运行时：`{"runtime":"rain-sweep","direction":"right","sweepMs":520}`。它使用与游戏栏展开相同的 11 像素前景码雨和 62% 行走带，支持 `right`、`left`、`up`、`down` 四个方向；切页默认 `right`，启动默认 `down`。带沿运动轴从边缘自然进入、两端亮度归零，前沿短羽化、后沿长羽化。启动与切页各自独立：在 `transition.page` 声明方向枚举时按启动器保存，在 `transition.launch` 声明时按应用保存；两者都用 `{"to":"effect","property":"direction"}` 绑定，互不覆盖。第三方仍可继续使用上面的 `screen-pass`。
+## 氛围和动效字段速查
 
-## 会逐字变化的指针反馈
-
-在 `effects/click.json` 或 `effects/hold.json` 使用 `"kind": "glyphs"`。每次点击保存自己的屏幕坐标和起始时间，短按离开后字串仍会继续更新。持续按住 300 毫秒进入长按形态，松开时从释放位置播放收尾。可选参数如下。
-
-| 配方字段 | 可用值或范围 |
+| 配方与字段 | 可用值与作用 |
 | --- | --- |
-| `alphabet` | 2–16 个英文字母或数字，至少两种不同字符，默认 `01` |
-| `glyphLayout` | 汇聚 `converge`、双向 `duplex`、分支 `branch`、环绕 `orbit`、双轨 `rails`、堆栈 `stack` |
-| `releaseLayout` | 收束 `collapse`、回波 `echo`、散射 `scatter`，适用于长按 |
-| `glyphLength` | 每串 3–12 个字符 |
-| `glyphStepMs` | 逐字刷新间隔，35–140 毫秒 |
+| 氛围 `density`、`depth`、`wind` | 粒子密度 0–300。`depth` 给 1–3 层填写相对权重，每项 0–100，至少一项大于零。水平风力 −3 到 3 |
+| 氛围 `accumulation`、`thickness`、`seconds` | 堆积方式 dynamic、static、off。最大厚度 0–14 像素。积聚时间 4–150 秒。用 `mouse` 控制指针互动 |
+| 数字氛围 `digitalRows`、`field`、`color` | 每列 1–8 行。drops 表示运动粒子，dots 和 scanlines 分别为静态点阵和横线。颜色示例为 `#17468C` |
+| 指针 `kind`、`count`、`trail` | 样式可选 frost、ring、spark、glyphs，数量 1–40，拖尾用布尔值。引用 SVG 时，`tintSvg: true` 可用配方色给图案着色 |
+| 字符 `glyphLayout`、`releaseLayout` | 出现轨迹可选 converge、duplex、branch、orbit、rails、stack、rain。松开轨迹可选 collapse、echo、scatter、rain |
+| 字符 `glyphLength`、`glyphStepMs` | 每串 3–12 个字符，逐字刷新间隔 35–140 毫秒。字表和刷新间隔用于可配置的字符轨迹，内置码雨另有自己的绘制节奏 |
+| 转场 `sweepMs`、`direction` | 总时长 100–3500 毫秒。`rain-sweep` 的方向可选 left、right、up、down |
+| 启动 `freeze-shatter` | `freezeMs` 120–1800 毫秒，`shatterMs` 160–2400 毫秒，`shards` 16–160 个碎面。可用 `tint` 设染色 |
 
-主题包可以把上述轨迹绑定到 `effect.click` 或 `effect.hold` 的枚举参数，把字长和刷新速度绑定到数值参数。用户在「启动器外观」调整后，点击、长按和松开反馈及其参数对整个启动器生效。长按预览会连续演示按住和释放。减少动态效果时关闭指针反馈。
-
-## 为 HUD 声明自己的设置
-
-在 `modules/` 声明一个接入 `hud.skin` 的模块，由作者指定换肤入口的标题、开关或按钮、皮肤配方以及所需的环境效果。在 `hud/skin.json` 描述皮肤，在 `parameters.json` 的 `hud` 作用域声明它开放的设置。运行时使用当前应用选择的皮肤和参数。数据骇客提供码雨与发光条两种皮肤，潮汐观测站使用按钮和海图图案。切换启动器主题会保留 HUD 选择。[数据骇客换肤模块](../assets/downloads/creators.signal-deck/modules/receiver.json) · [海图换肤模块](../assets/downloads/examples/creators.tidewatch/modules/chartHud.json)
-
-要给用户完整的渐变编辑器，可在 `hud/skin.json` 加入 `"standardControls": ["background"]`。还可组合 `border`（描边）和 `radius`（圆角）。这些控件与同一皮肤的自定义参数一起显示。
-
-Windows HUD 可在皮肤配方的 `facets` 中声明最多十二个折射面。每个面的 `points` 含三至六个顶点，坐标为相对 HUD 左上角的 0–1 数值。两项 `offset` 指定水平和垂直取样偏移，每轴范围为 −8 至 8 个逻辑像素。未覆盖区域保持透明。系统局部放大镜从每个切面下方绘制偏移后的背景，并过滤 HUD 与折射窗自身。皮肤停用、退出及背景透明度为零时关闭折射窗。系统无法建立折射窗时继续显示皮肤透明面。[Windows 局部放大镜](https://learn.microsoft.com/windows/win32/winauto/magapi/magapi-intro)
-
-[码雨配方](../assets/downloads/creators.signal-deck/ambience/carrier.json) · [点击反馈](../assets/downloads/creators.signal-deck/effects/click.json) · [HUD 皮肤](../assets/downloads/creators.signal-deck/hud/skin.json)
+例如，把 `ambience/tide.json` 的 `depth` 设为 `[2, 1]`，让远近两层按 2∶1 分配粒子。若想从实际参数看如何独立编辑两种转场方向，可对照同一份参数清单里的 `transition.page` 和 `transition.launch`。[数据骇客参数](../assets/downloads/creators.signal-deck/parameters.json) · [切页转场](../assets/downloads/creators.signal-deck/effects/pageTransition.json) · [启动转场](../assets/downloads/creators.signal-deck/effects/launchTransition.json)

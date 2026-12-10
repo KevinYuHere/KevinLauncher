@@ -5,6 +5,7 @@ import { basename, extname, join } from 'node:path'
 import { zipSync } from 'fflate'
 import {
   EMPTY_THEME_CHOICE,
+  THEME_VISUAL_PROTOCOL_VERSION,
   themeParameterKey,
   type ThemeChoice,
   type ThemeChoiceEdit,
@@ -22,6 +23,7 @@ import { PlayTimeStore } from './playTimeStore'
 import { writeFileAtomic } from './atomicFile'
 import { openJsonStore } from './jsonStore'
 import { currentAppVersion } from './appVersion'
+import { compareVersions } from '@shared/version'
 import { readThemeArchive } from './settingsBackupArchive'
 import { compileTheme, safeThemePath } from './themePackage'
 import { runPowerShell } from './powershell'
@@ -62,8 +64,14 @@ export function serialTheme<T>(action: () => Promise<T>) {
   )
   return result
 }
-function load(files: Map<string, Buffer>): Loaded {
-  return { files, pack: compileTheme(files, currentAppVersion(),randomUUID()) }
+function load(files: Map<string, Buffer>, version = currentAppVersion()): Loaded {
+  return { files, pack: compileTheme(files, version, randomUUID()) }
+}
+/** Protocol present in this payload even when its checkout or local build carries an older product version. */
+function payloadThemeVersion() {
+  const version = currentAppVersion()
+  const protocol = THEME_VISUAL_PROTOCOL_VERSION
+  return compareVersions(version, protocol) < 0 ? protocol : version
 }
 async function readPack(path: string) {
   const stat = await fs.lstat(path)
@@ -81,7 +89,7 @@ async function builtIn(id: string, path: string) {
   let pending = bundled.get(id)
   if (!pending) {
     pending = readThemeArchive(path).then(files => {
-      const item = load(files)
+      const item = load(files, payloadThemeVersion())
       if (item.pack.manifest.id !== id) throw Error('随包扩展标识与发行资源不匹配：' + id)
       if (id === OFFICIAL_KEVIN_HUD && item.pack.manifest.hostModule !== 'kevinHud') throw Error('KEVIN HUD 缺少宿主模块声明')
       item.pack.source = 'bundled'
@@ -481,12 +489,11 @@ export async function developTheme(folder: string, notify: () => void) {
       }
     }
     await walk(folder, '')
-    return load(files)
+    return load(files, app.isPackaged ? currentAppVersion() : payloadThemeVersion())
   }
   const loaded = await loadFolder(),
     id = loaded.pack.manifest.id
   if (isReservedPackId(id)) throw Error('请为开发中的扩展包选择自己的标识')
-  development.get(id)?.close()
   let version = 0,
     timer: ReturnType<typeof setTimeout> | undefined
   const watcher = watch(folder, { recursive: true }, () => {
@@ -510,9 +517,12 @@ export async function developTheme(folder: string, notify: () => void) {
     }, 80)
   })
   watcher.on('error', (error) => {
+    if (development.get(id)?.watcher !== watcher) return
     messages.set(id, String(error))
     notify()
   })
+  // Keep the previous folder live until the replacement watcher is ready.
+  development.get(id)?.close()
   development.set(id, {
     loaded,
     watcher,
@@ -522,6 +532,7 @@ export async function developTheme(folder: string, notify: () => void) {
       clearTimeout(timer)
     }
   })
+  messages.delete(id)
   return snapshot()
 }
 function isMediaComponent(name: string) {

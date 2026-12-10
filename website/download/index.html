@@ -16,9 +16,9 @@
     <meta content="630" property="og:image:height" />
     <meta content="summary_large_image" name="twitter:card" />
     <link href="../assets/icon.png" rel="icon" />
-    <script src="../assets/theme.js?v=3"></script>
-    <link href="../assets/site.css?v=3" rel="stylesheet" />
-    <link href="../assets/layout.css?v=3" rel="stylesheet" />
+    <script src="../assets/theme.js"></script>
+    <link href="../assets/site.css" rel="stylesheet" />
+    <link href="../assets/layout.css" rel="stylesheet" />
   </head>
   <body data-page="download">
     <a class="skip" href="#main">跳到正文</a>
@@ -36,14 +36,14 @@
             <button
               aria-controls="theme-panel"
               aria-expanded="false"
-              aria-label="体验主题"
+              aria-label="切换网站主题"
               class="iconbtn"
               id="theme-toggle"
               title="切换网站主题"
             >
               <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#palette"></use></svg>
             </button>
-            <div class="popover" hidden="" id="theme-panel">
+            <div aria-label="网站主题" role="group" class="popover" hidden="" id="theme-panel">
               <span>网站主题</span><button data-theme-choice="hacker"><i></i>数据骇客</button
               ><button data-theme-choice="light"><i></i>浅色霜白</button>
             </div>
@@ -51,7 +51,7 @@
           <a aria-label="GitHub 仓库" class="gh-link" href="https://github.com/KevinYuHere/KevinLauncher"
             ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#github"></use></svg
             ><span data-stars=""></span></a
-          ><a class="btn nav-download" href="../download/"
+          ><a aria-current="page" class="btn nav-download" href="../download/"
             ><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#download"></use></svg>下载</a
           ><button
             aria-controls="nav-mobile"
@@ -72,25 +72,23 @@
     </header>
     <main id="main" tabindex="-1">
       <header class="page-head wrap">
-        <h1>下载中心</h1>
-        <p>从 GitHub Releases 读取 Windows 安装程序。正式版卡片跟随最新稳定发行，发布后自动显示新的版本号。</p>
+        <h1>下载 KevinLauncher</h1>
+        <p class="info-line"><svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#windows"></use></svg>
+          适用于 Windows 10 / 11 · x64
+        </p>
       </header>
       <section class="wrap">
         <div aria-live="polite" class="release-grid" id="releases"><p>正在读取发行信息…</p></div>
         <noscript
           ><a href="https://github.com/KevinYuHere/KevinLauncher/releases">查看 GitHub Releases</a></noscript
         >
-        <div class="info-line">
-          <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#windows"></use></svg> Windows 10
-          / 11 · x64
-        </div>
-        <p class="sdk-note">
-          正式版只接收版本号更高的正式版；测试版通道可以同时收到更高的正式版和测试版，切换后不会自动降级。
-        </p>
       </section>
       <section class="section wrap">
         <div class="section-top">
           <div><h2>安装与数据迁移</h2></div>
+          <a class="text-link" href="../docs/?doc=01-install">完整安装指南
+            <svg aria-hidden="true" class="icon"><use href="../assets/icons.svg#arrow"></use></svg>
+          </a>
         </div>
         <div class="steps">
           <article>
@@ -130,7 +128,7 @@
         </div>
       </div>
     </footer>
-    <script src="../assets/site.js?v=3" type="module"></script>
-    <script src="../assets/download.js?v=3" type="module"></script>
+    <script src="../assets/site.js" type="module"></script>
+    <script src="../assets/download.js" type="module"></script>
   </body>
 </html>

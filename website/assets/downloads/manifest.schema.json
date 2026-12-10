@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "KevinLauncher 主题清单",
+  "title": "KevinLauncher 扩展包清单",
   "type": "object",
   "required": [
     "schemaVersion",
@@ -35,7 +35,8 @@
     },
     "description": {
       "type": "string",
-      "maxLength": 300
+      "maxLength": 300,
+      "pattern": "^$|\\S"
     },
     "version": {
       "$ref": "#/$defs/version"
@@ -46,12 +47,16 @@
     "preview": {
       "type": "string",
       "maxLength": 180,
-      "pattern": "^(preview\\.png|assets/[\\w./-]+\\.(png|jpg|jpeg|webp|svg))$"
+      "pattern": "^(?:preview\\.png|(?:locales|materials|areas|ambience|effects|hud|assets|modules|pages|patches)/(?:[\\w.-]*[\\w-]/)*[\\w.-]+\\.(?:png|jpe?g|webp|svg))$"
     },
     "works": {
       "type": "array",
       "uniqueItems": true,
       "items": {"enum": ["theme", "materials", "ambience", "click", "pageTransition", "launchTransition"]}
+    },
+    "accentSource": {
+      "const": "app",
+      "description": "用当前应用的主题色绘制支持配色的动效。"
     },
     "hostModule": {
       "const": "kevinHud",
@@ -70,7 +75,8 @@
           "parameters",
           "modules",
           "pages",
-          "patches"
+          "patches",
+          "gameProfiles"
         ]
       }
     }

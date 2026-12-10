@@ -16,12 +16,13 @@ import {
   type ThemePack
 } from '@shared/themePack'
 import { isMediaFilename } from '@shared/mediaReferences'
+import { compileGameProfile } from '@shared/extensionGames'
 import { scopedThemeCss, cleanThemeSvg, checkThemeShader } from './themeSanitize'
 import { OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD } from '@shared/officialExtensions'
 import type { ClassicCatalog, ClassicWork } from '@shared/classicAppearance'
 import type { ThemeWorkSlot } from '@shared/themePack'
 
-const caps: ThemeCapability[] = ['materials', 'areas', 'ambience', 'effects', 'transitions', 'hud','modules','pages','patches','parameters']
+const caps: ThemeCapability[] = ['materials', 'areas', 'ambience', 'effects', 'transitions', 'hud','modules','pages','patches','parameters','gameProfiles']
 import { semanticTarget, themeId } from '@shared/themeChoice'
 import { GLYPH_LAYOUTS, GLYPH_RELEASES, type ThemeEffect } from '@shared/themePack'
 const obj = (value: unknown): value is Record<string, unknown> =>
@@ -73,7 +74,7 @@ export function safeThemePath(name: string) {
   return (
     name.length <= 180 &&
     name.split('/').every((s) => s !== '.' && s !== '..' && isMediaFilename(s)) &&
-    (/^(manifest|tokens|parameters)\.json$|^preview\.png$/.test(name) ||
+    (/^(manifest|tokens|parameters)\.json$|^preview\.png$|^games\/[a-z][a-z0-9-]{0,39}\.json$/.test(name) ||
       /^(locales|materials|areas|ambience|effects|hud|assets|modules|pages|patches)\/[a-zA-Z\d_./-]+\.(json|css|svg|frag|png|jpg|jpeg|webp)$/.test(
         name
       ))
@@ -140,7 +141,9 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
   const json = (name: string): Record<string, unknown> => {
     const data = files.get(name)
     if (!data) throw Error('主题缺少 ' + name)
-    const parsed = JSON.parse(source.decode(data))
+    let parsed: unknown
+    try { parsed = JSON.parse(source.decode(data)) }
+    catch (error) { throw Error(name + ' 的 UTF-8 或 JSON 格式无效：' + (error instanceof Error ? error.message : String(error))) }
     if (!obj(parsed)) throw Error('扩展文件格式错误：' + name)
     return parsed
   }
@@ -179,6 +182,7 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
       name: label(doc.name),
       author: label(doc.author),
       license: label(doc.license),
+      accentSource: optionalEnum(doc.accentSource, ['app'] as const),
       description: doc.description ? label(doc.description, 300) : undefined,
       preview: asset(doc.preview, image),
       capabilities: [...new Set(doc.capabilities)],
@@ -209,6 +213,7 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
         'description',
         'preview',
         'capabilities',
+        'accentSource',
         'hostModule',
         'works',
         '$schema'
@@ -245,21 +250,26 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
       shader: asset(v.shader, /\.frag$/)
     }
   }
-  for (const [name, data] of files) {
+  function compileResource(name: string, data: Buffer) {
     const ext = extname(name)
     // This host stylesheet is used only from the application-bundled archive.
-    if (id === OFFICIAL_CLASSICS && name === 'areas/classics.css') continue
+    if (id === OFFICIAL_CLASSICS && name === 'areas/classics.css') return
     if (id === OFFICIAL_CLASSICS && name === 'areas/classics.json') {
       result.classics = compileClassics(json(name), files.get('areas/classics.css'))
-      continue
+      return
     }
     if (ext === '.css') result.css[name] = scopedThemeCss(source.decode(data), id, cssAssets, warn,assetRevision)
     if (ext === '.svg')
       result.svg[name] = cleanThemeSvg(source.decode(data), id + '-' + result.assetNames.indexOf(name), warn)
     if (ext === '.frag') result.shaders[name] = checkThemeShader(source.decode(data))
-    if (ext !== '.json' || name === 'manifest.json') continue
+    if (ext !== '.json' || name === 'manifest.json') return
     const value = json(name)
-    if (name === 'tokens.json') {
+    if (name.startsWith('games/')) {
+      const key = posix.basename(name, '.json')
+      const profiles = result.gameProfiles ??= {}
+      if (!semanticTarget(key) || Object.keys(profiles).length >= 16) throw Error('游戏适配标识无效或超过 16 个')
+      profiles[key] = compileGameProfile(value)
+    } else if (name === 'tokens.json') {
       if(obj(value.design)){
         const {shadow,easing,font}=value.design
         result.design={
@@ -313,7 +323,16 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
       if(!obj(targets)) throw Error('语义区域清单无效')
       for(const [target,entry] of Object.entries(targets)) {
         if(!semanticTarget(target)||!obj(entry)||Object.hasOwn(result.areas,target)) throw Error('主题区域无效或重复：'+target)
-        result.areas[target]=recipe(entry)
+        if (entry.hoverMotion !== undefined && target !== 'launchButton')
+          throw Error('hoverMotion 仅用于 launchButton')
+        if (entry.toggleMotion !== undefined && target !== 'gamesBar')
+          throw Error('toggleMotion 仅用于 gamesBar')
+        result.areas[target] = {
+          ...recipe(entry),
+          hoverMotion: optionalEnum(entry.hoverMotion, ['rain'] as const),
+          toggleMotion: optionalEnum(entry.toggleMotion, ['rain-sweep', 'none'] as const),
+          ornament: optionalEnum(entry.ornament, ['hidden'] as const)
+        }
       }
     } else if(name==='parameters.json') result.parameters=compileThemeParameters(value,names)
     else if(/^(modules|pages|patches)\//.test(name)) {
@@ -388,7 +407,7 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
           direction: direction ?? (page ? 'right' : 'down'),
           sweepMs: bounded(value.sweepMs, 100, 3500, page ? 720 : 1150)
         }
-        continue
+        return
       }
       if (value.runtime === 'screen-pass') {
         if (name !== 'effects/launchTransition.json' || !isScreenPass(value.screenPass) ||
@@ -396,7 +415,7 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
         result.launchTransition = {runtime: 'screen-pass', screenPass: value.screenPass,
           sweepMs: bounded(value.sweepMs, 100, 3500, SCREEN_PASS_MS[value.screenPass]),
           ...(hex(value.tint) ? {tint: value.tint} : {})}
-        continue
+        return
       }
       const freezeShatter = value.runtime !== undefined
       if (freezeShatter && value.runtime !== 'freeze-shatter') throw Error('转场运行时无效')
@@ -434,6 +453,26 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
       result[name === 'effects/pageTransition.json' ? 'pageTransition' : 'launchTransition']=transition
     } else if (name === 'hud/skin.json') {
       result.hud = recipe(value)
+      result.hud.decoration = optionalEnum(value.decoration, ['rain', 'edge-glow'] as const)
+      result.hud.visibilityMotion = optionalEnum(value.visibilityMotion, ['rain-sweep'] as const)
+      result.hud.handoverMotion = optionalEnum(value.handoverMotion, ['wipe', 'fade', 'none'] as const)
+      result.hud.cornerStyle = optionalEnum(value.cornerStyle, ['square'] as const)
+      if (value.phases !== undefined) {
+        if (!obj(value.phases) || Object.keys(value.phases).some(key => key !== 'announce' && key !== 'monitor'))
+          throw Error('HUD 状态只能使用 announce 和 monitor')
+        result.hud.phases = {}
+        for (const phase of ['announce', 'monitor'] as const) {
+          const art = value.phases[phase]
+          if (art === undefined) continue
+          if (!obj(art) || Object.keys(art).some(key => !['css','svg','decoration'].includes(key)))
+            throw Error('HUD 状态装饰无效：' + phase)
+          result.hud.phases[phase] = {
+            css: asset(art.css, /\.css$/),
+            svg: asset(art.svg, /\.svg$/),
+            decoration: optionalEnum(art.decoration, ['rain', 'edge-glow', 'none'] as const)
+          }
+        }
+      }
       result.hud.direction = optionalEnum(value.direction, ['left', 'right'] as const)
       result.hud.edge = optionalEnum(value.edge, ['top', 'right', 'bottom', 'left'] as const)
       result.hud.glyphFlow = optionalEnum(value.glyphFlow, ['rain'] as const)
@@ -457,6 +496,13 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
       }
     }
   }
+  for (const [name, data] of files) {
+    try { compileResource(name, data) }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw Error(detail.includes(name) ? detail : name + '：' + detail)
+    }
+  }
   for(const page of Object.values(result.pages)) for(const id of page.modules)
     if(!Object.hasOwn(result.modules,id)) throw Error('页面引用了不存在的模块：'+id)
   for (const patch of Object.values(result.patches)) {
@@ -476,6 +522,7 @@ export function compileTheme(files: Map<string, Buffer>, launcherVersion: string
   }
   const declared = new Set(result.manifest.capabilities)
   const features: Record<ThemeCapability, boolean> = {
+    gameProfiles: !!result.gameProfiles,
     materials: !!result.classics?.materials.length || Object.keys(result.materials).length > 0,
     areas: !!result.classics?.themes.length || Object.keys(result.areas).length > 0,
     ambience: !!result.ambience,

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { NtExecutable, NtExecutableResource, Resource } from 'resedit'
 import windowsExecutable from './windows-executable.js'
 import { verifyWallpaperHost } from './verify-wallpaper-host.mjs'
@@ -73,7 +73,7 @@ async function bundleFiles(payload) {
       if (entry.isDirectory()) continue
       assert.ok(entry.isFile(), entry.name)
       const file = join(entry.parentPath, entry.name)
-      const name = file.slice(out.length + 1)
+      const name = relative(out, file).split(sep).join('/')
       const bytes = await readFile(file)
       if (name.endsWith('.js')) {
         for (const marker of blocked) {
@@ -91,7 +91,9 @@ async function bundleFiles(payload) {
   assert.deepEqual([...requiredMain], [], '应用缺少正式产品身份、启动或更新入口')
   const archive = join(out, 'native', 'KevinArchive.exe')
   assert.ok((await stat(archive)).isFile())
-  for (const entry of [join('main', 'index.js'), join('preload', 'index.js'), join('renderer', 'index.html')]) {
+  const standardGame = join('native', 'KevinStandardGame.exe')
+  windowsExecutable.assertExecutionLevel(join(out, standardGame), 'asInvoker')
+  for (const entry of ['main/index.js', 'preload/index.js', 'renderer/index.html']) {
     assert.ok(files.has(entry), `应用载荷缺少 ${entry}`)
   }
   // A new build ships exactly the current official/creator packs. The retired

@@ -1,4 +1,5 @@
 import { themeId, semanticTarget } from './themeChoice'
+import { isExtensionMetricId, type ExtensionMetricId } from './moduleMetrics'
 import { DEFAULT_HUD_SKIN_ID, type StandardHudControl, type ThemeParamValue } from './themePack'
 import { MATERIAL_DEFAULTS, type GlassAppearance, type GlassMaterial } from './types'
 import {
@@ -34,7 +35,8 @@ export const KEVIN_HUD_METRICS = [
   'clock'
 ] as const
 
-export type KevinHudMetric = (typeof KEVIN_HUD_METRICS)[number]
+export type BuiltinKevinHudMetric = (typeof KEVIN_HUD_METRICS)[number]
+export type KevinHudMetric = BuiltinKevinHudMetric | ExtensionMetricId
 
 export type KevinHudItemOrientation = 'horizontal' | 'vertical'
 export type KevinHudItemDescription = 'text' | 'icon'
@@ -257,6 +259,11 @@ export interface KevinHudBaseConfig {
 /** One immutable state update rendered by the HUD overlay. */
 export interface KevinHudFrame {
   themeSkin?: {
+    phases?: Partial<Record<'announce' | 'monitor', import('./themePack').HudPhaseArtwork & {cssPath?: string}>>
+    decoration?: import('./themePack').ThemeHudRecipe['decoration']
+    visibilityMotion?: import('./themePack').ThemeHudRecipe['visibilityMotion']
+    handoverMotion?: import('./themePack').ThemeHudRecipe['handoverMotion']
+    cornerStyle?: import('./themePack').ThemeHudRecipe['cornerStyle']
     opticalStyle?: import('./themePack').ThemeAreaRecipe['opticalStyle']
     facets?: import('./themePack').RefractionFacet[]
     nativeControls?: StandardHudControl[]
@@ -311,6 +318,8 @@ export interface KevinHudFrame {
   appGlass: GlassAppearance | null
   /** Formatted metric strings; `null` means the metric is unavailable. */
   values: Partial<Record<KevinHudMetric, string | null>>
+  metricAppId?:string
+  metricLabels?:Partial<Record<ExtensionMetricId,string>>
 }
 
 /**
@@ -567,12 +576,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
 const isMetric = (value: unknown): value is KevinHudMetric =>
-  typeof value === 'string' && METRIC_SET.has(value)
+  typeof value === 'string' && (METRIC_SET.has(value) || isExtensionMetricId(value))
 
 /** Resolve a saved id to its canonical metric, accepting read-only aliases. */
 export const canonicalKevinHudMetric = (value: unknown): KevinHudMetric | null => {
   if (typeof value !== 'string') return null
-  if (METRIC_SET.has(value)) return value as KevinHudMetric
+  if (isMetric(value)) return value
   return METRIC_ALIASES.get(value) ?? null
 }
 
@@ -1027,7 +1036,7 @@ export function normalizeKevinHudConfig(value:unknown):KevinHudConfig {
   return base
 }
 export function resolveHudSkinConfig(config: KevinHudConfig,id: string):KevinHudConfig {
-  return {...config,...config.skinSettings?.[id]?.settings}
+  return {...config,...config.skinSettings?.[id]?.settings,metrics:config.metrics}
 }
 export function selectHudSkin(config: KevinHudConfig,id: string|null):KevinHudConfig {
   if(id!==null&&!hudSkinId(id)) throw Error('HUD 皮肤标识无效')

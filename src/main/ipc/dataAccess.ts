@@ -34,6 +34,7 @@ export async function runWithDataAccess<T>(channel: string, action: () => T | Pr
 export function advanceDataGeneration(): void {
   generation += 1
 }
+export function currentDataGeneration(): number { return generation }
 
 /** Wait for already admitted operations and defer new ones until the transaction is over. */
 export async function withExclusiveDataAccess<T>(action: () => Promise<T>): Promise<T> {

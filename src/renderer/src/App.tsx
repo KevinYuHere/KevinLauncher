@@ -53,7 +53,7 @@ import ParallaxWallpaper, {type DepthBackdrop} from './components/ParallaxWallpa
 import ModuleManagerView from './components/ModuleManagerView'
 import ThemeLibrary from './components/ThemeLibrary'
 import Segmented from './components/Segmented'
-import { ExtensionModulesManager, ExtensionPage } from './theme/moduleRuntime'
+import { ExtensionModulesManager, ExtensionPage, moduleFailure } from './theme/moduleRuntime'
 import { ModulePatches } from './theme/modulePatches'
 import LinkedLaunchView from './components/LinkedLaunchView'
 import Toaster, { showToast } from './components/toast'
@@ -170,6 +170,13 @@ export default function App(): ReactElement {
   const [currentId, setCurrentId] = useState<string | null>(null)
   const themeLibrary = useThemeLibrary()
   const [view, setView] = useState<ViewId>('home')
+  const [moduleGallery,setModuleGallery] = useState<{appId:string;start:number;end:number} | null>(null)
+  useEffect(()=>window.api.onModuleGallery((appId,range)=>{
+    setCurrentId(appId)
+    setModuleGallery(range ? {appId,...range} : null)
+    setView('gallery')
+  }),[])
+  useEffect(()=>{ if (view !== 'gallery') setModuleGallery(null) },[view])
   const [extensionPage,setExtensionPage] = useState({owner:'',id:''})
   const openExtensionPage = (owner:string,id:string) => { setExtensionPage({owner,id}); setView('extension') }
   const [showAdd, setShowAdd] = useState(false)
@@ -235,6 +242,9 @@ export default function App(): ReactElement {
   // Genuine first-use lookup. `undefined` = still checking, null = not applicable.
   const [bootDiscovery, setBootDiscovery] = useState<BootDiscoveryState | null | undefined>(undefined)
   const bootDiscoveryActive = bootDiscovery?.active === true
+  useEffect(()=>{
+    if (appsLoaded && !startupError && !upgradeMigrationActive) void window.api.moduleContext(currentId).catch(moduleFailure)
+  },[currentId,apps,appsLoaded,startupError,upgradeMigrationActive])
   // Continuous decoration, wallpaper depth and scene atmosphere share one
   // launcher-owned gate, so returning restores them even while a game runs.
   const visible = useVisualActivity()
@@ -1316,7 +1326,9 @@ export default function App(): ReactElement {
       )
     }
     if (view === 'gallery' && entry) {
-      return <GalleryView key={entry.id} active={windowIsVisible} entry={entry} onBack={back} onEdit={() => setView('settings')} />
+      return <GalleryView key={entry.id} active={windowIsVisible} entry={entry}
+        range={moduleGallery?.appId === entry.id ? moduleGallery : undefined}
+        onClearRange={() => setModuleGallery(null)} onBack={back} onEdit={() => setView('settings')} />
     }
     if (view === 'update' && entry) {
       return (
@@ -1842,6 +1854,7 @@ export default function App(): ReactElement {
         view={view}
         onNavigate={(next) => {
           perf('nav-select', next)
+          if (next === 'gallery') setModuleGallery(null)
           setView(next)
         }}
         showGacha={!!currentAddon?.capabilities.gacha}
@@ -1878,6 +1891,7 @@ export default function App(): ReactElement {
               currentId={currentId}
               onSelect={(id) => {
                 perf('app-select', id)
+                if (id !== currentId) setModuleGallery(null)
                 setCurrentId(id)
               }}
               onAdd={() => setShowAdd(true)}

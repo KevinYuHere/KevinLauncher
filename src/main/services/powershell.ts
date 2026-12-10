@@ -6,6 +6,8 @@ import { windowsSystemPath } from './windowsSystem'
 const execFileAsync = promisify(execFile)
 
 export interface PowerShellOptions {
+  /** Data for the helper's private stdin; never place sensitive values on its command line. */
+  input?: string
   /** Output cap; defaults to 8 MB (font enumeration lists a lot of names). */
   maxBuffer?: number
   /** Kill a hung command after this many ms. */
@@ -60,7 +62,7 @@ function powerShellInvocation(script: string, systemOnly = false) {
  */
 export async function runPowerShell(script: string, options: PowerShellOptions = {}): Promise<string> {
   const invocation = powerShellInvocation(script, options.systemOnly)
-  const { stdout } = await execFileAsync(
+  const pending = execFileAsync(
     invocation.executable,
     invocation.args,
     {
@@ -70,7 +72,11 @@ export async function runPowerShell(script: string, options: PowerShellOptions =
       ...(options.timeout ? { timeout: options.timeout } : {})
     }
   )
-  return stdout
+  if (options.input !== undefined && pending.child.stdin) {
+    pending.child.stdin.on('error', () => { /* the subprocess exit reports startup failures */ })
+    pending.child.stdin.end(options.input, 'utf8')
+  }
+  return (await pending).stdout
 }
 
 /** Synchronous Windows directory discovery and pre-ready data bootstrap. */

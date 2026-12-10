@@ -1,5 +1,7 @@
 import Checkbox from './Checkbox'
 import GameDiscovery from './GameDiscovery'
+import { hasGameProfiles } from '@shared/extensionGames'
+import { useThemeLibrary } from '../theme/packRuntime'
 import type { ReleaseOperation } from '@shared/upgradeMigration'
 import Row from './KevinHudRow'
 import {
@@ -123,6 +125,7 @@ export default function SettingsView({
   updateCheckText,
   onExportLogs
 }: SettingsViewProps): ReactElement {
+  const library = useThemeLibrary()
   const [selectedTab, setTab] = useState<'game' | 'launcher'>(entry ? 'game' : 'launcher')
   const tab = entry ? selectedTab : 'launcher'
   const [dir, setDir] = useState(1)
@@ -337,7 +340,7 @@ export default function SettingsView({
             </div>
           ) : (
             <div className="settings">
-              {upgradeDiscovery && !upgradeDiscovery.reviewed && <GameDiscovery upgrade={upgradeDiscovery}/>}
+              {((upgradeDiscovery && !upgradeDiscovery.reviewed) || hasGameProfiles(library)) && <GameDiscovery upgrade={upgradeDiscovery}/>}
               <div className="settings-group-title">启动行为</div>
               <Row
                 name="点击窗口关闭按钮（×）"

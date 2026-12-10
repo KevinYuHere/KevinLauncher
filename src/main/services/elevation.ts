@@ -14,7 +14,7 @@ export function isElevated(): Promise<boolean> {
   return tokenIsElevated().catch(() => false)
 }
 
-function tokenIsElevated(): Promise<boolean> {
+export function tokenIsElevated(): Promise<boolean> {
   if (process.platform !== 'win32') return Promise.resolve(true)
   cached ??= runPowerShell(PS_CHECK, { timeout: 10_000, systemOnly: true }).then(output => {
     const result = output.trim().toLowerCase()

@@ -16,6 +16,7 @@ import { isSceneAtmosphereId } from '@shared/sceneAtmosphere'
 import { isParallaxSettings, isWallpaperDepth } from '@shared/parallax'
 import { DataError } from '@shared/dataErrors'
 import { isMediaFilename } from '@shared/mediaReferences'
+import { isProfileExecutable } from '@shared/extensionGames'
 import { normalizeLauncherFontFamily } from '@shared/launcherFonts'
 import { isKevinHudConfig, normalizeKevinHudConfig } from '@shared/kevinHud'
 import { ADDON_IDS } from '../addons/registry'
@@ -85,6 +86,8 @@ const homeModule: Check = (v) => fields(v, {
   visible: boolean, draggable: boolean, x: nullable(range(0, 1)), y: nullable(range(0, 1))
 })
 const appFields: Record<string, Check> = {
+  extensionGame: v => fields(v, {pack: themeId, profile: id, installDirectory: string, launchExecutable: isProfileExecutable, monitorExecutable: isProfileExecutable},
+    ['pack','profile','installDirectory','launchExecutable','monitorExecutable']),
   id, name: string, moduleLabel: nullable(string), launchMethods: list(method), defaultLaunchMethodId: id,
   gameDirectory: nullable(string), screenshotDirectory: nullable(string),
   environmentVariables: (v) => isObject(v) && Object.values(v).every(string),

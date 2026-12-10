@@ -1,13 +1,14 @@
 import type { ModuleData, ThemeModule } from '@shared/themeModules'
-import { emptyModuleData, moduleKey } from '@shared/themeModules'
-import { EMPTY_THEME_CHOICE, themeParameterKey, type ThemeRegistrySnapshot } from '@shared/themePack'
-import { validThemeParameterValue } from '@shared/themeParameters'
+import { emptyModuleData, moduleKey, scopedModuleInstance } from '@shared/themeModules'
+import { EMPTY_THEME_CHOICE, type ThemeParamValue, type ThemeRegistrySnapshot } from '@shared/themePack'
+import { appWorkParamsFor, effectiveThemeParameterValue } from '@shared/themeParameters'
 import { classicCatalog } from '@shared/classicAppearance'
 import { OFFICIAL_CLASSICS } from '@shared/officialExtensions'
 
 export interface ModuleWindowIdentity {
   pack: string
   id: string
+  appId?:string
 }
 
 export function floatingDefinition(library: ThemeRegistrySnapshot, owner: ModuleWindowIdentity, state?: ModuleData) {
@@ -18,10 +19,11 @@ export function floatingDefinition(library: ThemeRegistrySnapshot, owner: Module
   return def?.floating ? def : undefined
 }
 
-export function floatingModuleData(data: ModuleData, owner: ModuleWindowIdentity, def: ThemeModule | undefined): ModuleData {
+export function floatingModuleData(data: ModuleData, owner: ModuleWindowIdentity, def: ThemeModule | undefined,appId?:string): ModuleData {
   const view = emptyModuleData()
   const key = moduleKey(owner.pack, owner.id)
-  const instance = data.instances[key]
+  const source = data.instances[key]
+  const instance = def && source ? scopedModuleInstance(def,source,appId) : source
   if (data.disabledPacks.includes(owner.pack)) view.disabledPacks.push(owner.pack)
   if (!def || instance?.enabled === false || view.disabledPacks.length) {
     view.instances[key] = { enabled: false }
@@ -41,7 +43,8 @@ export function floatingModuleData(data: ModuleData, owner: ModuleWindowIdentity
 }
 
 /** Supply the host-rendered card and applicable appearance recipes, without publishing other module state. */
-export function floatingThemeView(library: ThemeRegistrySnapshot, owner: ModuleWindowIdentity, state: ModuleData): ThemeRegistrySnapshot {
+export function floatingThemeView(library: ThemeRegistrySnapshot, owner: ModuleWindowIdentity, state: ModuleData,
+  appParams?:Record<string,ThemeParamValue>): ThemeRegistrySnapshot {
   const def = floatingDefinition(library, owner, state)
   if (!def)
     return { safe: library.safe, choice: structuredClone(EMPTY_THEME_CHOICE), packs: [], warnings: [] }
@@ -71,6 +74,7 @@ export function floatingThemeView(library: ThemeRegistrySnapshot, owner: ModuleW
   const packs = library.packs.filter(p => p.manifest.id === owner.pack ||
     selected.has(p.manifest.id) && !source.disabled.includes(p.manifest.id)).map(pack => {
     const mine = pack.manifest.id === owner.pack
+    const moduleParams = mine ? appWorkParamsFor(pack,source.params,appParams) : source.params
     const parameters = pack.parameters.flatMap(p => {
       if (p.scope.startsWith('module.')) {
         if (!mine || p.scope !== moduleScope) return []
@@ -78,10 +82,14 @@ export function floatingThemeView(library: ThemeRegistrySnapshot, owner: ModuleW
         (p.scope.startsWith('target.') && !targets.has(p.scope.slice('target.'.length)))) return []
       if (!p.bindings.length) return []
       // The floating renderer only needs effective recipe inputs, never the preference map or editor controls.
-      const value = source.params[themeParameterKey(pack.manifest.id, p.scope, p.id)]
-      return [{ ...p, default: validThemeParameterValue(p, value) ? value : p.default, control: undefined, visibleWhen: undefined }]
+      return [{ ...p, default: effectiveThemeParameterValue(pack, p, p.scope===moduleScope ? moduleParams : source.params),
+        inherit: undefined, control: undefined, visibleWhen: undefined }]
     })
-    return { ...pack, hud: undefined, parameters, modules: mine ? { [def.id]: {...def, extension: undefined} } : {}, pages: {}, patches: {}, warnings: [] }
+    return { manifest:pack.manifest, source:pack.source, assetRevision:pack.assetRevision, assetNames:pack.assetNames,
+      light:pack.light,dark:pack.dark,svg:pack.svg,design:pack.design, materials:pack.materials, ambience:pack.ambience, areas:pack.areas,
+      ambienceId:pack.ambienceId, click:pack.click, hold:pack.hold,pageTransition:pack.pageTransition,launchTransition:pack.launchTransition,
+      shaders:pack.shaders, css:pack.css, classics:pack.classics, hud:undefined, parameters,
+      modules: mine ? { [def.id]: {...def,extension:undefined,events:undefined,hudMetrics:undefined} } : {}, pages:{},patches:{},warnings:[] }
   })
   return { safe: library.safe, choice, packs, warnings: [] }
 }

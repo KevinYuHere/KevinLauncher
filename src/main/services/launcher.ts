@@ -5,13 +5,16 @@ import { win32 } from 'path'
 import type { LaunchResult } from '@shared/types'
 import type { LaunchObservation } from './processObservation'
 import { log } from './logger'
-import { isElevated } from './elevation'
+import { isElevated, tokenIsElevated } from './elevation'
 import { psQuote, runPowerShell } from './powershell'
 import { splitArgs, windowsCommandLine } from './windowsArguments'
+import { launchStandardGame } from './standardGameLaunch'
 
 export { splitArgs } from './windowsArguments'
 
 export interface LaunchSpec {
+  /** Set only by the main process for a user-confirmed extension game target. */
+  standardUserOnly?: boolean
   targetPath: string
   arguments: string
   workingDirectory: string
@@ -97,6 +100,17 @@ export class Launcher {
       ok: false, pid: null, elevated: false, error: error instanceof Error ? error.message : String(error), observation
     })
     try {
+      if (spec.standardUserOnly) {
+        observation.rootExecutable = await identifiedPath(spec.targetPath)
+        if (!observation.rootExecutable || win32.extname(spec.targetPath).toLowerCase() !== '.exe') throw Error('游戏启动程序无效')
+        const cwd = spec.workingDirectory.trim() || win32.dirname(spec.targetPath)
+        const command = resolveCommand(spec)
+        const result: SpawnResult = await tokenIsElevated()
+          ? {ok:true, pid:await launchStandardGame(command.executable, command.args, cwd, command.env), elevated:false, confirmation:'started'}
+          : await this.spawnDetached(command, cwd, false)
+        observation.spawnedAt = Date.now()
+        return {...result, observation}
+      }
       const command = resolveCommand(spec)
       const cwd = spec.workingDirectory.trim() || win32.dirname(spec.targetPath)
       const shortcut = win32.extname(spec.targetPath).toLowerCase() === '.lnk'

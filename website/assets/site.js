@@ -54,19 +54,25 @@ const menu = document.querySelector('#nav-mobile')
 function hide(popup, toggle) {
   popup.hidden = true
   toggle.setAttribute('aria-expanded', 'false')
+  if (toggle === menuToggle) toggle.setAttribute('aria-label', '打开导航')
 }
 function togglePopup(popup, toggle, sibling, siblingToggle) {
   const opening = popup.hidden
   hide(sibling, siblingToggle)
   popup.hidden = !opening
   toggle.setAttribute('aria-expanded', String(opening))
-  if (opening) popup.querySelector('button[aria-pressed=true], a, button')?.focus()
+  if (opening) {
+    if (toggle === menuToggle) toggle.setAttribute('aria-label', '收起导航')
+    const first = popup.querySelector('[aria-pressed=true], [aria-current="page"]') || popup.querySelector('a, button')
+    first?.focus()
+  }
 }
 themeToggle.addEventListener('click', () => togglePopup(panel, themeToggle, menu, menuToggle))
 menuToggle.addEventListener('click', () => togglePopup(menu, menuToggle, panel, themeToggle))
 const themeOptions = [...panel.querySelectorAll('[data-theme-choice]')]
 function markTheme() {
   const selected = document.documentElement.dataset.theme || 'hacker'
+  document.querySelector('meta[name="theme-color"]').content = selected === 'light' ? '#f4f8fc' : '#050a12'
   themeOptions.forEach((item) =>
     item.setAttribute('aria-pressed', String(item.dataset.themeChoice === selected)),
   )
@@ -89,6 +95,16 @@ document.addEventListener('pointerdown', (event) => {
   if (!panel.contains(event.target) && !themeToggle.contains(event.target)) hide(panel, themeToggle)
   if (!menu.contains(event.target) && !menuToggle.contains(event.target)) hide(menu, menuToggle)
 })
+document.addEventListener('focusin', (event) => {
+  if (!panel.contains(event.target) && !themeToggle.contains(event.target)) hide(panel, themeToggle)
+  if (!menu.contains(event.target) && !menuToggle.contains(event.target)) hide(menu, menuToggle)
+})
+menu.addEventListener('click', (event) => {
+  if (event.target.closest('a')) hide(menu, menuToggle)
+})
+matchMedia('(min-width: 801px)').addEventListener('change', (event) => {
+  if (event.matches) hide(menu, menuToggle)
+})
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return
   if (!panel.hidden) {
@@ -100,12 +116,6 @@ document.addEventListener('keydown', (event) => {
     menuToggle.focus()
   }
 })
-const mast = document.querySelector('.mast')
-function markScroll() {
-  mast.classList.toggle('scrolled', scrollY > 40)
-}
-markScroll()
-addEventListener('scroll', markScroll, { passive: true })
 data('releases')
   .then((info) => {
     if (Number.isInteger(info.stars)) {

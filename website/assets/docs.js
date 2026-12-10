@@ -5,6 +5,7 @@ const article = document.getElementById('doc-article')
 const outline = document.getElementById('doc-outline')
 const catalog = document.getElementById('docs-list')
 const catalogPanel = document.getElementById('doc-catalog')
+const contentsPanel = document.getElementById('doc-contents')
 const edit = document.getElementById('doc-edit')
 const modes = [...document.querySelectorAll('[data-doc-group]')]
 const dialog = document.getElementById('search-dialog')
@@ -12,7 +13,7 @@ const input = document.getElementById('search-input')
 const hits = document.getElementById('search-hits')
 const count = document.getElementById('search-count')
 const tools = [
-  { kind: 'recipes', title: '主题配方浏览器', text: '页面 元素 目标 混搭 参数 模块 特效 配方 计时器' },
+  { kind: 'recipes', title: '扩展示例浏览器', text: '游戏适配 识别安装目录 进程 HUD 指标 时长 图库 事件 页面 元素 混搭 参数 模块 转场' },
   { kind: 'tokens', title: '令牌色卡与对比度', text: '颜色 对比度 亮色 暗色 色卡 tokens' },
   { kind: 'manifest', title: '清单预检器', text: 'manifest.json schema 校验 导入 文件' },
 ]
@@ -20,6 +21,15 @@ const mobile = matchMedia('(max-width: 800px)')
 catalogPanel.open = !mobile.matches
 mobile.addEventListener('change', () => {
   catalogPanel.open = !mobile.matches
+})
+const narrowOutline = matchMedia('(max-width: 74rem)')
+function syncOutline() {
+  contentsPanel.open = !narrowOutline.matches
+}
+syncOutline()
+narrowOutline.addEventListener('change', syncOutline)
+outline.addEventListener('click', (event) => {
+  if (narrowOutline.matches && event.target.closest('a')) contentsPanel.open = false
 })
 let docs = []
 let rendered = 0
@@ -93,14 +103,17 @@ async function render(focus = false) {
         '02-sdk': 'manifest',
         '03-sdk': 'recipes',
         '04-sdk': 'tokens',
+        '08-sdk': 'recipes',
       }[selected.slug]
       const tool = tools.find((item) => item.kind === complement)
       if (tool) article.append(link('打开' + tool.title, query({ tool: tool.kind }), 'tool-link'))
     }
   }
-  outline.parentElement.classList.toggle('empty', !outline.children.length && edit.hidden)
+  if (current !== rendered) return
+  contentsPanel.parentElement.hidden = !outline.children.length && edit.hidden
   if (focus) {
     if (mobile.matches) catalogPanel.open = false
+    if (narrowOutline.matches) contentsPanel.open = false
     article.tabIndex = -1
     article.focus({ preventScroll: true })
     article.scrollIntoView({ behavior: 'instant', block: 'start' })

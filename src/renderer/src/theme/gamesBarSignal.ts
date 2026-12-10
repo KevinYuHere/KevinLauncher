@@ -1,8 +1,8 @@
 import { availableSelection } from '@shared/classicAppearance'
-import { OFFICIAL_SIGNAL_DECK } from '@shared/officialExtensions'
 import { resolveThemeSlot } from '@shared/themeChoice'
 import { effectiveThemeAmbience } from '@shared/themeParameters'
-import type { ThemeAmbience, ThemeRegistrySnapshot } from '@shared/themePack'
+import { THEME_VISUAL_PROTOCOL_VERSION, type ThemeAmbience, type ThemeRegistrySnapshot } from '@shared/themePack'
+import { compareVersions } from '@shared/version'
 import {
   hudSweepEdgeFraction,
   hudSweepEdgePx,
@@ -26,11 +26,14 @@ import {
  * The launcher-level scene-atmosphere selection is deliberately not consulted
  * here: changing that setting must not paint a differently themed game bar.
  */
+type GamesBarRain = Pick<ThemeAmbience, 'density' | 'color' | 'signalField'>
+
 export function gamesBarSignal(
   state: ThemeRegistrySnapshot,
   targets: readonly string[] = ['gamesBar'],
   brand?: string | null
-): ThemeAmbience | undefined {
+): GamesBarRain | undefined {
+  if (state.safe) return undefined
   const { choice } = state
   const id = resolveThemeSlot(choice, targets, 'theme', (selection) =>
     availableSelection(selection, state)
@@ -39,13 +42,14 @@ export function gamesBarSignal(
   const pack = state.packs.find(
     (item) => item.manifest.id === id && !choice.disabled.includes(item.manifest.id)
   )
-  if (!pack?.ambience?.signalField) return undefined
-  const recipe = effectiveThemeAmbience(pack, choice, brand)
-  // Signal Deck owns no editable signal colour: its bar wipe always follows the
-  // active app's theme colour, with the package palette as the no-app fallback.
-  if (recipe && pack.manifest.id === OFFICIAL_SIGNAL_DECK &&
-      brand && /^#[\da-f]{6}$/i.test(brand)) return { ...recipe, color: brand }
-  return recipe
+  if (!pack) return undefined
+  const toggle = pack.areas.gamesBar?.toggleMotion
+  // Before explicit toggle recipes, a package signal field also selected the game-bar wipe.
+  if (toggle === 'none' || (!toggle && (!pack.ambience?.signalField ||
+      compareVersions(pack.manifest.minLauncherVersion, THEME_VISUAL_PROTOCOL_VERSION) >= 0))) return undefined
+  return effectiveThemeAmbience(pack, choice, brand) ?? {
+    density: RAIN_DEFAULT_DENSITY, color: pack.areas.gamesBar?.color ?? brand ?? undefined
+  }
 }
 
 const clamp01 = (value: number): number =>
@@ -199,7 +203,7 @@ export function gamesBarRainLanes(height: number): number {
   return Math.max(8, Math.min(16, Math.round(live / 4)))
 }
 
-export function gamesBarRainRecipe(recipe: ThemeAmbience, height = 60) {
+export function gamesBarRainRecipe(recipe: GamesBarRain, height = 60) {
   return {
     color: recipe.color && /^#[0-9a-f]{6}$/i.test(recipe.color) ? recipe.color : '#17468C',
     density: recipe.density > 0 ? recipe.density : RAIN_DEFAULT_DENSITY,
@@ -221,7 +225,7 @@ export function gamesBarRainRecipe(recipe: ThemeAmbience, height = 60) {
  * width), so the shared pace table owns the glyph speed.
  */
 export function gamesBarRainField(
-  recipe: ThemeAmbience,
+  recipe: GamesBarRain,
   direction: RainDirection,
   seed = 0,
   height = 60,
@@ -352,7 +356,7 @@ export function gamesBarReversedProgress(
  * on the existing menu button; layout is only read when a gesture starts or a
  * real resize happens.
  */
-export function startGamesBarSignal(host: HTMLElement, recipe: ThemeAmbience): () => void {
+export function startGamesBarSignal(host: HTMLElement, recipe: GamesBarRain): () => void {
   const canvas = createGamesBarRainCanvas()
   // Mount on the document body, never inside the observed bar: this is the
   // existing fixed overlay layer shared by weather, feedback and transitions.
@@ -818,7 +822,7 @@ export function startGamesBarSignal(host: HTMLElement, recipe: ThemeAmbience): (
     collapsed = next
     play(!next)
   })
-  observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+  observer.observe(host, { subtree: true, attributes: true, attributeFilter: ['class'] })
 
   const pauseObserver =
     typeof MutationObserver === 'function'

@@ -1,14 +1,13 @@
 /**
- * State and geometry for the built-in Signal Deck HUD's real entrance/exit.
+ * State and geometry for the public HUD visibility sweep.
  *
  * The transition itself is the game-bar expand sweep: the same travelling rain
  * band is painted by `theme/rainSweep.ts`, while this module only decides
  * whether a sweep is allowed, which way it runs, and where the HUD's reveal
- * edge sits on the very same clock. Other HUD skins never enter this path, and
+ * edge sits on the very same clock. The skin recipe opts into this path, and
  * the persistent `.khud-rain` skin canvas is deliberately not consulted here.
  */
 import type { KevinHudFrame } from '@shared/kevinHud'
-import { OFFICIAL_SIGNAL_DECK } from '@shared/officialExtensions'
 import { rainSweepBand, type RainSweepRecipe } from '../theme/rainSweep'
 
 export type HudSweepMode = 'enter' | 'exit'
@@ -42,14 +41,12 @@ const clamp01 = (value: number): number =>
   Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
 
 /**
- * The two built-in Signal Deck HUD modes (`hud/rain.css` and `hud/glow.css`)
- * are one official skin. Only that skin opts into the sweep; a disabled
- * extension has no `themeSkin`, and every other pack keeps its own entrance.
+ * The visibility sweep is independent of the steady rain or edge decoration.
  */
-export function isSignalDeckHudSkin(
+export function usesHudRainSweep(
   skin: KevinHudFrame['themeSkin'] | null | undefined
 ): boolean {
-  return skin?.id === OFFICIAL_SIGNAL_DECK && skin.glyphFlow === 'rain'
+  return skin?.visibilityMotion === 'rain-sweep'
 }
 
 /** Entrance opens left→right; the exit is the sensible reverse, right→left. */
@@ -150,7 +147,7 @@ export function nextHudSweepRun(
   input: HudSweepTransitionInput
 ): HudSweepRun | null {
   const { skin, phase, previousPhase, reducedMotion, current, progress } = input
-  if (!phase || reducedMotion || !isSignalDeckHudSkin(skin)) return null
+  if (!phase || reducedMotion || !usesHudRainSweep(skin)) return null
 
   if (phase === 'exit') {
     if (current?.mode === 'exit') return current

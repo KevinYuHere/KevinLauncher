@@ -172,6 +172,42 @@ foreach ($root in $softwareRoots) {
 }
 `
 
+const UNINSTALL_ROOTS = String.raw`
+$roots = @(
+  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+  'HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+)
+`
+
+/** Only the host sees these records. Packages never receive a registry key, value or command. */
+export async function readGameInstallLocations(names: string[], signal?: AbortSignal): Promise<{name: string; directory: string}[]> {
+  if (!names.length) return []
+  const result = await runPowerShell(UNINSTALL_ROOTS + String.raw`
+    [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $requestedNames = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+    foreach ($name in $requestedNames) { [void]$names.Add($name) }
+    $records = @(foreach ($root in $roots) {
+      foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+        try {
+          $name = $key.GetValue('DisplayName')
+          if ($name -isnot [string] -or -not $names.Contains($name.Trim())) { continue }
+          $dir = $key.GetValue('InstallLocation')
+          if ($dir -is [string] -and $dir) {
+            [pscustomobject]@{name = $name; directory = $dir}
+          }
+        } catch { continue } finally { $key.Dispose() }
+      }
+    })
+    ConvertTo-Json -InputObject $records -Compress
+  `, {systemOnly: true, timeout: 20_000, maxBuffer: 2 * 1024 * 1024, signal, input: JSON.stringify([...new Set(names)])})
+  const rows: unknown = JSON.parse(result)
+  if (!Array.isArray(rows)) throw Error('无法读取本机游戏安装记录')
+  return rows.filter(row => row && typeof row.name === 'string' && typeof row.directory === 'string')
+}
+
 /** Enumerate Windows' installed-program records once, opening path values only for matching names. */
 export const UNINSTALL_REGISTRY_ENUMERATION = String.raw`
 $names = @{
@@ -208,12 +244,7 @@ $names = @{
 $officialLaunchers = @{
   '鹰角启动器' = 'hypergryph'
 }
-$roots = @(
-  'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
-  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
-  'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
-  'HKCU:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
-)
+${UNINSTALL_ROOTS}
 foreach ($root in $roots) {
   foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
     try {

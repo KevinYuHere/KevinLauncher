@@ -7,7 +7,7 @@ const viewerActions = new Set(['gallery:viewerNav', 'gallery:contextMenu', 'wind
 const trialBlocked = new Set(['apps:launch', 'linked:launch', 'runtime:stop', 'shell:openPath', 'gacha:scanUrl'])
 
 export function allowsChannel(role: WindowRole, channel: string): boolean {
-  if (role === 'module') return ['modules:data','modules:edit','themes:list','window:close'].includes(channel)
+  if (role === 'module') return ['modules:data','modules:edit','modules:host','themes:list','window:close'].includes(channel)
   if (role === 'viewer') return viewerActions.has(channel)
   if (role === 'install') return channel.startsWith('installer:') || channel === 'dataDir:pick' || channel === 'window:close'
   if (role === 'uninstall') return channel.startsWith('uninstaller:') || channel === 'window:close'

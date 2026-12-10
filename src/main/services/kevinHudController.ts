@@ -591,7 +591,8 @@ export class KevinHudController {
     })
     this.unsubscribeSkins = onHudSkinsChanged(ids => {
       const frame = this.latestFrame
-      if (!frame || frame.phase === 'exit' || (!ids.has(OFFICIAL_CLASSICS) && !ids.has(frame.config.skin ?? ''))) return
+      if (!frame || frame.phase === 'exit' || (!ids.has(OFFICIAL_CLASSICS) && !ids.has(frame.config.skin ?? '') &&
+        !(ids.has('hud.metrics') && frame.config.metrics.some(id=>id.startsWith('ext/'))))) return
       try {
         this.options.windowSink.send(frame)
       } catch (error) {
@@ -726,6 +727,8 @@ export class KevinHudController {
     if (!app) throw new Error('应用不存在')
     const settings = await this.options.appSource.launcherSettings().catch(() => null)
     const launcherFonts = resolveLauncherFonts(settings ?? {})
+    const previousPreview = this.previewAppId
+    this.previewAppId = id
     const handle = this.lifecycle.startPreview({
       appName: app.name,
       config: cloneConfig(rawConfig),
@@ -737,10 +740,9 @@ export class KevinHudController {
       appParams:app.themeWorkParams,
       durationMs: this.options.previewMs ?? KEVIN_HUD_PREVIEW_MS
     })
-    if (!handle) throw new Error('无法打开 HUD 预览')
+    if (!handle) { this.previewAppId = previousPreview; throw new Error('无法打开 HUD 预览') }
     // The preview itself does not know app ids. Keep the binding here so live
     // settings can only ever amend the app whose preview was actually opened.
-    this.previewAppId = id
     if (mainWindow && this.validPreviewWindow(mainWindow)) {
       this.watchMainWindow(mainWindow)
     }
@@ -1028,6 +1030,8 @@ export class KevinHudController {
   private enrichFrame(frame: KevinHudFrame): KevinHudFrame {
     const state = this.lifecycle.getState()
     const key = !state.preview ? state.runtimeKey : null
+    const metricAppId = state.preview ? this.previewAppId : key ? this.live.get(key)?.ticket.appId : undefined
+    if (metricAppId && frame.config.metrics.some(id=>id.startsWith('ext/'))) frame = {...frame,metricAppId}
     const initial = key ? this.initialFrames.get(key) : undefined
     if (initial && frame.phase === 'announce') {
       // The departure target was measured from this exact frame. Reusing its
@@ -1628,6 +1632,7 @@ export class KevinHudController {
     const info = this.buildSessionInfo(ticket)
     return {
       phase: 'announce',
+      ...(ticket.config.metrics.some(id=>id.startsWith('ext/')) && {metricAppId:ticket.appId}),
       config: ticket.config,
       appName: ticket.appName,
       iconUrl: ticket.iconUrl,

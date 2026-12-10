@@ -35,7 +35,7 @@ function sourceFiles(folder = source): Map<string, Buffer> {
   return files
 }
 
-const signal = compileTheme(sourceFiles(), '3.1.0')
+const signal = compileTheme(sourceFiles(), '3.1.4-beta.2')
 
 describe('Signal Deck colour ownership', () => {
   it('no longer publishes an editable signal colour', () => {
@@ -167,7 +167,29 @@ describe('appearance parameter ownership', () => {
       onError: () => {}
     }))
     expect(html).toContain('应用色')
+    expect(html).not.toContain('全局色')
     expect(html).not.toContain('HUD 光')
+  })
+
+  it('reads cross-layer conditions and surface coordinates without exposing the other layer for editing', () => {
+    const scope = 'theme'
+    const count = {scope, kind:'number', min:0, max:10, default:1, bindings:[]}
+    const work = {...pack, parameters: compileThemeParameters({parameters: [
+      {...count, id:'x', name:'应用位置', storageScope:'app'},
+      {...count, id:'y', name:'公共位置', control:{kind:'surface',width:100,height:100,layers:[],
+        handles:[
+          {id:'both',label:'平面位置',x:'x',y:'y'},
+          {id:'other',label:'只改应用',x:'x',y:0}
+        ]}, visibleWhen:{parameter:'x',equals:4}}
+    ]}, new Set())}
+    const app = {id:'a', themeWorkParams:{[themeParameterKey(pack.manifest.id, scope, 'x')]:4}}
+    const html = renderToStaticMarkup(createElement(PackParameterSections, {
+      pack:work, layer:'launcher', saved:{}, app, onError:() => {}
+    }))
+    expect(html).toContain('公共位置')
+    expect(html).not.toContain('应用位置')
+    expect(html).toContain('aria-label="平面位置" cx="40" cy="10"')
+    expect(html).not.toContain('只改应用')
   })
 
   it('keeps the shared colour editor inside the drawer inset', () => {
