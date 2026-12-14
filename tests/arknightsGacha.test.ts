@@ -44,6 +44,7 @@ describe('明日方舟寻访接口', () => {
     () => new Response(null, { status: 503 }),
     () => Response.json({ code: 9, data: { list: [], hasMore: false } }),
     () => data({ list: [line], hasMore: true }),
+    () => data({ list: [{ ...line, charId: '' }], hasMore: false }),
     () => data({ list: [{ ...line, rarity: 10 }], hasMore: false })
   ])('reports incomplete history instead of returning partial records', async (badResponse) => {
     stub(data({ list: [line], hasMore: true }), badResponse())

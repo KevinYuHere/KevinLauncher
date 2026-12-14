@@ -558,9 +558,8 @@ export default function GachaView({
               </div>
             ) : isMiHoYo ? (
               <>
-                <div className="gacha-url" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div className="gacha-url">
                   <InlineEdit
-                    className="wide"
                     value={url}
                     placeholder="粘贴抽卡记录链接，或点「自动获取并更新」"
                     onCommit={(value) => {

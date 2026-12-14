@@ -125,6 +125,8 @@ describe('新游戏记录格式', () => {
     expect(records.map((record) => record.rankType)).toEqual([6, 5, 4])
     expect(records[0]).toMatchObject({
       poolId: 'special_1_2_1',
+      itemId: '',
+      itemName: '六星角色',
       bannerName: '春雷动，万物生',
       seq: '9',
       timestampMs: 1_767_225_600_000,
@@ -207,6 +209,16 @@ describe('新游戏记录格式', () => {
     expect(decodeNte().map((record) => record.id)).toEqual(records.map((record) => record.id))
   })
 
+  it('accepts named NTE items without an ID while retaining the source record ID', () => {
+    const file = structuredClone(nteDocument)
+    file.nte.list[0].item_id = ''
+    const [first] = decodeGachaArchive(JSON.stringify(file), 'nte-app', 'nte')
+    expect(first).toMatchObject({
+      itemId: '', itemName: file.nte.list[0].item_name,
+      sourceExtra: { record_id: file.nte.list[0].record_id }
+    })
+  })
+
   it('never labels Endfield or NTE records as UIGF', () => {
     const records = decodeNte()
     const archive = exportGachaArchive(records, 'test-version')
@@ -221,6 +233,7 @@ describe('新游戏记录格式', () => {
   it('imports a local manual record file with no guessed UID, rarity or pity', () => {
     const records = decodeGachaArchive(JSON.stringify(manualDocument), 'pp-app', asGachaGame('petitplanet'))
     expect(records).toHaveLength(3)
+    expect(records[0]).toMatchObject({ itemId: '', itemName: '记录 A' })
     expect(records.every((record) => record.uid === '' && record.rankType === 0)).toBe(true)
     expect(records[0].id).not.toBe(records[1].id)
     expect(records[0].id).toBe(decodeGachaArchive(

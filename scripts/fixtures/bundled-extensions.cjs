@@ -5,7 +5,7 @@ const { Module } = require('node:module')
 const { buildSync } = require('esbuild')
 const { unzipSync } = require('fflate')
 
-module.exports = function bundledExtensions() {
+module.exports = function bundledExtensions(launcherVersion = require('../../package.json').version) {
   const root = path.resolve(__dirname, '../..')
   const js = buildSync({
     entryPoints: [path.join(root, 'src/main/services/themePackage.ts')],
@@ -17,6 +17,6 @@ module.exports = function bundledExtensions() {
   return ['official.classics', 'official.kevinhud', 'creators.signal-deck'].map(id => {
     const archive = unzipSync(fs.readFileSync(path.join(root, 'theme-sdk', id + '.kltheme')))
     const files = new Map(Object.entries(archive).map(([name, data]) => [name, Buffer.from(data)]))
-    return Object.assign(compiled.exports.compileTheme(files, require('../../package.json').version), { source: 'bundled' })
+    return Object.assign(compiled.exports.compileTheme(files, launcherVersion), { source: 'bundled' })
   })
 }

@@ -126,6 +126,25 @@ describe('GachaStore', () => {
     expect((await store.exportArchive('old')).format).toBe('native')
   })
 
+  it('round-trips named wishes and fills a missing item ID without duplicating or overwriting a pull', async () => {
+    const store = new GachaStore()
+    const pull: GachaRecord = {
+      ...record('genshin:100:123', ''), game: 'genshin', uid: '100', gachaType: '301',
+      itemId: '', itemName: '测试物品', timezone: 8
+    }
+    await store.add('old', [pull])
+    const archive = await store.exportArchive('old')
+    expect(archive.format).toBe('native')
+    expect(await store.importRecords('restored', archive.text, 'genshin')).toBe(1)
+    expect(await store.list('restored')).toMatchObject([{ itemId: '', itemName: pull.itemName }])
+    const known = { ...pull, itemId: '10101' }
+    expect(await store.add('restored', [known])).toBe(0)
+    expect(await store.add('restored', [pull, { ...known, itemId: '99999' }])).toBe(0)
+    await store.reload()
+    expect(await store.list('restored')).toMatchObject([{ itemId: known.itemId, itemName: pull.itemName }])
+    expect((await store.exportArchive('restored')).format).toBe('uigf')
+  })
+
   it('persists records and trusted boundaries together and restores them after reload', async () => {
     const store = new GachaStore()
     const pull = { ...record('4', ''), game: 'genshin' as const, uid: '100', gachaType: '301',

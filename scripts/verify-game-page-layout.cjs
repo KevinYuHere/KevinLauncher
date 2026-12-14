@@ -39,7 +39,7 @@ const pool = {
   bannerName: longLabel,
   topRank: 5,
   secondRank: 4,
-  total: 2,
+  count: 2,
   rankCounts: { 4: 1, 5: 1 },
   topPity: 0,
   topPityKnown: true,
@@ -87,6 +87,8 @@ const answers = {
   'app:version': 'fixture',
   'app:ready': null,
   'app:upgradeFeatures': null,
+  'upgrade:migrationStatus': null,
+  'boot:discoveryStatus': { active: false, phase: 'inactive' },
   'wallpaper:desktop': null,
   'launcher:getSettings': { themeAreas: {}, themeLocks: {} },
   'themes:list': {
@@ -103,6 +105,7 @@ const answers = {
   },
   'dataDir:get': {},
   'modules:data': { disabledPacks: [], instances: {} },
+  'modules:context': null,
   'housekeeping:usage': {},
   'appUpdate:status': {},
   'appUpdate:state': { phase: 'idle' },
@@ -121,7 +124,10 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function verify() {
   await app.whenReady()
-  answers['themes:list'].packs.unshift(...require('./fixtures/bundled-extensions.cjs')())
+  // A packaged Beta can have a higher version than the development checkout.
+  const manifest = path.resolve(output, '../package.json')
+  const version = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).version : undefined
+  answers['themes:list'].packs.unshift(...require('./fixtures/bundled-extensions.cjs')(version))
   for (const [channel, value] of Object.entries(answers)) ipcMain.handle(channel, () => value)
   const installDir = 'C:\\Example\\KevinLauncher'
   const dataDir = 'C:\\ExampleData\\' + longLabel
@@ -222,6 +228,32 @@ async function verify() {
     assert.deepEqual(geometry.header, geometry.body, label + ' header/body alignment')
     assert.ok(geometry.gutters[0] >= 12 && Math.abs(geometry.gutters[0] - geometry.gutters[1]) <= 1, label + ' gutters')
     if (geometry.overflow.length) layoutErrors.push([label, geometry])
+  }
+  function gachaEditorGeometry() {
+    const row = document.querySelector('.gacha-url')
+    const panel = row.parentElement
+    const editor = row.querySelector('.inline-edit').getBoundingClientRect()
+    const bounds = row.getBoundingClientRect()
+    return {
+      width: innerWidth,
+      fullWidth: Math.abs(editor.width - bounds.width) < 1,
+      actionsBelow: [...panel.querySelectorAll(':scope > .btn')].every(button =>
+        button.getBoundingClientRect().top > bounds.bottom),
+      contained: panel.scrollWidth <= panel.clientWidth && row.scrollWidth <= row.clientWidth,
+    }
+  }
+  async function checkGachaEditor() {
+    const geometry = await run('(' + gachaEditorGeometry.toString() + ')()')
+    assert.ok(geometry.fullWidth && geometry.actionsBelow && geometry.contained, JSON.stringify(geometry))
+  }
+  async function checkGachaLayout() {
+    for (const width of [1280, 900, 600, 470]) {
+      win.setContentSize(width, 650)
+      await until('innerWidth === ' + width)
+      await delay(120)
+      await checkGachaEditor()
+      await checkMenu('.gacha-rank-filter .select-trigger', true)
+    }
   }
   async function checkMenu(selector, enforceMargin = false) {
     const q = 'document.querySelector(' + JSON.stringify(selector) + ')'
@@ -332,11 +364,26 @@ async function verify() {
   }
   assert.deepEqual(layoutErrors, [], 'controls outside the page content')
   await nav('抽卡记录')
-  for (const width of [1280, 900, 600, 470]) {
-    win.setContentSize(width, 650)
-    await delay(120)
-    await checkMenu('.gacha-rank-filter .select-trigger', true)
-  }
+  await checkGachaLayout()
+  answers['themes:list'].choice.global = 'creators.signal-deck'
+  win.webContents.send('themes:changed')
+  await until('document.querySelector(".gacha-page .panel[data-kl-optical=filament]")')
+  await button('更新记录')
+  await until('document.querySelector("button.toast")?.innerText.includes("请先粘贴抽卡记录链接")')
+  const toast = await run("document.querySelector('.toast').getBoundingClientRect().toJSON()")
+  assert.ok(toast.left >= 15 && toast.right <= (await run('innerWidth')) - 15)
+  await click('button.toast')
+  await until('!document.querySelector(".toast")')
+  await click('.gacha-url .inline-edit')
+  await until('document.querySelector(".gacha-url .inline-edit-input[data-kl-optical=filament]:focus")')
+  await win.webContents.insertText('https://example.invalid/' + 'x'.repeat(1200))
+  await checkGachaEditor()
+  await click('.gacha-url .inline-edit-btn')
+  await until('document.querySelector(".gacha-url .inline-edit-text")?.textContent.length > 1200')
+  await checkGachaLayout()
+  answers['themes:list'].choice.global = null
+  win.webContents.send('themes:changed')
+  await until('!document.querySelector(".gacha-page .panel[data-kl-optical]")')
   await pickGame(1)
   await nav('抽卡记录')
   await checkMenu('.gacha-rank-filter .select-trigger', true)
@@ -417,11 +464,6 @@ async function verify() {
   await loadRole('', '.welcome-discovery')
   await button('快速查找')
   await until('document.querySelector(".game-discovery-empty")')
-  await until('document.querySelector("button.toast")')
-  const toast = await run("document.querySelector('.toast').getBoundingClientRect().toJSON()")
-  assert.ok(toast.left >= 15 && toast.right <= (await run('innerWidth')) - 15)
-  await click('button.toast')
-  await until('!document.querySelector(".toast")')
   win.destroy()
   console.log('Verified game pages and popup geometry with narrow, wide and long-label fixtures.')
 }

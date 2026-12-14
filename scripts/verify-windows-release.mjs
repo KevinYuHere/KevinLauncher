@@ -49,8 +49,7 @@ const FRESH_HUD_DEFAULTS = Object.freeze({
 const FEATURE_INTRO_TEXT = '全新功能「KEVIN HUD」现已上线！请前往模块管理体验！'
 const LEGACY_FEATURE_INTRO_VERSION = '3.0.0-beta.13'
 // App-only patches may only be offered from one exact published predecessor.
-// The historical 3.1.1/3.1.2 acceptance paths stay in the map, and the critical
-// 3.1.3 patch follows them from published 3.1.2. The whole chain must keep the
+// Every patch in the 3.1.x chain, including 3.1.4 from 3.1.3, must keep the
 // canonical 3.1.0 host fingerprint and the verified Electron 44.7.0 runtime
 // instead of forcing a full installer; afterPack keeps the same host when only
 // HUD helper sources move.
@@ -59,7 +58,8 @@ const STABLE_LIGHT_UPDATE_BASELINE = '3.1.0'
 const STABLE_LIGHT_UPDATES = Object.freeze({
   '3.1.1': Object.freeze({ fromVersion: '3.1.0', critical: false }),
   '3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true }),
-  '3.1.3': Object.freeze({ fromVersion: '3.1.2', critical: true })
+  '3.1.3': Object.freeze({ fromVersion: '3.1.2', critical: true }),
+  '3.1.4': Object.freeze({ fromVersion: '3.1.3', critical: true })
 })
 // The published 3.1.x host chain. The canonical release checkout hashes Windows
 // text as CRLF (0885); the measured LF equivalent is the only alternate 3.1.2+

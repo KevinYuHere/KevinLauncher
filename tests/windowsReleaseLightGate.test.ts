@@ -79,7 +79,7 @@ test('3.1.2 acceptance pins published v3.1.1 and retains 3.1.1/3.1.0 handling', 
   expect(freshBlock).not.toContain('verifyPublishedOverlay')
 })
 
-test('3.1.3 stable acceptance pins published v3.1.2 and its exact critical policy', async () => {
+test('3.1.x stable acceptance pins each published predecessor and its critical policy', async () => {
   const source = await readVerifier()
   // The historical patches stay listed, and the new critical patch is pinned
   // to exactly one published predecessor on the same verified host pair.
@@ -88,6 +88,7 @@ test('3.1.3 stable acceptance pins published v3.1.2 and its exact critical polic
   expect(source).toContain("'3.1.1': Object.freeze({ fromVersion: '3.1.0', critical: false })")
   expect(source).toContain("'3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true })")
   expect(source).toContain("'3.1.3': Object.freeze({ fromVersion: '3.1.2', critical: true })")
+  expect(source).toContain("'3.1.4': Object.freeze({ fromVersion: '3.1.3', critical: true })")
   expect(source).toContain(
     'const lightUpdateSpec = !beta ? STABLE_LIGHT_UPDATES[source.version] ?? null : null'
   )
@@ -332,7 +333,7 @@ test('3.1.2+ host metadata retains the canonical primary and covers the measured
   // Later app-only patches keep the same host chain and must carry it too.
   expect(() => check(fresh, '3.1.3', canonical, measuredLf)).not.toThrow()
 
-  for (const version of ['3.1.2', '3.1.3']) {
+  for (const version of ['3.1.2', '3.1.3', '3.1.4']) {
     expect(() => check(ancient, version, canonical, measuredLf)).toThrow()
     expect(() => check({ ...fresh, hostSha256Alternates: [] }, version, canonical, measuredLf)).toThrow()
     expect(() => check({ ...fresh, hostSha256Alternates: ['b'.repeat(64)] },

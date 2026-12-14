@@ -45,10 +45,12 @@ function readDraw(input: unknown, pageTimezone: unknown): ParsedDraw {
   const row = input as Record<string, unknown>
   const id = decimal(row.id)
   const uid = decimal(row.uid)
-  const item = decimal(row.item_id)
+  // A named pull can have item_id="" (common in Genshin). Paging and deduplication use id.
+  const item = row.item_id === '' ? '' : decimal(row.item_id)
   const rank = decimal(row.rank_type)
-  if (!id || !uid || !item || !rank || !Number.isSafeInteger(Number(rank)) ||
-      typeof row.name !== 'string' || typeof row.time !== 'string' || !row.time.trim()) {
+  if (!id || !uid || item === null || !rank || !Number.isSafeInteger(Number(rank)) ||
+      typeof row.name !== 'string' || (item === '' && !row.name.trim()) ||
+      typeof row.time !== 'string' || !row.time.trim()) {
     throw new Error('抽卡接口返回了无效记录')
   }
   const timeOffset = row.region_time_zone ?? pageTimezone

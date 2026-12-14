@@ -130,6 +130,31 @@ describe('MiHoYo history sync', () => {
     }))
     await expect(fetchMiHoYoGacha('genshin', `${genshin}?authkey=${rawAuth}`, 'fixture')).rejects.toThrow('无效记录')
   })
+
+  it.each([
+    ['starrail', 'https://gs.hoyoverse.com/hkrpg/event/e20211215gacha-v2/index.html'],
+    ['zzz', 'https://gs.hoyoverse.com/nap/event/e20230424gacha/index.html']
+  ] as const)('keeps named %s pulls with and without an item ID on the same page', async (game, page) => {
+    const rows = [draw('2'), { ...draw('1'), item_id: '' }].map(row => ({ ...row, rank_type: '3' }))
+    vi.stubGlobal('fetch', vi.fn(async () => reply([])).mockResolvedValueOnce(reply(rows)))
+    const result = await syncMiHoYoGacha(game, `${page}?authkey=${rawAuth}`, 'fixture')
+    expect(result.records.map(record => [record.id, record.itemId])).toEqual([
+      [`${game}:100000001:2`, '10032'], [`${game}:100000001:1`, '']
+    ])
+    expect(result.checkpoints).toMatchObject([{ game, boundaryId: '2' }])
+  })
+
+  it.each([
+    { item_id: 'invalid' },
+    { item_id: '', name: '   ' },
+    { item_id: '', id: '' },
+    { item_id: '', uid: '' },
+    { item_id: '', rank_type: 'invalid' },
+    { item_id: '', time: '' }
+  ])('rejects malformed draws with %j', async fields => {
+    vi.stubGlobal('fetch', async () => reply([{ ...draw('1'), ...fields }]))
+    await expect(syncMiHoYoGacha('genshin', source, 'fixture')).rejects.toThrow('无效记录')
+  })
 })
 
 type DrawRow = ReturnType<typeof draw>
@@ -189,6 +214,25 @@ function merged(previous: GachaRecord[], incoming: GachaRecord[]): GachaRecord[]
 const source = `${genshin}?authkey=${rawAuth}`
 
 describe('MiHoYo incremental history sync', () => {
+  it('accepts named Genshin wishes with an empty item_id and uses the pull ID for paging and sync', async () => {
+    const wishes = history(21, 1021).map(row => ({ ...row, item_id: '' }))
+    const log = stubGenshinApi(wishes)
+    const initial = await syncMiHoYoGacha('genshin', source, 'fixture', { mode: 'full' })
+    expect(log.filter(entry => entry.type === '301').map(entry => entry.endId)).toEqual(['0', '1002'])
+    expect(initial.records).toHaveLength(21)
+    expect(initial.records[0]).toMatchObject({
+      id: 'genshin:100000001:1021', itemId: '', itemName: '合成条目', rankType: 5
+    })
+    expect(checkpointFor(initial)?.boundaryId).toBe('1021')
+
+    stubGenshinApi([draw('1022'), ...wishes])
+    const update = await syncMiHoYoGacha('genshin', source, 'fixture', { checkpoints: initial.checkpoints })
+    expect(update.earlyStopped).toBe(true)
+    expect(checkpointFor(update)?.boundaryId).toBe('1022')
+    expect(update.records[0].itemId).toBe('10032')
+    expect(merged(initial.records, update.records)).toHaveLength(22)
+  })
+
   it('stops at the trusted boundary and merges to the same records as a full traversal', async () => {
     stubGenshinApi(history(50, 1050))
     const initial = await syncMiHoYoGacha('genshin', source, 'fixture')

@@ -7,7 +7,7 @@ import { currentAppVersion } from '../services/appVersion'
 import { GachaIndex, recordIdentity } from './gachaIndex'
 import { decodeGachaArchive, exportGachaArchive } from './gachaFormats'
 import { isObject } from '../services/configValidation'
-import { isGachaGameId } from './newGames'
+import { isGachaGameId, isMiHoYoGameId } from './newGames'
 import {
   readSyncCheckpoints,
   syncKey,
@@ -73,6 +73,10 @@ function readEndfieldCheckpoints(value: unknown): Map<string, EndfieldHistoryChe
 
 function enrichRecord(previous: GachaRecord, incoming: GachaRecord): GachaRecord | undefined {
   const patch: Partial<GachaRecord> = {}
+  // A later sync or import can supply the item ID omitted by the history API.
+  if (isMiHoYoGameId(previous.game) && previous.itemId === '' && /^\d+$/.test(incoming.itemId)) {
+    patch.itemId = incoming.itemId
+  }
   for (const key of ['lang', 'gachaId', 'timestampMs', 'uigfGachaType', 'seq', 'count', 'sourceExtra'] as const) {
     if (previous[key] === undefined && incoming[key] !== undefined) Object.assign(patch, { [key]: incoming[key] })
   }

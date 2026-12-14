@@ -1092,6 +1092,14 @@ describe('fetchEndfieldHistory pagination and pool isolation', () => {
     })
   }
 
+  it('requires a character ID on official pulls even when the display name is present', async () => {
+    const error = await expectError(charPageFetch([
+      { list: [charRow('1003', { charId: '' })], hasMore: false }
+    ]))
+    expect(error.code).toBe('invalid-response')
+    expect(error.message).toContain('干员 ID')
+  })
+
   it('rejects duplicate pages and overlapping cursors', async () => {
     const error = await expectError(charPageFetch([
       { list: [charRow('1003'), charRow('1002')], hasMore: true },
