@@ -5,9 +5,12 @@ import * as zlib from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { md5Bytes } from '../src/main/services/hash'
 import {
-  downloadGameFile, downloadManifest, getHoYoMetadata, hoyoFetch, hoyoPortBudget, retryHoYo, withHoYoNetwork
+  downloadGameFile, downloadManifest, getHoYoMetadata, hoyoFetch, hoyoPortBudget, retryHoYo, streamGameBytes, withHoYoNetwork
 } from '../src/main/update/hoyoNetwork'
 import { startHoyoHttpFixture } from './fixtures/hoyoHttpFixture'
+import { getSophonBuild } from '../src/main/update/sophon'
+import { getPatchBuild } from '../src/main/update/sophonPatch'
+import { pruneHoYoCache } from '../src/main/update/hoyoCache'
 
 let directory: string
 let server: Awaited<ReturnType<typeof startHoyoHttpFixture>>
@@ -25,6 +28,34 @@ afterEach(async () => {
 })
 
 describe('Starward file transfer', () => {
+  it('times out a stalled body and cancels its reader', async () => {
+    const cancel = vi.fn()
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array([1, 2])) },
+      cancel
+    })))
+    const source = streamGameBytes(server.url, new AbortController().signal, () => {}, 40)
+    expect((await source.next()).value).toEqual(new Uint8Array([1, 2]))
+    await expect(source.next()).rejects.toThrow('长时间没有数据')
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('starts a new idle timer on every chunk during a steady slow transfer', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (const byte of [1, 2, 3, 4, 5]) {
+          await new Promise(resolve => setTimeout(resolve, 35))
+          controller.enqueue(new Uint8Array([byte]))
+        }
+        controller.close()
+      }
+    })))
+    const result: number[] = []
+    for await (const bytes of streamGameBytes(server.url, new AbortController().signal, () => {}, 110)) {
+      result.push(...bytes)
+    }
+    expect(result).toEqual([1, 2, 3, 4, 5])
+  })
   it.each(['honor', 'ignore'] as const)('resumes a complete file when the CDN will %s Range', async range => {
     server.route('/game', { body: '0123456789', range })
     const path = join(directory, 'game.tmp')
@@ -36,13 +67,70 @@ describe('Starward file transfer', () => {
     expect(Atomics.load(new BigUint64Array(hoyoPortBudget), 0) & 15n).toBe(2n)
   })
 
-  it('writes a resumed range at the local offset inside the selected patch slice', async () => {
-    server.route('/patch', { body: '0123456789' })
+  it.each(['honor', 'wrong-start'] as const)('appends a resumed patch slice when the CDN reports %s', async range => {
+    server.route('/patch', { body: '0123456789', range })
     const path = join(directory, 'patch_4')
     await fs.writeFile(path, '45')
     await downloadGameFile({ path, url: server.url + '/patch', size: 4, offset: 4 })
     expect(await fs.readFile(path, 'utf8')).toBe('4567')
     expect(server.requests.map(request => request.range)).toEqual(['bytes=6-7', 'bytes=6-7'])
+  })
+
+  it('re-checks the restart budget before a 200 overwrites the retained prefix', async () => {
+    server.route('/restart-check', { body: '0123456789', range: 'ignore' })
+    const path = join(directory, 'restart-check.tmp')
+    await fs.writeFile(path, '012')
+    const onRestart = vi.fn(async () => {
+      expect(await fs.readFile(path, 'utf8')).toBe('012')
+      throw new Error('空间不足')
+    })
+    await expect(downloadGameFile({
+      path, url: server.url + '/restart-check', size: 10, onRestart
+    })).rejects.toThrow('空间不足')
+    expect(onRestart).toHaveBeenCalledOnce()
+    expect(await fs.readFile(path, 'utf8')).toBe('012')
+  })
+
+  it('keeps the retained prefix when a 200 body disconnects during the restart', async () => {
+    Atomics.store(new BigUint64Array(hoyoPortBudget), 0, (BigInt(Date.now() + 60_000) << 4n) + 10n)
+    server.route('/restart-break', {
+      body: '0123456789', range: 'ignore', interrupt: { after: 4, mode: 'disconnect', delayMs: 150 }
+    })
+    const path = join(directory, 'restart-break.tmp')
+    await fs.writeFile(path, '012')
+    await expect(downloadGameFile({
+      path, url: server.url + '/restart-break', size: 10
+    })).rejects.toThrow()
+    expect(await fs.readFile(path, 'utf8')).toBe('0123')
+
+    server.route('/restart-break', { body: '0123456789' })
+    await downloadGameFile({ path, url: server.url + '/restart-break', size: 10 })
+    expect(await fs.readFile(path, 'utf8')).toBe('0123456789')
+    expect(server.requests.map(request => request.range)).toEqual(['bytes=3-', 'bytes=4-'])
+  })
+
+  it('rejects a 200 response for a nonzero patch offset without touching the slice', async () => {
+    server.route('/patch-ignore', { body: '0123456789', range: 'ignore' })
+    const path = join(directory, 'patch-ignore_4')
+    await fs.writeFile(path, '45')
+    await expect(downloadGameFile({
+      path, url: server.url + '/patch-ignore', size: 4, offset: 4
+    })).rejects.toThrow('Range')
+    expect(await fs.readFile(path, 'utf8')).toBe('45')
+    expect(server.requests.map(request => request.range)).toEqual(['bytes=6-7', 'bytes=6-7'])
+  })
+
+  it('rejects a short response and resumes it instead of treating it as complete', async () => {
+    server.route('/short', { body: '012' }, { body: '012' })
+    const path = join(directory, 'short.tmp')
+    await expect(downloadGameFile({ path, url: server.url + '/short', size: 5 }))
+      .rejects.toThrow('不完整')
+    expect(await fs.readFile(path, 'utf8')).toBe('012')
+
+    server.route('/short', { body: '01234' }, { body: '01234' })
+    await downloadGameFile({ path, url: server.url + '/short', size: 5 })
+    expect(await fs.readFile(path, 'utf8')).toBe('01234')
+    expect(server.requests.map(request => request.range)).toEqual([null, null, 'bytes=3-', 'bytes=3-'])
   })
 
   it('keeps a partial download after cancellation and resumes it on the next task', async () => {
@@ -106,6 +194,38 @@ it('identifies each request as the installed KevinLauncher build', async () => {
 
 describe('Starward cache', () => {
   const zstd = (zlib as typeof zlib & { zstdCompressSync?: (bytes: Buffer) => Buffer }).zstdCompressSync
+
+  it('evicts expired and oversized owned entries and preserves unrelated or offline metadata', async () => {
+    for (const [index, name] of ['expired.json', 'old.json', 'new.json', 'offline.json', 'keep.txt'].entries()) {
+      const file = join(directory, name)
+      await fs.writeFile(file, 'data')
+      await fs.utimes(file, new Date(1000 + index * 1000), new Date(1000 + index * 1000))
+    }
+    await pruneHoYoCache(directory, { stems: /\.json$/, age: 4500, bytes: 4,
+      preserved: new Set(['offline.json']) }, 6000)
+    expect((await fs.readdir(directory)).sort()).toEqual(['keep.txt', 'new.json', 'offline.json'])
+  })
+
+  it('keeps CHUNK and LDIFF builds separate for identical package IDs on different branches', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input))
+      const branch = url.searchParams.get('branch')
+      return Response.json({ retcode: 0, data: {
+        build_id: 'build-' + branch, patch_id: 'patch-' + branch, tag: '1.2.3', manifests: []
+      } })
+    })
+    await withHoYoNetwork(directory, 'runner', async () => {
+      const a = { packageId: 'shared', branch: 'stable', password: '' }
+      const b = { ...a, branch: 'preview' }
+      for (let i = 0; i < 2; i++) {
+        expect((await getSophonBuild(a, '1.2.3')).buildId).toBe('build-stable')
+        expect((await getSophonBuild(b, '1.2.3')).buildId).toBe('build-preview')
+        expect((await getPatchBuild(a)).patchId).toBe('patch-stable')
+        expect((await getPatchBuild(b)).patchId).toBe('patch-preview')
+      }
+    })
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
 
   it.skipIf(!zstd)('reuses the uncompressed manifest after a reload and validates size and digest', async () => {
     const plain = Buffer.from('verified protobuf fixture')

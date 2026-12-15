@@ -1,0 +1,6 @@
+{
+  "schema": 3,
+  "version": "3.1.1",
+  "baseline": "3.1.0",
+  "operations": ["repair-game-icons"]
+}

@@ -1,0 +1,15 @@
+.dynamic-module { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; padding:1rem; min-inline-size:0; overflow-wrap:anywhere; color:var(--fg); }
+.dynamic-module-title, .dynamic-module-value, .dynamic-module > p, .dynamic-module > img, .dynamic-module > progress { flex-basis:100%; min-width:0; margin:0; }
+.dynamic-module-title, .dynamic-module-value { display:flex; align-items:center; justify-content:space-between; gap:.6rem; flex-wrap:wrap; }
+.dynamic-module-value output { font-variant-numeric:tabular-nums; }
+.dynamic-module img { width:100%; max-height:140px; object-fit:contain; }
+.dynamic-module progress { accent-color:var(--brand); }
+.dynamic-home-module { max-width:100%; }
+.dynamic-float { height:100dvh; overflow:auto; padding:10px; color:var(--fg); }
+[data-extension-hidden=""] { display:none !important; }
+[data-extension-hidden="keep-size"] { visibility:hidden !important; }
+[data-extension-moved]:popover-open {
+  position: fixed !important;
+  inset: anchor(top) auto auto anchor(left) !important;
+  width: anchor-size(width) !important;
+}

@@ -1,0 +1,109 @@
+{
+  "parameters": [
+    {
+      "scope": "hud",
+      "id": "pattern",
+      "name": "HUD 皮肤",
+      "kind": "enum",
+      "default": "rain",
+      "storageScope": "app",
+      "options": [
+        { "value": "rain", "label": "码雨" },
+        { "value": "glow", "label": "发光条" }
+      ],
+      "bindings": [
+        {
+          "to": "hud",
+          "property": "css",
+          "values": { "rain": "hud/rain.css", "glow": "hud/glow.css" }
+        },
+        {
+          "to": "hud",
+          "property": "decoration",
+          "values": { "rain": "rain", "glow": "edge-glow" }
+        }
+      ]
+    },
+    {
+      "scope": "hud",
+      "id": "direction",
+      "name": "码雨方向",
+      "kind": "enum",
+      "default": "right",
+      "storageScope": "app",
+      "options": [
+        { "value": "right", "label": "向右" },
+        { "value": "left", "label": "向左" }
+      ],
+      "visibleWhen": { "parameter": "pattern", "equals": "rain" },
+      "bindings": [
+        { "to": "hud", "property": "direction" }
+      ]
+    },
+    {
+      "scope": "hud",
+      "id": "edge",
+      "name": "发光位置",
+      "kind": "enum",
+      "default": "top",
+      "storageScope": "app",
+      "options": [
+        { "value": "top", "label": "上边" },
+        { "value": "right", "label": "右边" },
+        { "value": "bottom", "label": "下边" },
+        { "value": "left", "label": "左边" }
+      ],
+      "visibleWhen": { "parameter": "pattern", "equals": "glow" },
+      "bindings": [
+        { "to": "hud", "property": "edge" }
+      ]
+    },
+    {
+      "scope": "hud",
+      "id": "glass",
+      "name": "HUD 底色浓度",
+      "kind": "number",
+      "default": 0.9,
+      "min": 0.2,
+      "max": 1,
+      "step": 0.05,
+      "bindings": [
+        { "to": "hud", "property": "backgroundOpacity" }
+      ]
+    },
+    {
+      "scope": "transition.page",
+      "id": "direction",
+      "name": "切页码雨方向",
+      "kind": "enum",
+      "default": "right",
+      "storageScope": "launcher",
+      "options": [
+        { "value": "right", "label": "向右" },
+        { "value": "left", "label": "向左" },
+        { "value": "up", "label": "向上" },
+        { "value": "down", "label": "向下" }
+      ],
+      "bindings": [
+        { "to": "effect", "property": "direction" }
+      ]
+    },
+    {
+      "scope": "transition.launch",
+      "id": "direction",
+      "name": "启动码雨方向",
+      "kind": "enum",
+      "default": "down",
+      "storageScope": "app",
+      "options": [
+        { "value": "right", "label": "向右" },
+        { "value": "left", "label": "向左" },
+        { "value": "up", "label": "向上" },
+        { "value": "down", "label": "向下" }
+      ],
+      "bindings": [
+        { "to": "effect", "property": "direction" }
+      ]
+    }
+  ]
+}

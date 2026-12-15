@@ -1,11 +1,12 @@
 import { createWriteStream, createReadStream, promises as fs } from 'fs'
-import { spawn } from 'child_process'
 import { dirname, join } from 'path'
 import { pipeline } from 'stream/promises'
 import { setTimeout as wait } from 'timers/promises'
+import { extractZip } from '../update/zipAes'
 import { throttle } from './rateLimit'
 import { sha256File } from './hash'
-import { isPositiveFileSize, isSha256 } from './appUpdateManifest'
+import { isPositiveFileSize, isSha256, matchesUpdateTransfer } from './appUpdateManifest'
+import { requireDiskSpace } from './diskSpace'
 
 /**
  * Downloading / unpacking the update payload of a new launcher version.
@@ -14,9 +15,10 @@ import { isPositiveFileSize, isSha256 } from './appUpdateManifest'
  * - `downloadPayload` fetches it over several connections, keeping one `.partN`
  *   file per connection so an interrupted or **paused** download continues with
  *   an HTTP `Range` request instead of starting over.
- * - `extractPayload` unpacks it with Windows' bundled bsdtar and reports the
- *   progress by watching the staging directory grow. This step is what the UI
- *   shows as "install progress" and it is deliberately not pausable.
+ * - `extractPayload` unpacks it with the project's streaming ZIP extractor and
+ *   reports the progress by watching the staging directory grow. This step is
+ *   what the UI shows as "install progress" and it is deliberately not
+ *   pausable.
  */
 
 const USER_AGENT = 'KevinLauncher'
@@ -80,12 +82,8 @@ async function checkResponse(
   expectedBytes: number,
   range?: { start: number; end: number; size: number }
 ): Promise<void> {
-  const type = range ? 206 : 200
-  const length = response.headers.get('content-length')
   const declared = response.headers.get('content-range')
-  const expected = range ? `bytes ${range.start}-${range.end - 1}/${range.size}` : null
-  if (response.status !== type || !response.body || declared !== expected ||
-      (length !== null && Number(length) !== expectedBytes)) {
+  if (!response.body || !matchesUpdateTransfer(response.status, response.headers, expectedBytes, range)) {
     await cancelBody(response)
     throw new Error(`下载响应无效（HTTP ${response.status} / Content-Range: ${declared ?? '无'}）`)
   }
@@ -232,6 +230,10 @@ export async function downloadPayload(
     parts.push({ path, start, end, bytes })
   }
   const whole = { path: `${dest}.full`, start: 0, end: size, bytes: 0 }
+  // The saved ranges and the assembled file can coexist during verification.
+  // Existing reusable bytes already consume disk space.
+  const reused = parts.reduce((sum, part) => sum + part.bytes, 0)
+  await requireDiskSpace([{ path: dest, bytes: size * 2 - reused }])
   let singleConnection = false
   const current = (): number => singleConnection ? whole.bytes : parts.reduce((sum, part) => sum + part.bytes, 0)
   let previous = current()
@@ -318,8 +320,15 @@ export async function downloadPayload(
 }
 
 /**
- * Unpacks `archive` into `destDir` with bsdtar, reporting progress as the
- * destination grows towards `expectedBytes`. Not cancellable by design.
+ * Unpacks `archive` into `destDir` with the project's streaming ZIP extractor,
+ * reporting progress as the destination grows towards `expectedBytes`. Not
+ * cancellable by design.
+ *
+ * Application payloads are produced by Windows `tar`, so every entry is rooted
+ * at `./`; `stripCurrentDirectory` accepts that layout while leaving the
+ * extractor's strict path validation in place. Extraction runs in-process, so
+ * the archive and staging paths and UTF-8 entry names never pass through a
+ * system code page or an external program's command line.
  */
 export async function extractPayload(
   archive: string,
@@ -342,16 +351,12 @@ export async function extractPayload(
   }, 500)
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn('tar', ['-xf', archive, '-C', destDir], {
-        windowsHide: true,
-        stdio: 'ignore'
-      })
-      child.on('error', reject)
-      child.on('exit', (code) =>
-        code === 0 ? resolve() : reject(new Error(`解压失败（tar 退出码 ${code}）`))
-      )
-    })
+    try {
+      await extractZip({ zipPath: archive, destDir, stripCurrentDirectory: true })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new Error(`解压失败：${detail}`)
+    }
     onProgress?.(expectedBytes, expectedBytes)
   } finally {
     finished = true

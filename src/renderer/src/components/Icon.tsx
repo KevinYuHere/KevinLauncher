@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import { useId, type ReactElement } from 'react'
 
 // Inline 24×24 stroke icons (no icon-font / SVG spritesheet dependency). All
 // paths inherit `currentColor`, so an icon always matches its button's colour.
@@ -152,8 +152,10 @@ const PATHS: Record<IconName, ReactElement> = {
 
 /** Renders one of the built-in stroke icons at `size` px (defaults to 22). */
 export default function Icon({ name, size = 22 }: IconProps): ReactElement {
+  const shape = useId()
   return (
     <svg
+      className="kl-line-icon"
       width={size}
       height={size}
       viewBox="0 0 24 24"
@@ -164,7 +166,8 @@ export default function Icon({ name, size = 22 }: IconProps): ReactElement {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {PATHS[name]}
+      <g id={shape}>{PATHS[name]}</g>
+      <use className="kl-icon-inner" href={'#'+shape} transform="translate(4.56 4.56) scale(.62)" display="none" />
     </svg>
   )
 }

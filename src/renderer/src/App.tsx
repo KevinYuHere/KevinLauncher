@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,22 +12,27 @@ import {
 import type {
   AddonDescriptor,
   AppEntry,
-  AppUpdateInfo,
-  AppUpdateState,
+  AppSettingsPatch,
+  CacheKind,
+  DiskCacheKind,
   HomeModuleId,
+  IdentityVInstallerRef,
+  LauncherFontScript,
   LauncherSettings,
   LaunchMethod,
   LinkedLaunch,
   NewAppEntry,
   RunningApp,
-  UpdateInfo,
-  UpdateStatus,
   UsageReport,
   WallpaperSettings
 } from '@shared/types'
+import { useWallpaperRotation } from './useWallpaperRotation'
+import { useGameUpdates } from './useGameUpdates'
+import { infoFor, updateInfoSource } from './gameUpdateChecks'
 import { currentWallpaper, isVideoFile } from '@shared/appEntry'
+import { dataErrorDetails } from '@shared/dataErrors'
 import Rail from './components/Rail'
-import { perf } from './perfProbe'
+import { perf, perfEnabled } from './perfProbe'
 import GamesRow from './components/GamesRow'
 import LinkedLaunchRow from './components/LinkedLaunchRow'
 import WindowControls from './components/WindowControls'
@@ -34,50 +41,70 @@ import HomeView from './components/HomeView'
 import GachaView from './components/GachaView'
 import UpdateView from './components/UpdateView'
 import SettingsView from './components/SettingsView'
+import AppearanceView, { type AppearanceSection } from './components/AppearanceView'
+import GameDiscovery from './components/GameDiscovery'
+import { effectiveClassicGlass } from '@shared/classicAppearance'
+import { ThemeRuntime, useThemeLibrary } from './theme/packRuntime'
+import { SceneAtmosphereLayer } from './theme/sceneAtmosphere'
+import ParallaxWallpaper, {type DepthBackdrop} from './components/ParallaxWallpaper'
 import ModuleManagerView from './components/ModuleManagerView'
+import ThemeLibrary from './components/ThemeLibrary'
+import Segmented from './components/Segmented'
+import { ExtensionModulesManager, ExtensionPage, moduleFailure } from './theme/moduleRuntime'
+import { ModulePatches } from './theme/modulePatches'
 import LinkedLaunchView from './components/LinkedLaunchView'
-import LaunchTransition from './components/LaunchTransition'
 import Toaster, { showToast } from './components/toast'
 import ThemeClickEffect from './components/ThemeClickEffect'
+import { SpecialThemeProvider } from './theme/ThemeScope'
 import { sweepAfterPageSlide } from './themeTextSweep'
 import { installInputSweep } from './inputSweep'
-import { burstMitiaMolecules, burstThemeTriangles } from './themeParticles'
 import { installNoNativeTooltips } from './noNativeTooltips'
 import { installPressJelly } from './drag/pressJelly'
 import GalleryView from './components/GalleryView'
 import PlayTimeView from './components/PlayTimeView'
 import NewAppDialog from './components/NewAppDialog'
 import AppUpdateDialog from './components/AppUpdateDialog'
+import UpgradeLoading from './components/UpgradeLoading'
+import TaskWorkspace from './components/TaskWorkspace'
 import UpdateRing from './components/UpdateRing'
 import { ConfirmHost, confirm } from './components/confirm'
 import IconCropper from './components/IconCropper'
 import type { ViewId } from './viewTypes'
 import { backgroundUrl, brandUrl, defaultIconUrl, fileUrl } from './media'
 import { directoriesOverlap } from '@shared/paths'
-import { updateChromeContrast } from './contrast'
-import { applyGlass, applyTheme, installTextureScatter, scatterTextureOffsets } from './theme'
-import { applySpecialTheme } from './specialTheme'
-import { SpecialThemeProvider } from './theme/ThemeScope'
+import { scheduleChromeContrast } from './contrast'
+import { applyGlass, applyMaterialTexturePage, applyTheme } from './theme'
+import { materialTexturePageKey } from './theme/textureSession'
 import { extractVideoAccent } from './videoAccent'
 import { usePreparedWallpaper } from './usePreparedWallpaper'
 import { installWallpaperRegionUpdater, updateWallpaperRegions } from './wallpaperRegion'
+import { useVisualActivity, useWindowVisible } from './useWindowVisible'
+import { useDebouncedEntitySave } from './useDebouncedEntitySave'
+import { useAppLaunch } from './useAppLaunch'
+import { useLauncherStartup } from './useLauncherStartup'
+import { useLauncherUpdate } from './useLauncherUpdate'
+import { setLiquidVisible } from './liquidMaterial'
+import { setSpringsActive } from './drag/spring'
+import { clearThumbnailCache, thumbnailCacheUsage } from './gallery/thumbs'
+import { clearWallpaperCache, wallpaperDiskUsage, wallpaperMemoryUsage } from './wallpaperPrepared'
+import { formatBytes } from './format'
+import { applyLauncherTypography } from './launcherTypography'
+import { LatestRead } from './latestRead'
 
-/** Local calendar date as `YYYY-MM-DD` (used to run daily update checks). */
-function localDate(): string {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const LaunchTransition = lazy(() => import('./components/LaunchTransition'))
+
+/** Identity V updates its selected idv-login; the game directory is optional. */
+function isIdentityVEntry(entry: AppEntry | null | undefined): boolean {
+  return entry?.addonId === 'identityv'
 }
 
-/** No upgrade running (mirrors the main process' idle state). */
-const IDLE_APP_UPDATE: AppUpdateState = {
-  phase: 'idle',
-  version: null,
-  percent: 0,
-  transferred: 0,
-  total: 0,
-  bytesPerSecond: 0,
-  installPercent: 0,
-  message: ''
+/**
+ * Identity V's catalog entry intentionally has no bring-your-own game updater,
+ * but its independent idv-login update page is still available. Other games
+ * gain the page only from their add-on capability.
+ */
+function hasUpdatePage(entry: AppEntry | null, addon: AddonDescriptor | undefined): boolean {
+  return !!addon?.capabilities.update || isIdentityVEntry(entry)
 }
 
 export default function App(): ReactElement {
@@ -85,14 +112,25 @@ export default function App(): ReactElement {
   const [running, setRunning] = useState<RunningApp[]>([])
   const [addons, setAddons] = useState<AddonDescriptor[]>([])
   const [currentId, setCurrentId] = useState<string | null>(null)
+  const themeLibrary = useThemeLibrary()
   const [view, setView] = useState<ViewId>('home')
+  const [moduleGallery,setModuleGallery] = useState<{appId:string;start:number;end:number} | null>(null)
+  useEffect(()=>window.api.onModuleGallery((appId,range)=>{
+    setCurrentId(appId)
+    setModuleGallery(range ? {appId,...range} : null)
+    setView('gallery')
+  }),[])
+  useEffect(()=>{ if (view !== 'gallery') setModuleGallery(null) },[view])
+  const [extensionPage,setExtensionPage] = useState({owner:'',id:''})
+  const openExtensionPage = (owner:string,id:string) => { setExtensionPage({owner,id}); setView('extension') }
   const [showAdd, setShowAdd] = useState(false)
+  const [appearanceSection, setAppearanceSection] = useState<AppearanceSection | null>(null)
   const [moduleSection, setModuleSection] = useState<HomeModuleId | null>(null)
+  const [advancedTab, setAdvancedTab] = useState<'modules' | 'extensions'>('modules')
   const [linkedFocusId, setLinkedFocusId] = useState<string | null>(null)
   const [linkedLaunches, setLinkedLaunches] = useState<LinkedLaunch[]>([])
   const [totals, setTotals] = useState<Record<string, number>>({})
-  const [updateInfos, setUpdateInfos] = useState<Record<string, UpdateInfo>>({})
-  const [updateStatuses, setUpdateStatuses] = useState<Record<string, UpdateStatus>>({})
+  const { updateInfos, updateStatuses, checkUpdate } = useGameUpdates(apps, view, currentId)
 
   const [gamesHidden, setGamesHidden] = useState(false)
   const [peeking, setPeeking] = useState(false)
@@ -104,68 +142,94 @@ export default function App(): ReactElement {
     blur: number
     dim: number
   } | null>(null)
-  const bgSaveTimer = useRef<number | undefined>(undefined)
   const bgRaf = useRef(0)
+  const saveBgTuning = useDebouncedEntitySave()
   const [launcherSettings, setLauncherSettings] = useState<LauncherSettings>({
     iconFile: null,
     fontFamily: null,
+    fontFamilyEn: null,
+    fontFamilyZh: null,
     closeAction: 'close',
     afterLaunch: 'none',
     autoStart: 'off',
     sidebarMaterial: true,
+    sceneAtmosphere: 'none',
     updateChannel: 'stable',
     downloadLimitMbps: 0,
     themeAreas: {},
     themeLocks: {},
-    themePolicyVersion: null
+    themePolicyVersion: null,
+    themePolicyApplied: [],
+    featureIntroApplied: []
   })
   const [fonts, setFonts] = useState<string[]>([])
   const [version, setVersion] = useState('')
   const [cropSrc, setCropSrc] = useState<string | null>(null)
   const cropResolver = useRef<((value: string | null) => void) | null>(null)
   const [appsLoaded, setAppsLoaded] = useState(false)
+  const [startupError, setStartupError] = useState('')
+  const [startupAttempt, setStartupAttempt] = useState(0)
+  const windowIsVisible = useWindowVisible()
+  const {
+    upgradeMigration, setUpgradeMigration, upgradeMigrationActive, upgradeDiscovery,
+    bootDiscovery, bootDiscoveryActive, featureIntro, featureDialog, dismissIntro
+  } = useLauncherStartup(appsLoaded, startupError, windowIsVisible)
+  useEffect(()=>{
+    if (appsLoaded && !startupError && !upgradeMigrationActive) void window.api.moduleContext(currentId).catch(moduleFailure)
+  },[currentId,apps,appsLoaded,startupError,upgradeMigrationActive])
+  // Continuous decoration, wallpaper depth and scene atmosphere share one
+  // launcher-owned gate, so returning restores them even while a game runs.
+  const visible = useVisualActivity()
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-visual-paused', !visible)
+    setLiquidVisible(visible)
+    setSpringsActive(visible)
+    return () => {
+      document.documentElement.removeAttribute('data-visual-paused')
+    }
+  }, [visible])
   const [gachaNotice, setGachaNotice] = useState<{
     name: string
     bannerName: string
     page: number
   } | null>(null)
   const animRef = useRef<HTMLDivElement>(null)
+  const texturePageRef = useRef<HTMLElement>(null)
   const prevViewRef = useRef<ViewId>('home')
-  /** Last date (local `YYYY-MM-DD`) each app was checked, so a check runs once a day. */
-  const checkedUpdateDate = useRef<Map<string, string>>(new Map())
-  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
-  const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>(IDLE_APP_UPDATE)
-  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null)
-  const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [launchFx, setLaunchFx] = useState<{
-    effect: AppEntry['launchEffect']
-    key: number
-    originX: number
-    originY: number
-  } | null>(null)
-  const [updateCheckText, setUpdateCheckText] = useState('')
+  const {
+    appUpdate, appUpdateState, criticalDialog, criticalUpdateError, updateOffer, dismissUpdate,
+    checkingUpdate, updateCheckText, hostIncomplete, completingHost, completeHost,
+    handleUpdateStart, handleUpdateToggle, handleCheckUpdate, changeUpdateChannel
+  } = useLauncherUpdate()
   const [dataDir, setDataDir] = useState('')
   /** Windows desktop wallpaper — background when the launcher has no apps. */
   const [desktopWall, setDesktopWall] = useState<string | null>(null)
   const [programDir, setProgramDir] = useState('')
   const [usage, setUsage] = useState<UsageReport | null>(null)
+  const [cleaningUsage, setCleaningUsage] = useState(false)
+  const clearingCache = useRef(false)
+  const usageRevision = useRef(0)
 
-  const refreshApps = useCallback(async (): Promise<void> => {
-    setApps(await window.api.listApps())
-  }, [])
-  const refreshRunning = useCallback(async (): Promise<void> => {
-    setRunning(await window.api.listRunning())
-  }, [])
-  const refreshTotals = useCallback(async (): Promise<void> => {
-    setTotals(await window.api.playTimeTotals())
-  }, [])
-  const refreshLinked = useCallback(async (): Promise<void> => {
-    setLinkedLaunches(await window.api.listLinkedLaunches())
-  }, [])
+  const [reads] = useState(() => ({
+    apps: new LatestRead<AppEntry[]>(setApps),
+    running: new LatestRead<RunningApp[]>(setRunning),
+    totals: new LatestRead<Record<string, number>>(setTotals),
+    linked: new LatestRead<LinkedLaunch[]>(setLinkedLaunches)
+  }))
+  const refreshApps = useCallback(() => reads.apps.run(() => window.api.listApps()), [reads])
+  const refreshRunning = useCallback(() => reads.running.run(() => window.api.listRunning()), [reads])
+  const refreshTotals = useCallback(() => reads.totals.run(() => window.api.playTimeTotals()), [reads])
+  const refreshLinked = useCallback(() => reads.linked.run(() => window.api.listLinkedLaunches()), [reads])
+  // Startup already reads the runtime. Refresh only on an actual return from the tray.
+  const wasVisible = useRef(windowIsVisible)
+  useEffect(() => {
+    const restored = windowIsVisible && !wasVisible.current
+    wasVisible.current = windowIsVisible
+    if (restored) void refreshRunning().catch(console.error)
+  }, [windowIsVisible, refreshRunning])
 
-  const handleReorder = useCallback(async (ids: string[]): Promise<void> => {
-    setApps(await window.api.reorderApps(ids))
-  }, [])
+  const handleReorder = useCallback((ids: string[]) =>
+    reads.apps.run(() => window.api.reorderApps(ids)), [reads])
 
   const toggleGames = useCallback(async (): Promise<void> => {
     const next = !gamesHidden
@@ -173,37 +237,6 @@ export default function App(): ReactElement {
     setGamesHidden(next)
     await window.api.setGamesRowHidden(next)
   }, [gamesHidden])
-
-  /** Games-bar toggle: a themed trail follows the button to its new position. */
-  const spawnGamesTrail = useCallback((): void => {
-    const mode = document.documentElement.getAttribute('data-special-games-bar')
-    if (mode !== 'starsnow' && mode !== 'mitia') return
-    const start = performance.now()
-    let last = 0
-    const tick = (now: number): void => {
-      if (now - last > 100) {
-        const button = document.querySelector<HTMLElement>('.games-toggle')
-        if (button) {
-          const r = button.getBoundingClientRect()
-          const x = r.left + r.width / 2
-          const y = r.top + r.height / 2
-          if (mode === 'mitia') {
-            burstMitiaMolecules(x, y, { count: 1, distance: 72 })
-          } else {
-            burstThemeTriangles(x, y, { count: 1, size: 10, distance: 58, duration: 650 })
-          }
-        }
-        last = now
-      }
-      if (now - start < 460) requestAnimationFrame(tick)
-    }
-    requestAnimationFrame(tick)
-  }, [])
-
-  const handleGamesToggle = useCallback((): void => {
-    spawnGamesTrail()
-    void toggleGames()
-  }, [spawnGamesTrail, toggleGames])
 
   const gamesWrapRef = useRef<HTMLDivElement>(null)
   // After a chip drag settles: if the row was only peeking and the pointer is no
@@ -216,30 +249,43 @@ export default function App(): ReactElement {
   }, [gamesHidden])
 
   useEffect(() => {
+    if (upgradeMigrationActive) return
+    let current = true
+    setStartupError('')
+    const showLoadError = (error: unknown): void => {
+      if (current) setStartupError(dataErrorDetails(error)?.message ?? (error instanceof Error ? error.message : String(error)))
+    }
     void (async (): Promise<void> => {
-      setAddons(await window.api.listAddons())
-      setGamesHidden((await window.api.getUiPrefs()).gamesRowHidden)
-      await refreshApps()
-      await refreshRunning()
-      await refreshTotals()
-      await refreshLinked()
-      setAppsLoaded(true)
+      try {
+        const [addons, prefs, settings] = await Promise.all([
+          window.api.listAddons(), window.api.getUiPrefs(), window.api.getLauncherSettings(),
+          refreshApps(), refreshRunning(), refreshTotals(), refreshLinked()
+        ])
+        if (!current) return
+        setAddons(addons)
+        setGamesHidden(prefs.gamesRowHidden)
+        setLauncherSettings(settings)
+        setAppsLoaded(true)
+      } catch (error) {
+        showLoadError(error)
+      }
     })()
     const offApps = window.api.onAppsChanged(() => {
-      void refreshApps()
-      void refreshLinked()
+      void Promise.all([refreshApps(), refreshLinked()]).catch((error) =>
+        showToast(`刷新应用列表失败：${dataErrorDetails(error)?.message ?? (error as Error).message}`)
+      )
     })
-    const offRunning = window.api.onRunningChanged(() => void refreshRunning())
-    const offPlayTime = window.api.onPlayTimeChanged(() => void refreshTotals())
+    const offRunning = window.api.onRunningChanged(() => void refreshRunning().catch(console.error))
+    const offPlayTime = window.api.onPlayTimeChanged(() => void refreshTotals().catch(console.error))
     return () => {
+      current = false
       offApps()
       offRunning()
       offPlayTime()
     }
-  }, [refreshApps, refreshRunning, refreshTotals, refreshLinked])
+  }, [refreshApps, refreshRunning, refreshTotals, refreshLinked, startupAttempt, showToast, upgradeMigrationActive])
 
   useEffect(() => {
-    void window.api.getLauncherSettings().then(setLauncherSettings)
     void window.api.listFonts().then(setFonts)
     void window.api.appVersion().then(setVersion)
     void window.api.desktopWallpaper().then(setDesktopWall)
@@ -247,65 +293,20 @@ export default function App(): ReactElement {
       setDataDir(info.current)
       setProgramDir(info.programDir)
     })
-    void window.api.housekeepingUsage().then(setUsage)
     return window.api.onLauncherChanged(() =>
       void window.api.getLauncherSettings().then(setLauncherSettings)
     )
   }, [])
 
-  // Launcher self-update: adopt the result of the startup / 24h check (the main
-  // process runs it) and of any later check.
+  // Resolve the legacy single font and the independent English/Chinese choices
+  // into one controlled font-face pair plus the existing `--app-font` token.
   useEffect(() => {
-    void window.api.appUpdateStatus().then((status) => {
-      if (status.info) setAppUpdate(status.info)
-    })
-    return window.api.onAppUpdateAvailable(setAppUpdate)
-  }, [])
-
-  // Download / install progress for the rail indicator.
-  useEffect(() => {
-    void window.api.appUpdateState().then(setAppUpdateState)
-    return window.api.onAppUpdateState(setAppUpdateState)
-  }, [])
-
-  // Once the download has taken over, the dialog steps aside; the rail ring shows
-  // progress. This also handles a critical update auto-starting without a click.
-  // A critical failure closes the normal dialog and shows the blocking retry card.
-  useEffect(() => {
-    if (!appUpdate) return
-    const phase = appUpdateState.phase
-    const sameVersion = appUpdateState.version === appUpdate.version
-    if (
-      sameVersion &&
-      (phase === 'downloading' ||
-        phase === 'paused' ||
-        phase === 'installing' ||
-        phase === 'done' ||
-        (phase === 'error' && appUpdateState.critical))
-    ) {
-      setAppUpdate(null)
-    }
-  }, [appUpdate, appUpdateState])
-
-  const handleUpdateStart = useCallback((): void => {
-    // The dialog steps aside; the rail ring shows the progress from now on.
-    setAppUpdate(null)
-    void window.api.appUpdateStart()
-  }, [])
-
-  const handleUpdateToggle = useCallback((): void => {
-    void window.api.appUpdateToggle()
-  }, [])
-
-
-  useEffect(() => {
-    const root = document.documentElement
-    if (launcherSettings.fontFamily) {
-      root.style.setProperty('--app-font', `"${launcherSettings.fontFamily}"`)
-    } else {
-      root.style.removeProperty('--app-font')
-    }
-  }, [launcherSettings.fontFamily])
+    applyLauncherTypography(document, launcherSettings)
+  }, [
+    launcherSettings.fontFamily,
+    launcherSettings.fontFamilyEn,
+    launcherSettings.fontFamilyZh
+  ])
 
   // Non-blocking gacha fetch notification (survives page switches).
   useEffect(() => {
@@ -341,59 +342,73 @@ export default function App(): ReactElement {
     [current, running]
   )
 
-
-
-  /** Manual "check for updates": report the outcome as a toast. */
-  const handleCheckUpdate = useCallback(async (): Promise<void> => {
-    setCheckingUpdate(true)
-    setUpdateCheckText('正在检查…')
-    try {
-      const status = await window.api.appUpdateCheck()
-      if (status.hasUpdate && status.info) {
-        // Same dialog as the automatic startup check.
-        setDismissedUpdate(null)
-        setAppUpdate(status.info)
-        setUpdateCheckText(`发现新版本 ${status.info.version}`)
-        showToast(`发现新版本 ${status.info.version}`)
-      } else if (status.error) {
-        setUpdateCheckText(`检查失败：${status.error}`)
-        showToast(`检查更新失败：${status.error}`)
-      } else {
-        setUpdateCheckText('已是最新版本')
-        showToast('已是最新版本')
-      }
-    } finally {
-      setCheckingUpdate(false)
+  const refreshUsage = useCallback(async (): Promise<void> => {
+    const revision = ++usageRevision.current
+    const [disk, wallpaperDisk] = await Promise.all([
+      window.api.housekeepingUsage(), wallpaperDiskUsage().catch(() => null)
+    ])
+    if (revision === usageRevision.current) {
+      setUsage({ ...disk, wallpaperDisk, thumbnailMemory: thumbnailCacheUsage(),
+        wallpaperMemory: wallpaperMemoryUsage() })
     }
-  }, [showToast])
+  }, [])
 
-  /** Cleans the selected caches and refreshes the usage report. */
-  const handleCleanUsage = useCallback(
-    async (kinds: ('staging' | 'thumbs' | 'logs')[]): Promise<void> => {
-      try {
-        setUsage(await window.api.housekeepingClean(kinds))
-        showToast('已清理所选缓存')
-      } catch (error) {
-        showToast(`清理失败：${(error as Error).message}`)
+  useEffect(() => {
+    if (view === 'settings') void refreshUsage().catch(console.error)
+  }, [view, refreshUsage])
+
+  const handleCleanUsage = useCallback(async (kinds: CacheKind[]): Promise<void> => {
+    if (clearingCache.current) return
+    clearingCache.current = true
+    setCleaningUsage(true)
+    const failures: string[] = []
+    let memory = kinds.includes('thumbs') ? clearThumbnailCache() : 0
+    let disk = 0
+    try {
+      const diskKinds = kinds.filter((kind): kind is DiskCacheKind => kind !== 'wallpaper')
+      if (diskKinds.length) {
+        try {
+          const result = await window.api.housekeepingClean(diskKinds)
+          disk += result.diskBytes
+          failures.push(...result.failures)
+        } catch (error) {
+          failures.push(dataErrorDetails(error)?.message ?? (error as Error).message)
+        }
       }
-    },
-    [showToast]
-  )
+      if (kinds.includes('wallpaper')) {
+        const result = await clearWallpaperCache()
+        memory += result.memory
+        disk += result.disk
+        if (result.failure) failures.push(result.failure)
+      }
+      await refreshUsage().catch((error) => {
+        failures.push(dataErrorDetails(error)?.message ?? (error as Error).message)
+      })
+      showToast(`清理完成，释放磁盘 ${formatBytes(disk)}、内存 ${formatBytes(memory)}` +
+        (failures.length ? `。以下内容未能清理：${failures.join('；')}` : ''))
+    } finally {
+      clearingCache.current = false
+      setCleaningUsage(false)
+    }
+  }, [refreshUsage])
 
   /** Moves every setting to a new data directory (the launcher restarts). */
   const handleChangeDataDir = useCallback(async (): Promise<void> => {
     const picked = await window.api.dataDirPick(dataDir)
     if (!picked) return
     if (directoriesOverlap(picked, programDir)) {
-      showToast('数据目录不能与程序目录相同，也不能互相包含')
+      showToast('数据目录不能与程序目录相同或互相包含，请选择其它位置')
       return
     }
-    if (!(await confirm(`将把现有数据迁移到：\n${picked}\n\n完成后启动器会自动重启。`))) return
-    showToast('正在迁移数据…')
+    if (!(await confirm(
+      `将把现有数据迁移到：\n${picked}\n\n迁移成功后会重启启动器并清理原目录；` +
+      '失败时会保留原数据。'
+    ))) return
+    showToast('正在迁移数据，请不要关闭启动器…')
     try {
       await window.api.dataDirSet(picked)
     } catch (error) {
-      showToast(`更换数据目录失败：${(error as Error).message}`)
+      showToast(`数据迁移失败：${dataErrorDetails(error)?.message ?? (error as Error).message}`)
     }
   }, [dataDir, programDir, showToast])
 
@@ -402,7 +417,7 @@ export default function App(): ReactElement {
   useEffect(() => {
     if (!current) return
     const caps = currentAddon?.capabilities
-    if ((view === 'gacha' && !caps?.gacha) || (view === 'update' && !caps?.update)) {
+    if ((view === 'gacha' && !caps?.gacha) || (view === 'update' && !hasUpdatePage(current, currentAddon))) {
       setView('home')
     }
   }, [current, currentAddon, view])
@@ -411,44 +426,13 @@ export default function App(): ReactElement {
   // module manager so entering it normally shows every section collapsed.
   useEffect(() => {
     if (view !== 'modules') setModuleSection(null)
+    if (view !== 'appearance') setAppearanceSection(null)
     if (view !== 'linkedLaunch') setLinkedFocusId(null)
   }, [view])
 
-  const checkUpdate = useCallback(async (appId: string): Promise<void> => {
-    try {
-      const info = await window.api.updateInfo(appId)
-      setUpdateInfos((prev) => ({ ...prev, [appId]: info }))
-    } catch {
-      /* ignore update check errors */
-    }
-  }, [])
-
-  /** Latest app list, so the window-shown handler always sees fresh data. */
-  const appsRef = useRef<AppEntry[]>([])
-  useEffect(() => {
-    appsRef.current = apps
-  }, [apps])
-
-  // Check every supported game for updates once per day. Runs when the app list
-  // loads/changes and whenever the window becomes visible (startup or tray).
-  const runDailyChecks = useCallback(
-    (list?: AppEntry[]): void => {
-      const date = localDate()
-      for (const app of list ?? appsRef.current) {
-        if (!app.addonId) continue
-        if (checkedUpdateDate.current.get(app.id) === date) continue
-        checkedUpdateDate.current.set(app.id, date)
-        void checkUpdate(app.id)
-      }
-    },
-    [checkUpdate]
-  )
-
-  useEffect(() => {
-    runDailyChecks(apps)
-  }, [apps, runDailyChecks])
-
-  useEffect(() => window.api.onWindowShown(() => runDailyChecks()), [runDailyChecks])
+  useEffect(() => window.api.onShutdownFailed((message) => {
+    showToast(`数据保存失败，启动器会继续运行以免丢失；详情：${message}`)
+  }), [])
 
   const handleAddApp = useCallback(
     async (input: NewAppEntry, iconDataUrl: string | null): Promise<void> => {
@@ -464,100 +448,40 @@ export default function App(): ReactElement {
 
   /** Merge a partial change into an app (settings page edits it in place). */
   const handlePatchEntry = useCallback(
-    async (entry: AppEntry, patch: Partial<AppEntry>): Promise<void> => {
-      await window.api.updateApp({ ...entry, ...patch })
+    async (appId: string, patch: AppSettingsPatch): Promise<void> => {
+      try {
+        await window.api.updateApp(appId, patch)
+      } catch (error) {
+        const detail = dataErrorDetails(error)?.message ??
+          (error instanceof Error ? error.message : '请稍后重试')
+        showToast(`应用设置保存失败：${detail}`)
+      }
     },
     []
   )
 
-  /** Play an app's launch effect, radiating from `el` (defaults to window centre). */
-  const presentLaunchFx = useCallback(
-    (effect: AppEntry['launchEffect'], el?: HTMLElement | null): void => {
-      if (effect === 'none') return
-      // Only the gravity effect is anchored to the launch button's atom; every
-      // other effect starts at the clicked element.
-      const atom = document.querySelector<HTMLElement>('.home .start-atom')
-      const anchor = effect === 'gravity' || effect === 'nova' ? (atom ?? el) : el
-      const r = anchor?.getBoundingClientRect()
-      setLaunchFx({
-        effect,
-        key: Date.now(),
-        originX: r && r.width ? (r.left + r.width / 2) / window.innerWidth : 0.5,
-        originY: r && r.height ? 1 - (r.top + r.height / 2) / window.innerHeight : 0.4
-      })
-    },
-    []
-  )
-
-  const handleLaunch = useCallback(
-    async (id: string, methodId?: string): Promise<void> => {
-      const entry = apps.find((a) => a.id === id)
-      presentLaunchFx(
-        entry?.launchEffect ?? 'none',
-        document.querySelector('.home .start-wrap') as HTMLElement | null
-      )
-      const result = await window.api.launchApp(id, methodId)
-      if (!result.ok) {
-        showToast(result.error ?? '启动失败')
-        return
-      }
-      if (result.message) showToast(result.message)
-      // A launch may be a wallpaper-rotation trigger.
-      if (entry?.wallpaperSettings?.trigger === 'appLaunch') {
-        await window.api.wallpaperAdvance(id)
-      }
-      const action = launcherSettings.afterLaunch
-      if (action === 'minimize') await window.api.windowMinimize()
-      else if (action === 'tray') await window.api.hideToTray()
-      else if (action === 'close') await window.api.windowClose()
-    },
-    [apps, showToast, launcherSettings.afterLaunch, presentLaunchFx]
-  )
-
-  const handleStop = useCallback(
-    async (id: string): Promise<void> => {
-      const result = await window.api.stopApp(id)
-      showToast(result.killed > 0 ? `已停止（结束 ${result.killed} 个进程）` : '已停止')
-    },
-    [showToast]
-  )
-
-  // Live update/download progress (feeds the home-screen controls).
-  useEffect(() => {
-    return window.api.onUpdateProgress((status) => {
-      setUpdateStatuses((prev) => ({ ...prev, [status.appId]: status }))
-      // Once an update finishes, drop the stale "hasUpdate" flag so the button
-      // falls back from "开始更新" to "启动" immediately, then re-check for the
-      // authoritative version.
-      if (status.phase === 'done') {
-        setUpdateInfos((prev) => {
-          const cur = prev[status.appId]
-          return cur ? { ...prev, [status.appId]: { ...cur, hasUpdate: false } } : prev
-        })
-        void checkUpdate(status.appId)
-      }
-    })
-  }, [checkUpdate])
-
-  useEffect(() => {
-    if (!currentId) return
-    void window.api.updateStatus(currentId).then((status) => {
-      setUpdateStatuses((prev) => ({ ...prev, [currentId]: status }))
-    })
-  }, [currentId])
+  const {
+    launchFx, finishLaunchFx, previewLaunchEffect,
+    handleLaunch, handleStop, handleLinkedLaunch, handleStopLinked
+  } = useAppLaunch({ apps, current, visible, afterLaunch: launcherSettings.afterLaunch, refreshRunning })
 
   const handleUpdate = useCallback(
-    async (id: string, mode: 'update' | 'preDownload'): Promise<void> => {
+    async (id: string, mode: 'update' | 'preDownload', installerRef?: IdentityVInstallerRef): Promise<void> => {
       const status = updateStatuses[id]
-      if (status && (status.phase === 'downloading' || status.phase === 'extracting')) {
+      if (status && (status.phase === 'checking' ||
+          status.phase === 'downloading' ||
+          status.phase === 'extracting')) {
         await window.api.updateCancel(id)
         return
       }
       try {
-        await window.api.updateStart(id, mode)
+        // A ready reference reopens exactly the cached package the UI showed.
+        // The main process re-validates it; it is never a path or URL.
+        await window.api.updateStart(id, mode, mode === 'update' ? installerRef : undefined)
       } catch (error) {
-        const label = mode === 'preDownload' ? '预下载' : '更新'
-        showToast(`${label}失败：${(error as Error).message}`)
+        const label = installerRef ? '打开安装包' : mode === 'preDownload' ? '预下载' : '更新'
+        const detail = dataErrorDetails(error)?.message ?? (error as Error).message
+        showToast(`${label}失败：${detail}`)
       }
     },
     [updateStatuses, showToast]
@@ -565,10 +489,12 @@ export default function App(): ReactElement {
 
   const handleRemove = useCallback(
     async (entry: AppEntry): Promise<void> => {
-      if (!(await confirm(`确定移除「${entry.name}」吗？`))) return
+      if (!(await confirm(
+        `确定从启动器移除「${entry.name}」吗？磁盘上的文件和游戏数据不会被删除。`
+      ))) return
       await window.api.removeApp(entry.id)
       setView('home')
-      showToast('已移除')
+      showToast('已从启动器移除，磁盘文件仍然保留')
     },
     [showToast]
   )
@@ -609,8 +535,12 @@ export default function App(): ReactElement {
     setLauncherSettings(await window.api.setLauncherIcon(null))
   }, [])
 
-  const setLauncherFont = useCallback(async (family: string | null): Promise<void> => {
-    setLauncherSettings(await window.api.setLauncherFont(family))
+  const setLauncherFont = useCallback(async (
+    script: LauncherFontScript,
+    family: string | null
+  ): Promise<void> => {
+    const patch = script === 'en' ? { en: family } : { zh: family }
+    setLauncherSettings(await window.api.setLauncherFonts(patch))
   }, [])
 
   // -------------------------------------------------------------- wallpapers
@@ -676,25 +606,6 @@ export default function App(): ReactElement {
     []
   )
 
-  // ---------------------------------------------------------- linked launches
-  const handleLinkedLaunch = useCallback(
-    async (id: string, origin?: HTMLElement | null): Promise<void> => {
-      // A linked launch is not bound to a single app: play the launch effect of
-      // the app you are currently viewing, radiating from the clicked control.
-      presentLaunchFx(current?.launchEffect ?? 'none', origin)
-      const result = await window.api.launchLinkedLaunch(id)
-      if (!result.ok) showToast(result.error ?? '启动失败')
-    },
-    [current, showToast, presentLaunchFx]
-  )
-
-  const handleStopLinked = useCallback(
-    async (id: string): Promise<void> => {
-      await window.api.stopApp(`linked:${id}`)
-    },
-    []
-  )
-
   const linkedRunningKeys = useMemo(
     () => running.filter((r) => r.appId.startsWith('linked:')).map((r) => r.appId),
     [running]
@@ -705,9 +616,8 @@ export default function App(): ReactElement {
     [linkedLaunches]
   )
 
-  const handleLinkedReorder = useCallback(async (ids: string[]): Promise<void> => {
-    setLinkedLaunches(await window.api.reorderLinkedLaunches(ids))
-  }, [])
+  const handleLinkedReorder = useCallback((ids: string[]) =>
+    reads.linked.run(() => window.api.reorderLinkedLaunches(ids)), [reads])
 
   const handleLinkedAdd = useCallback(async (): Promise<void> => {
     await window.api.addLinkedLaunch({
@@ -718,7 +628,6 @@ export default function App(): ReactElement {
       runAsAdmin: true,
       showInGamesRow: true
     })
-    setLinkedLaunches(await window.api.listLinkedLaunches())
   }, [])
 
   const handleLinkedUpdate = useCallback(async (entry: LinkedLaunch): Promise<void> => {
@@ -727,43 +636,64 @@ export default function App(): ReactElement {
 
   const handleLinkedRemove = useCallback(
     async (id: string): Promise<void> => {
-      if (!(await confirm('确定删除该关联启动吗？'))) return
+      if (!(await confirm(
+        '确定删除这条关联启动吗？只删除启动配置，不会删除磁盘上的文件。'
+      ))) return
       await window.api.removeLinkedLaunch(id)
     },
     []
   )
 
-  const exportData = useCallback(async (): Promise<void> => {
+  const exportData = useCallback(async (includeThemes = false): Promise<void> => {
     try {
-      const path = await window.api.exportData()
-      if (path) showToast(`已导出到 ${path}`)
+      const path = await window.api.exportData(includeThemes)
+      if (path) showToast(`设置备份已导出到 ${path}`)
     } catch (error) {
-      showToast(`导出失败：${(error as Error).message}`)
+      const detail = dataErrorDetails(error)?.message ?? (error as Error).message
+      showToast(`导出设置备份失败：${detail}`)
     }
   }, [showToast])
 
   const importData = useCallback(async (): Promise<void> => {
     if (
-      !(await confirm('导入会覆盖当前全部设置（应用、使用时长、抽卡记录、图标、壁纸），确定继续？'))
+      !(await confirm(
+        '导入备份会覆盖当前的应用、使用时长、抽卡记录、图标、壁纸和启动器设置，且不能撤销。确定继续？'
+      ))
     ) {
       return
     }
     try {
       const result = await window.api.importData()
-      if (result) showToast(`已导入（${result.apps} 个应用）`)
+      if (result) {
+        const warning = result.warnings.length
+          ? `。部分系统设置未能应用：${result.warnings.join('、')}`
+          : ''
+        showToast(`已导入 ${result.apps} 个应用${warning}`)
+      }
     } catch (error) {
-      showToast(`导入失败：${(error as Error).message}`)
+      showToast(`导入设置备份失败：${dataErrorDetails(error)?.message ?? (error as Error).message}`)
     }
   }, [showToast])
 
-  const renderSubView = (entry: AppEntry): ReactElement => {
+  const setBehavior = (patch: Parameters<typeof window.api.setLauncherBehavior>[0]): void => {
+          void window.api.setLauncherBehavior(patch).then((settings) => {
+            setLauncherSettings(settings)
+            if (patch.updateChannel) changeUpdateChannel(settings.updateChannel)
+          }).catch((error) => showToast(
+            `启动器设置保存失败：${dataErrorDetails(error)?.message ?? (error as Error).message}`
+          ))
+  }
+
+  const renderSubView = (entry: AppEntry | null): ReactElement => {
     const back = (): void => setView('home')
-    if (view === 'playtime') {
-      return <PlayTimeView entry={entry} onBack={back} />
+    if (view === 'extension') return <ExtensionPage {...extensionPage} back={() => setView('modules')} />
+    if (view === 'playtime' && entry) {
+      return <PlayTimeView key={entry.id} entry={entry} onBack={back} />
     }
-    if (view === 'gacha') {
+    if (view === 'gacha' && entry) {
       return (
         <GachaView
+          key={`${entry.id}:${entry.addonId ?? ''}`}
           entry={entry}
           addon={addons.find((a) => a.id === entry.addonId)}
           onBack={back}
@@ -772,15 +702,19 @@ export default function App(): ReactElement {
         />
       )
     }
-    if (view === 'gallery') {
-      return <GalleryView entry={entry} onBack={back} onEdit={() => setView('settings')} />
+    if (view === 'gallery' && entry) {
+      return <GalleryView key={entry.id} active={windowIsVisible} entry={entry}
+        range={moduleGallery?.appId === entry.id ? moduleGallery : undefined}
+        onClearRange={() => setModuleGallery(null)} onBack={back} onEdit={() => setView('settings')} />
     }
-    if (view === 'update') {
+    if (view === 'update' && entry) {
       return (
         <UpdateView
+          key={entry.id + updateInfoSource(entry)}
           entry={entry}
-          info={updateInfos[entry.id]}
-          onChecked={(info) => setUpdateInfos((prev) => ({ ...prev, [entry.id]: info }))}
+          info={infoFor(entry, updateInfos[entry.id])}
+          status={updateStatuses[entry.id]}
+          onCheck={checkUpdate}
           onBack={back}
           onToast={showToast}
         />
@@ -803,11 +737,23 @@ export default function App(): ReactElement {
     }
     if (view === 'modules') {
       return (
-        <ModuleManagerView
+        <div className="page">
+          <div className="page-header">
+            <div>
+              <h1 className="page-title">高级功能</h1>
+              {advancedTab === 'modules' && entry && <p className="page-subtitle">{entry.name}</p>}
+            </div>
+            <div className="page-actions"><button className="btn ghost" onClick={back}>返回主页</button></div>
+          </div>
+          <div className="page-body">
+          <Segmented variant="tab" title="高级功能" value={advancedTab}
+            options={[{ value: 'modules', label: '模块管理' }, { value: 'extensions', label: '扩展管理' }]}
+            onChange={value => setAdvancedTab(value === 'extensions' ? 'extensions' : 'modules')} />
+          {advancedTab === 'extensions' ? <ThemeLibrary /> : entry ? <ModuleManagerView
+          onExtensionPage={openExtensionPage}
           entry={entry}
           linkedLaunches={linkedLaunches}
           initialExpanded={moduleSection}
-          onBack={back}
           onSetModule={(moduleId, patch) =>
             void window.api.setHomeModule(entry.id, moduleId, patch)
           }
@@ -815,10 +761,38 @@ export default function App(): ReactElement {
             void window.api.setHomeModule(entry.id, moduleId, { x: null, y: null })
           }
           onSetModuleLabel={(label) => void window.api.setModuleLabel(entry.id, label)}
-          onSetLaunchEffect={(effect) => void window.api.setLaunchEffect(entry.id, effect)}
+          onOpenAppearance={(section) => { setAppearanceSection(section); setView('appearance') }}
           onSetLaunchMethods={(methods, defaultId) =>
-            void handleSetLaunchMethods(entry.id, methods, defaultId)
+            handleSetLaunchMethods(entry.id, methods, defaultId)
           }
+          onSetAppLinked={(ids, defaultId) => void handleSetAppLinked(entry.id, ids, defaultId)}
+          onEditLinkedLaunch={(id) => {
+            setLinkedFocusId(id)
+            setView('linkedLaunch')
+          }}
+        /> : <ExtensionModulesManager onPage={openExtensionPage} emptyMessage="添加应用后，可以在这里调整它的模块。" />}
+          </div>
+        </div>
+      )
+    }
+    if (view === 'appearance') {
+      return (
+        <AppearanceView
+          entry={entry}
+          launcher={launcherSettings}
+          initialSection={appearanceSection}
+          onBack={back}
+          onSetBehavior={setBehavior}
+          onSetLaunchEffect={work => { if (entry) void handlePatchEntry(entry.id, {launchWork: work || null}) }}
+          onPreviewLaunchEffect={(effect, origin) =>
+            previewLaunchEffect(effect, origin ?? null, entry?.themeWorkParams)
+          }
+          onPickIcon={() => void handlePickAppIcon()}
+          onResetIcon={() => void handleResetAppIcon()}
+          fonts={fonts}
+          onPickLauncherIcon={() => void pickLauncherIcon()}
+          onClearLauncherIcon={() => void clearLauncherIcon()}
+          onSetLauncherFont={(script, family) => void setLauncherFont(script, family)}
           onWallpaperAdd={() => void handleWallpaperAdd()}
           onWallpaperRemove={(id) => void handleWallpaperRemove(id)}
           onWallpaperReorder={(ids) => void handleWallpaperReorder(ids)}
@@ -826,52 +800,42 @@ export default function App(): ReactElement {
           onWallpaperSelect={(index) => void handleWallpaperSelect(index)}
           onWallpaperView={(index) => void handleWallpaperView(index)}
           onBgTuning={handleBgTuning}
-          onSetAppLinked={(ids, defaultId) => void handleSetAppLinked(entry.id, ids, defaultId)}
-          onEditLinkedLaunch={(id) => {
-            setLinkedFocusId(id)
-            setView('linkedLaunch')
-          }}
+          flushBgTuning={entry ? () => saveBgTuning.flush(entry.id) : undefined}
         />
       )
     }
     return (
       <SettingsView
+        upgradeDiscovery={upgradeDiscovery}
         entry={entry}
         addons={addons}
         onBack={back}
-        onPatchEntry={(patch) => void handlePatchEntry(entry, patch)}
-        onPickIcon={() => void handlePickAppIcon()}
-        onResetIcon={() => void handleResetAppIcon()}
-        onRemove={() => void handleRemove(entry)}
+        onPatchEntry={(patch) => { if (entry) void handlePatchEntry(entry.id, patch) }}
+        onRemove={() => { if (entry) void handleRemove(entry) }}
         onOpenModuleSettings={(section) => {
+          setAdvancedTab('modules')
           setModuleSection(section)
           setView('modules')
         }}
         launcher={launcherSettings}
-        fonts={fonts}
         version={version}
-        onPickLauncherIcon={() => void pickLauncherIcon()}
-        onClearLauncherIcon={() => void clearLauncherIcon()}
-        onSetFont={(family) => void setLauncherFont(family)}
-        onSetBehavior={(patch) => {
-          void window.api.setLauncherBehavior(patch).then((settings) => {
-            setLauncherSettings(settings)
-            // Switching channel re-checks immediately so the indicator is accurate.
-            if (patch.updateChannel) void handleCheckUpdate()
-          })
-        }}
-        onExportData={() => void exportData()}
+        onSetBehavior={setBehavior}
+        onExportData={include => void exportData(include)}
         onImportData={() => void importData()}
         dataDir={dataDir}
         onChangeDataDir={() => void handleChangeDataDir()}
         usage={usage}
+        cleaningUsage={cleaningUsage}
         onCleanUsage={(kinds) => void handleCleanUsage(kinds)}
-        onCheckUpdate={() => void handleCheckUpdate()}
+        onCheckUpdate={() => void handleCheckUpdate(launcherSettings.updateChannel)}
+        incompleteHost={hostIncomplete}
+            completingHost={completingHost}
+            onCompleteHost={completeHost}
         checkingUpdate={checkingUpdate}
         updateCheckText={updateCheckText}
         onExportLogs={() =>
           void window.api.exportLogs().then((p) => {
-            if (p) showToast(`已导出日志到 ${p}`)
+            if (p) showToast(`日志已导出到 ${p}`)
           })
         }
       />
@@ -884,26 +848,29 @@ export default function App(): ReactElement {
   const bg = desktopBg ?? backgroundUrl(wallpaper?.file ?? null)
   const isVideo = desktopBg ? isVideoFile(desktopWall) : isVideoFile(wallpaper?.file)
 
-  useEffect(() => {
+  // Layout timing: the scene atmosphere reads the host `--brand` in a passive
+  // effect. Reset the previous app's inline brand before that effect runs so an
+  // app without a custom colour never inherits the previous app's red.
+  useLayoutEffect(() => {
     applyTheme(current?.themeColor ?? null)
   }, [current?.themeColor])
 
   // Video wallpapers cannot be sampled by the main process, so decode the first
   // frame here and update the auto theme colour when the video changes.
   useEffect(() => {
-    if (!current || !current.autoTheme || !isVideo || !bg) return undefined
-    let cancelled = false
+    if (!visible || !current || !current.autoTheme || !isVideo || !bg) return undefined
+    const controller = new AbortController()
     const appId = current.id
-    void extractVideoAccent(bg).then((color) => {
-      if (!cancelled && color && color !== current.themeColor) {
+    void extractVideoAccent(bg, controller.signal).then((color) => {
+      if (!controller.signal.aborted && color && color !== current.themeColor) {
         void window.api.setThemeColor(appId, color)
       }
     })
     return () => {
-      cancelled = true
+      controller.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bg, isVideo, current?.autoTheme, current?.id])
+  }, [bg, isVideo, current?.autoTheme, current?.id, visible])
 
   // Viewport in CSS px + device pixel ratio. Background preparation depends on
   // it: a wallpaper is rasterised once per size, so resizing waits for the drag
@@ -932,7 +899,7 @@ export default function App(): ReactElement {
     }
   }, [])
 
-  const prepared = usePreparedWallpaper(isVideo ? null : bg, winSize.w + 128, winSize.h + 128, winSize.dpr)
+  const prepared = usePreparedWallpaper(isVideo ? null : bg, winSize.w + 128, winSize.h + 128, winSize.dpr, visible)
   useLayoutEffect(() => {
     if (!bg) { setBgDisplay(null); return }
     const tuning = { blur: current?.backgroundBlur ?? 0, dim: current?.backgroundDim ?? 0 }
@@ -943,110 +910,87 @@ export default function App(): ReactElement {
     }
   }, [bg, prepared, isVideo, current?.backgroundBlur, current?.backgroundDim])
 
-  // Wallpaper rotation triggers: on app switch, once on launcher start (first
-  // time an app is shown) and on an interval. `appLaunch` is handled in
-  // `handleLaunch`.
-  const startedApps = useRef<Set<string>>(new Set())
-  useEffect(() => {
-    if (!current) return undefined
-    const settings = current.wallpaperSettings
-    const trigger = settings?.trigger
-    if (trigger === 'appSwitch') {
-      void window.api.wallpaperAdvance(current.id)
-      return undefined
-    }
-    if (trigger === 'launcherStart') {
-      if (!startedApps.current.has(current.id)) {
-        startedApps.current.add(current.id)
-        void window.api.wallpaperAdvance(current.id)
-      }
-      return undefined
-    }
-    if (trigger === 'interval') {
-      if (!startedApps.current.has(current.id)) {
-        startedApps.current.add(current.id)
-        void window.api.wallpaperAdvance(current.id)
-      }
-      const minutes = Math.max(1, settings?.intervalMinutes ?? 30)
-      const timer = window.setInterval(
-        () => void window.api.wallpaperAdvance(current.id),
-        minutes * 60_000
-      )
-      return () => window.clearInterval(timer)
-    }
-    return undefined
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id, current?.wallpaperSettings?.trigger, current?.wallpaperSettings?.intervalMinutes])
+  useWallpaperRotation(current, visible)
 
   // Live background tuning from the settings sliders: update instantly, persist
   // debounced.
   const handleBgTuning = useCallback(
     (blur: number, dim: number): void => {
-      // Coalesce the live preview to one update per frame (dragging stays smooth).
-      if (!bgRaf.current) {
-        bgRaf.current = requestAnimationFrame(() => {
-          bgRaf.current = 0
-          setBgDisplay((prev) => (prev ? { ...prev, blur, dim } : prev))
-        })
-      }
-      if (bgSaveTimer.current) window.clearTimeout(bgSaveTimer.current)
       const id = current?.id
-      bgSaveTimer.current = window.setTimeout(() => {
-        if (id) void window.api.setBgTuning(id, { blur, dim })
-      }, 180)
+      if (!id) return
+      cancelAnimationFrame(bgRaf.current)
+      bgRaf.current = requestAnimationFrame(() => {
+        setBgDisplay((prev) => (prev ? { ...prev, blur, dim } : prev))
+      })
+      saveBgTuning(id, 180, () => {
+        void window.api.setBgTuning(id, { blur, dim }).catch((error) => {
+          const detail = dataErrorDetails(error)?.message ?? (error as Error).message
+          showToast(`壁纸模糊和压暗保存失败：${detail}`)
+        })
+      })
     },
-    [current?.id]
+    [current?.id, saveBgTuning]
   )
+  useLayoutEffect(() => () => cancelAnimationFrame(bgRaf.current), [currentId])
 
   // Apply the current app's glass. Live edits in the settings page call
   // `applyGlass` themselves (immediate, no App re-render); this keeps other
   // views / app switches in sync.
   useEffect(() => {
-    applyGlass(current?.glass)
-  }, [current?.glass])
+    applyGlass(effectiveClassicGlass(current?.glass, themeLibrary))
+  }, [current?.glass, themeLibrary])
 
-  // Textured materials: fresh random offsets per surface, also for surfaces
-  // that mount later (new page, dialog, dropdown).
-  useEffect(() => installTextureScatter(), [])
-  useEffect(() => {
-    scatterTextureOffsets()
+  // The material texture is anchored to a logical page (app + route), not to the
+  // current DOM nodes: switching back to a page restores its first layout, and
+  // newly mounted surfaces inherit the same CSS variables without a DOM scan.
+  useLayoutEffect(() => {
+    applyMaterialTexturePage(
+      materialTexturePageKey(currentId, view),
+      texturePageRef.current
+    )
   }, [view, currentId])
-
-  // Special-edition areas: one `data-special-<area>` attribute per themed surface.
-  useEffect(() => {
-    applySpecialTheme(launcherSettings.themeAreas)
-  }, [launcherSettings.themeAreas])
 
   // Plan-A popup backgrounds: publish the wallpaper image + its centre-cropped
   // geometry so every `.wallpaper-region` popup can paint the exact region under
   // it, then keep those offsets in sync. The display-resolution copy (not the
   // original file) is used so popups match the background pixel for pixel.
-  const displaySrc = bgDisplay?.kind === 'image' ? bgDisplay.src : null
-  const imageWidth = bgDisplay?.width
-  const imageHeight = bgDisplay?.height
+  const [depthBackdrop,setDepthBackdrop]=useState<DepthBackdrop|null>(null)
+  const popupBleed=depthBackdrop?.bleed??64
+  const displaySrc = depthBackdrop?.image.url ?? (bgDisplay?.kind === 'image' ? bgDisplay.src : null)
+  const imageWidth = depthBackdrop?.image.width ?? bgDisplay?.width
+  const imageHeight = depthBackdrop?.image.height ?? bgDisplay?.height
   useLayoutEffect(() => {
     const root = document.documentElement
     if (displaySrc && imageWidth && imageHeight) {
-      const vw = winSize.w + 128
-      const vh = winSize.h + 128
+      const vw = winSize.w + 2*popupBleed
+      const vh = winSize.h + 2*popupBleed
       const scale = Math.max(vw / imageWidth, vh / imageHeight)
       const dw = imageWidth * scale
       const dh = imageHeight * scale
       root.style.setProperty('--wallpaper-image', `url("${displaySrc}")`)
       root.style.setProperty('--wallpaper-display-w', `${dw}px`)
       root.style.setProperty('--wallpaper-display-h', `${dh}px`)
-      root.style.setProperty('--wallpaper-cx', `${(vw - dw) / 2}px`)
-      root.style.setProperty('--wallpaper-cy', `${(vh - dh) / 2}px`)
+      root.style.setProperty('--wallpaper-cx', `${(vw - dw) / 2 + 64 - popupBleed}px`)
+      root.style.setProperty('--wallpaper-cy', `${(vh - dh) / 2 + 64 - popupBleed}px`)
       root.dataset.wallpaperRegion = 'image'
     } else {
       root.style.setProperty('--wallpaper-image', 'none')
       root.dataset.wallpaperRegion = 'video'
     }
     updateWallpaperRegions()
-  }, [displaySrc, imageWidth, imageHeight, winSize])
+  }, [displaySrc, imageWidth, imageHeight, winSize, popupBleed])
 
-  useEffect(() => installWallpaperRegionUpdater(), [])
+  useEffect(() => visible ? installWallpaperRegionUpdater() : undefined, [visible])
 
+  const videoLayer = useRef<HTMLVideoElement>(null)
+  const videoSource = bgDisplay?.kind === 'video' ? bgDisplay.src : null
+  useEffect(() => {
+    const video = videoLayer.current
+    if (!video) return
+    if (visible) void video.play().catch(() => undefined)
+    else video.pause()
+    return () => video.pause()
+  }, [videoSource, visible])
   // Publish the current app's wallpaper blur / dim so popups and dialogs can
   // show the same wallpaper appearance.
   useEffect(() => {
@@ -1088,19 +1032,15 @@ export default function App(): ReactElement {
   }, [])
 
   // Over-background text/icons: black or white from the local background colour.
+  // The shared scheduler coalesces resize bursts and brightness slider drags.
   useEffect(() => {
-    let raf = 0
-    const run = (): void => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => updateChromeContrast())
-    }
+    const run = (): void => scheduleChromeContrast()
     run()
     const settle = window.setTimeout(run, 150)
     const video = document.querySelector('.bg-layer')
     video?.addEventListener('loadeddata', run)
     window.addEventListener('resize', run)
     return () => {
-      cancelAnimationFrame(raf)
       window.clearTimeout(settle)
       video?.removeEventListener('loadeddata', run)
       window.removeEventListener('resize', run)
@@ -1124,7 +1064,10 @@ export default function App(): ReactElement {
     }
   }, [view, currentId])
 
-  // Navigation and app changes share a single transition lifecycle.
+  // Navigation and app changes share a single transition lifecycle. Only
+  // `.stage` (inside this wrapper) animates: a transform on `.app-anim` makes
+  // its fixed rail/topbar and every backdrop-filter surface re-composite, which
+  // flashed the whole window grey at the start of each switch.
   useLayoutEffect(() => {
     const el = animRef.current
     if (!el) return
@@ -1150,18 +1093,68 @@ export default function App(): ReactElement {
   // Diagnostics: mark when a render commits and when its first frame is painted
   // (used to compare app switches with page switches; see `perfProbe`).
   useEffect(() => {
+    if (!perfEnabled) return
     perf('render')
     const raf = requestAnimationFrame(() => perf('paint'))
     return () => cancelAnimationFrame(raf)
   })
 
+  if (upgradeMigration === undefined) return <div className="welcome glass" role="status">正在读取启动器设置…</div>
+  if (upgradeMigration?.active) {
+    return (
+      <SpecialThemeProvider assignments={launcherSettings.themeAreas}>
+        <UpgradeLoading
+          initial={upgradeMigration ?? null}
+          onDone={setUpgradeMigration}
+        />
+      </SpecialThemeProvider>
+    )
+  }
+  // A genuinely fresh profile keeps the first-use card up until the user has
+  // reviewed the quick lookup. Adding one game must not hide the remaining
+  // candidates behind a normal home page.
+  if (bootDiscoveryActive && !startupError && bootDiscovery) {
+    return (
+      <SpecialThemeProvider assignments={launcherSettings.themeAreas}>
+        <TaskWorkspace
+          label="首次使用"
+          className="welcome-discovery"
+          wide
+          review
+          head={
+            <>
+              <div className="welcome-logo">
+                <img
+                  src={
+                    launcherSettings.iconFile
+                      ? (brandUrl(launcherSettings.iconFile) ?? '')
+                      : defaultIconUrl()
+                  }
+                  alt=""
+                />
+              </div>
+              <h2>欢迎使用 KevinLauncher</h2>
+              <p>首次使用会快速核对系统安装记录和常见安装位置。只有勾选并确认的项目才会添加。</p>
+            </>
+          }
+        >
+          <GameDiscovery
+            firstUse={bootDiscovery}
+            autoOpen
+            onAdded={() => void refreshApps()}
+          />
+        </TaskWorkspace>
+      </SpecialThemeProvider>
+    )
+  }
+
   return (
     <SpecialThemeProvider assignments={launcherSettings.themeAreas}>
-      <div className="app">
-      {/* The wallpaper lives outside `.app-anim` on purpose: it is a full-window
-          layer, and animating it (even only counter-animating it) forced the
-          compositor to re-composite the whole background on every frame of the
-          page-slide transition — much heavier with a large wallpaper. */}
+      <div className="app" data-appearance-target="app" data-appearance-name="启动器">
+      {/* The wallpaper stays outside `.app-anim` and the sliding stage: a
+          full-window layer inside the page transition forced the compositor to
+          re-composite the background (and every glass surface above it) on
+          each frame — much heavier with a large wallpaper. */}
       {bgDisplay && bgDisplay.kind === 'image' && (
         // No `key`: the same <img> swaps sources, so Chromium keeps painting the
         // previous wallpaper until the new bitmap is ready (a remount painted a
@@ -1177,16 +1170,19 @@ export default function App(): ReactElement {
       {bgDisplay && bgDisplay.kind === 'video' && (
         <video
           key={bgDisplay.src}
+          ref={videoLayer}
           className="bg-layer"
           src={bgDisplay.src}
           crossOrigin="anonymous"
-          autoPlay
+          preload={visible ? 'auto' : 'none'}
           muted
           loop
           playsInline
           style={bgDisplay.blur > 0 ? { filter: `blur(${bgDisplay.blur}px)` } : undefined}
         />
       )}
+      <ParallaxWallpaper onBackdrop={setDepthBackdrop} wallpaper={wallpaper} defaults={current?.wallpaperSettings?.parallax}
+        width={winSize.w} height={winSize.h} dpr={winSize.dpr} active={visible} blur={bgDisplay?.blur ?? 0} />
       <div className="bg-scrim" style={{ opacity: bgDisplay ? bgDisplay.dim / 100 : 1 }} />
       {bgDisplay && <div className="bg-dim" style={{ opacity: (bgDisplay.dim / 100) * 0.7 }} />}
       <div className="app-anim" ref={animRef}>
@@ -1194,10 +1190,11 @@ export default function App(): ReactElement {
         view={view}
         onNavigate={(next) => {
           perf('nav-select', next)
+          if (next === 'gallery') setModuleGallery(null)
           setView(next)
         }}
         showGacha={!!currentAddon?.capabilities.gacha}
-        showUpdate={!!currentAddon?.capabilities.update}
+        showUpdate={hasUpdatePage(current, currentAddon)}
         updateSlot={
           <UpdateRing
             info={appUpdate}
@@ -1208,29 +1205,29 @@ export default function App(): ReactElement {
         }
       />
 
-      <div className="topbar">
+      <div className="topbar" data-appearance-target="chrome.topbar" data-appearance-name="顶部工具栏">
         <div
           ref={gamesWrapRef}
           className={`games-wrap${gamesHidden && !peeking ? ' collapsed' : ''}`}
           onMouseEnter={() => {
             if (gamesHidden) {
               setPeeking(true)
-              spawnGamesTrail()
             }
           }}
           onMouseLeave={() => {
             if (gamesHidden) {
               setPeeking(false)
-              spawnGamesTrail()
             }
           }}
         >
-          <div className={`games-collapser${!gamesHidden || peeking ? '' : ' collapsed'}`}>
+          <div className={`games-collapser${!gamesHidden || peeking ? '' : ' collapsed'}`}
+            ref={(el) => { if (el) el.inert = gamesHidden && !peeking }}>
             <GamesRow
               apps={apps}
               currentId={currentId}
               onSelect={(id) => {
                 perf('app-select', id)
+                if (id !== currentId) setModuleGallery(null)
                 setCurrentId(id)
               }}
               onAdd={() => setShowAdd(true)}
@@ -1248,8 +1245,10 @@ export default function App(): ReactElement {
           </div>
           <button
             className="games-toggle"
+            aria-label={gamesHidden ? '固定展开游戏栏' : '收起游戏栏'}
+            aria-expanded={!gamesHidden || peeking}
             title={gamesHidden ? '固定展开游戏栏' : '收起游戏栏'}
-            onClick={handleGamesToggle}
+            onClick={() => void toggleGames()}
           >
             <Icon name={gamesHidden ? 'chevronRight' : 'chevronLeft'} size={18} />
           </button>
@@ -1267,9 +1266,16 @@ export default function App(): ReactElement {
         />
       )}
 
-      <main className="stage">
-          {!appsLoaded ? null : !current ? (
-            <div className="welcome glass">
+      <main className="stage" ref={texturePageRef} data-appearance-target={view === 'extension' ? 'page.'+extensionPage.owner+'.'+extensionPage.id : 'page.'+view}>
+          {view === 'extension' || view === 'modules' || view === 'settings' || view === 'appearance' || view === 'linkedLaunch' ? renderSubView(current) :
+          startupError && (!appsLoaded || apps.length === 0) ? (
+            <div className="welcome glass" role="alert">
+              <h2>读取启动器数据失败</h2>
+              <p>错误信息：{startupError}</p>
+              <button className="btn" onClick={() => setStartupAttempt((attempt) => attempt + 1)}>重试</button>
+            </div>
+          ) : !appsLoaded ? <div className="welcome glass" role="status">正在读取应用…</div> : apps.length === 0 ? (
+            <div className="welcome welcome-discovery glass">
               <div className="welcome-logo">
                 <img
                   src={
@@ -1281,25 +1287,33 @@ export default function App(): ReactElement {
                 />
               </div>
               <h2>KevinLauncher</h2>
-              <p>还没有任何应用。添加任意 exe / bat / 脚本或其它启动器。</p>
+              <p>还没有添加应用。可添加程序、脚本或其它启动器，也可以先查找已安装的游戏。</p>
               <button className="start-btn" onClick={() => setShowAdd(true)}>
                 添加应用
               </button>
+              <GameDiscovery upgrade={upgradeDiscovery} onAdded={() => void refreshApps()} />
             </div>
+          ) : !current ? (
+            <div className="welcome glass" role="status">正在切换应用…</div>
           ) : view === 'home' ? (
             <HomeView
+              key={current.id}
               entry={current}
               addon={currentAddon}
-              running={!!currentRunning}
+              windowVisible={windowIsVisible}
+              running={!!currentRunning && currentRunning.confirmed !== false}
+              starting={currentRunning?.starting === true}
               startedAt={currentRunning?.startedAt}
+              elapsedSec={currentRunning?.elapsedSec}
+              activeSince={currentRunning?.activeSince}
               totalSec={totals[current.id] ?? 0}
-              updateInfo={updateInfos[current.id]}
+              updateInfo={infoFor(current, updateInfos[current.id])}
               updateStatus={updateStatuses[current.id] ?? null}
               linkedLaunches={linkedLaunches}
               runningKeys={running.map((r) => r.appId)}
               onLaunch={(methodId) => void handleLaunch(current.id, methodId)}
               onStop={() => void handleStop(current.id)}
-              onUpdateToggle={() => void handleUpdate(current.id, 'update')}
+              onUpdateToggle={(installerRef) => void handleUpdate(current.id, 'update', installerRef)}
               onPreDownloadToggle={() => void handleUpdate(current.id, 'preDownload')}
               onShowStats={() => setView('playtime')}
               onWallpaperStep={(delta) => void handleWallpaperStep(delta)}
@@ -1337,11 +1351,28 @@ export default function App(): ReactElement {
       )}
 
       <Toaster />
-      <ThemeClickEffect />
+      <ModulePatches route={view + '/' + currentId + '/' + extensionPage.id} />
+      <ThemeClickEffect active={visible} />
+      <ThemeRuntime active={visible} materialWork={current?.glass?.work}
+        appId={current?.id ?? null} appParams={current?.themeWorkParams ?? null}
+        manualBrand={!!current?.themeColor}
+        nativeBrand={current?.themeColor ?? null}
+        manualMaterial={effectiveClassicGlass(current?.glass, themeLibrary).material !== 'blur'} />
+      <SceneAtmosphereLayer
+        active={visible}
+        selection={launcherSettings.sceneAtmosphere}
+        brand={current?.themeColor ?? null}
+      />
 
       <ConfirmHost />
 
-      <LaunchTransition trigger={launchFx} onDone={() => setLaunchFx(null)} />
+      {visible && launchFx && <Suspense fallback={null}>
+        <LaunchTransition
+          key={launchFx.key}
+          trigger={launchFx}
+          onDone={() => finishLaunchFx(launchFx.key)}
+        />
+      </Suspense>}
 
       {gachaNotice && (
         <div className="gacha-toast">
@@ -1350,15 +1381,16 @@ export default function App(): ReactElement {
         </div>
       )}
 
-      {appUpdateState.phase === 'error' && appUpdateState.critical && (
-        <div className="critical-blocker" role="alertdialog" aria-modal="true">
+      {criticalUpdateError && (
+        <div ref={criticalDialog} className="critical-blocker" role="alertdialog" aria-modal="true"
+          aria-label="重要更新未能完成" tabIndex={-1}>
           <div className="critical-card glass">
             <span className="critical-icon" aria-hidden="true">
               !
             </span>
             <h2>重要更新未能完成</h2>
-            <p>{appUpdateState.error || appUpdateState.message || '请检查网络后重试。'}</p>
-            <p className="critical-note">更新会在下次启动时继续重试，期间仍可正常启动游戏。</p>
+            <p>更新失败原因：{appUpdateState.error || appUpdateState.message || '暂时无法确定，请检查网络后重试。'}</p>
+            <p className="critical-note">更新会在下次启动时继续重试，期间仍可正常启动应用。</p>
             <div className="critical-actions">
               <button className="btn primary" onClick={handleUpdateStart}>
                 重试
@@ -1367,7 +1399,7 @@ export default function App(): ReactElement {
                 className="btn"
                 onClick={() =>
                   void window.api.exportLogs().then((path) => {
-                    if (path) showToast(`已导出日志到 ${path}`)
+                    if (path) showToast(`日志已导出到 ${path}`)
                   })
                 }
               >
@@ -1378,11 +1410,46 @@ export default function App(): ReactElement {
         </div>
       )}
 
-      {appUpdate && appUpdate.version !== dismissedUpdate && (
+      {featureIntro && (
+        <div className="modal-mask">
+          <div
+            ref={featureDialog}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="feature-intro-title"
+            tabIndex={-1}
+            className="modal update-modal wallpaper-region"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="wp-region-layer" aria-hidden="true" />
+            <div className="modal-header">
+              <h2 id="feature-intro-title">{featureIntro.title}</h2>
+            </div>
+            <div className="modal-body">
+              <div className="update-notes">
+                {[featureIntro.body, ...featureIntro.features.map((line) => `· ${line}`)]
+                  .filter(Boolean)
+                  .join('\n')}
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn primary"
+                data-dialog-first
+                onClick={dismissIntro}
+              >
+                {featureIntro.buttonLabel || '开始使用'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {updateOffer && !featureIntro && (
         <AppUpdateDialog
-          info={appUpdate}
+          info={updateOffer}
           onStart={handleUpdateStart}
-          onDismiss={() => setDismissedUpdate(appUpdate.version)}
+          onDismiss={dismissUpdate}
         />
       )}
       </div>

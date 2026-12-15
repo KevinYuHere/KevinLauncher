@@ -24,7 +24,7 @@ const cleanup: string[] = []
 const active: HardLinkService[] = []
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(join(tmpdir(), 'kevin-hardlink-'))
+  root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'kevin-hardlink-')))
   cleanup.push(root)
   catalog = new GameFileCatalog(root)
 })
@@ -98,7 +98,9 @@ describe('Sophon file index integration', () => {
     } finally {
       await fixture.close()
     }
-  })
+    // Windows CI spends several seconds on the local HTTP download plus native
+    // file-index and hard-link steps; keep this case well clear of the 5 s default.
+  }, 20_000)
 
   it('downloads and truncates previously linked files without changing their donor', async () => {
     const fixture = await startHoyoHttpFixture()
@@ -191,7 +193,7 @@ describe('Starward file index and hard links', () => {
     expect(native.fileIdentity).not.toHaveBeenCalled()
     const anotherConnection = new DatabaseSync(catalog.path)
     try {
-      expect(anotherConnection.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+      expect(anotherConnection.prepare('PRAGMA user_version').get()?.user_version).toBe(2)
       expect(anotherConnection.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal')
       expect(catalog.path).toBe(join(root, GAME_FILE_CATALOG_NAME))
       expect(await fs.readFile(unrelatedDatabase, 'utf8')).toBe('unrelated file')
