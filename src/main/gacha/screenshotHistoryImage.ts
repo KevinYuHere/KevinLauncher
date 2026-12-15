@@ -67,13 +67,11 @@ export function normalizeScreenshotSelection(files: unknown): string[] {
     if (typeof raw !== 'string' || !raw || raw.length > MAX_PATH_LENGTH || CONTROL_CHARACTERS.test(raw)) {
       invalidSelection(`第 ${index + 1} 张截图的路径无效`)
     }
-    if (!DRIVE_ABSOLUTE.test(raw) || !win32.isAbsolute(raw) || /^[\\/]{2}/.test(raw)) {
+    if (!DRIVE_ABSOLUTE.test(raw)) {
       invalidSelection(`第 ${index + 1} 张截图必须是本机绝对路径`)
     }
     const path = win32.normalize(raw)
-    if (!DRIVE_ABSOLUTE.test(path) || path.endsWith('\\') || path.endsWith('/')) {
-      invalidSelection(`第 ${index + 1} 张截图的路径无效`)
-    }
+    if (path.endsWith('\\')) invalidSelection(`第 ${index + 1} 张截图的路径无效`)
     const extension = win32.extname(path).toLowerCase()
     if (!ALLOWED_EXTENSIONS.has(extension)) {
       invalidSelection(`第 ${index + 1} 个文件不是 JPG 或 PNG 图片`)
@@ -112,11 +110,10 @@ export async function inspectScreenshotSelection(paths: readonly string[]): Prom
   return result
 }
 
+const PNG_HEADER = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+
 function pngDimensions(header: Buffer): ScreenshotImageInfo | undefined {
-  if (header.length < 33 ||
-      header[0] !== 0x89 || header.toString('ascii', 1, 4) !== 'PNG' ||
-      header[4] !== 0x0d || header[5] !== 0x0a || header[6] !== 0x1a || header[7] !== 0x0a) return undefined
-  if (header.readUInt32BE(8) !== 13 || header.toString('ascii', 12, 16) !== 'IHDR') return undefined
+  if (header.length < 33 || !header.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)) return undefined
   const width = header.readUInt32BE(16)
   const height = header.readUInt32BE(20)
   return { mediaType: 'png', width, height }
@@ -129,7 +126,7 @@ function isStartOfFrame(marker: number): boolean {
     (marker >= 0xcd && marker <= 0xcf)
 }
 
-function jpegDimensions(header: Buffer): ScreenshotImageInfo | undefined {
+function jpegDimensions(header: Buffer, kind: '截图' | '图片'): ScreenshotImageInfo | undefined {
   if (header.length < 4 || header[0] !== 0xff || header[1] !== 0xd8) return undefined
   let offset = 2
   while (offset + 1 < header.length) {
@@ -151,15 +148,18 @@ function jpegDimensions(header: Buffer): ScreenshotImageInfo | undefined {
     }
     offset += length
   }
-  throw new Error('无法读取截图尺寸，请选择完整的 JPG 或 PNG 截图')
+  throw new Error(`无法读取${kind}尺寸，请选择完整的 JPG 或 PNG ${kind}`)
+}
+
+export function imageDimensions(header: Buffer, kind: '截图' | '图片'): ScreenshotImageInfo | undefined {
+  return pngDimensions(header) ?? jpegDimensions(header, kind)
 }
 
 /** Parse only enough image structure to obtain dimensions; decoding is left to Windows OCR. */
 export function inspectScreenshotHeader(header: Buffer): ScreenshotImageInfo {
-  const dimensions = pngDimensions(header) ?? jpegDimensions(header)
+  const dimensions = imageDimensions(header, '截图')
   if (!dimensions) throw new Error('无法识别截图格式，请选择 JPG 或 PNG 原件')
-  if (!Number.isSafeInteger(dimensions.width) || !Number.isSafeInteger(dimensions.height) ||
-      dimensions.width <= 0 || dimensions.height <= 0) {
+  if (!dimensions.width || !dimensions.height) {
     throw new Error('截图尺寸无效')
   }
   const { width, height } = dimensions
@@ -177,70 +177,58 @@ export function inspectScreenshotHeader(header: Buffer): ScreenshotImageInfo {
   return dimensions
 }
 
-async function writeAll(handle: fs.FileHandle, buffer: Buffer): Promise<void> {
-  let offset = 0
-  while (offset < buffer.length) {
-    const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset)
-    if (bytesWritten <= 0) throw new Error('无法写入临时截图')
-    offset += bytesWritten
+/** Copy only the admitted bytes. Keep just the header needed by the decoder. */
+export async function copySelectedImage(
+  selected: SelectedScreenshot,
+  destination: string,
+  kind: '截图' | '图片',
+  signal?: AbortSignal,
+  onChunk?: (chunk: Buffer) => void
+): Promise<Buffer> {
+  signal?.throwIfAborted()
+  const unreadable = (): never => { throw new Error(`无法读取所选${kind}，请重新选择`) }
+  const source = await fs.open(selected.path, 'r').catch(unreadable)
+  let output: fs.FileHandle | undefined
+  try {
+    const stat = await source.stat().catch(unreadable)
+    if (!stat.isFile() || stat.size !== selected.size || stat.size <= 0 ||
+        stat.size > SCREENSHOT_HISTORY_IMAGE_LIMITS.maxFileBytes) {
+      throw new Error(`${kind}在读取前发生变化，请重新选择`)
+    }
+    output = await fs.open(destination, 'wx', 0o600).catch(() => {
+      throw new Error(`无法创建${kind}文字识别的临时文件`)
+    })
+    const buffer = Buffer.allocUnsafe(Math.min(stat.size, 1024 * 1024))
+    let header: Buffer | undefined
+    let total = 0
+    for (;;) {
+      signal?.throwIfAborted()
+      const { bytesRead } = await source.read(buffer, 0, buffer.length, null)
+      if (!bytesRead) break
+      if (total + bytesRead > stat.size) throw new Error(`${kind}在读取过程中发生变化，请重新选择`)
+      const chunk = buffer.subarray(0, bytesRead)
+      // PNG dimensions are fixed in IHDR. JPEG may have a large metadata prefix.
+      header ??= Buffer.allocUnsafe(Math.min(stat.size, chunk[0] === 0x89 ? 33 : SCREENSHOT_HISTORY_IMAGE_LIMITS.headerBytes))
+      if (total < header.length) chunk.copy(header, total)
+      total += bytesRead
+      onChunk?.(chunk)
+      await output.writeFile(chunk)
+    }
+    if (!header || total !== stat.size) throw new Error(`${kind}在读取过程中发生变化，请重新选择`)
+    signal?.throwIfAborted()
+    return header
+  } finally {
+    await output?.close().catch(() => undefined)
+    await source.close().catch(() => undefined)
   }
 }
 
-/**
- * Copy one user-selected screenshot into an isolated, private temporary file
- * while hashing the exact bytes that OCR will see. The source handle is opened
- * read-only. A size change during the copy aborts the whole batch.
- */
 export async function materializeScreenshot(
   selected: SelectedScreenshot,
   destination: string,
   signal?: AbortSignal
 ): Promise<MaterializedScreenshot> {
-  signal?.throwIfAborted()
-  const source = await fs.open(selected.path, 'r')
-  let destinationHandle: fs.FileHandle | undefined
-  try {
-    const stat = await source.stat()
-    if (!stat.isFile() || stat.size !== selected.size || stat.size <= 0 ||
-        stat.size > SCREENSHOT_HISTORY_IMAGE_LIMITS.maxFileBytes) {
-      throw new Error('截图在读取前发生变化，请重新选择')
-    }
-    destinationHandle = await fs.open(destination, 'wx', 0o600)
-    const hash = createHash('sha256')
-    const buffer = Buffer.allocUnsafe(1024 * 1024)
-    const header: Buffer[] = []
-    let headerLength = 0
-    let total = 0
-    for (;;) {
-      signal?.throwIfAborted()
-      const { bytesRead } = await source.read(buffer, 0, buffer.length, null)
-      if (bytesRead === 0) break
-      total += bytesRead
-      if (total > selected.size || total > SCREENSHOT_HISTORY_IMAGE_LIMITS.maxFileBytes) {
-        throw new Error('截图在读取过程中发生变化，请重新选择')
-      }
-      const chunk = buffer.subarray(0, bytesRead)
-      hash.update(chunk)
-      if (headerLength < SCREENSHOT_HISTORY_IMAGE_LIMITS.headerBytes) {
-        const take = Math.min(bytesRead, SCREENSHOT_HISTORY_IMAGE_LIMITS.headerBytes - headerLength)
-        if (take > 0) {
-          header.push(Buffer.from(chunk.subarray(0, take)))
-          headerLength += take
-        }
-      }
-      await writeAll(destinationHandle, chunk)
-    }
-    if (total !== selected.size) throw new Error('截图在读取过程中发生变化，请重新选择')
-    const info = inspectScreenshotHeader(Buffer.concat(header, headerLength))
-    return {
-      fingerprint: hash.digest('hex'),
-      bytes: total,
-      mediaType: info.mediaType,
-      width: info.width,
-      height: info.height
-    }
-  } finally {
-    await destinationHandle?.close().catch(() => undefined)
-    await source.close().catch(() => undefined)
-  }
+  const hash = createHash('sha256')
+  const header = await copySelectedImage(selected, destination, '截图', signal, chunk => hash.update(chunk))
+  return { ...inspectScreenshotHeader(header), fingerprint: hash.digest('hex'), bytes: selected.size }
 }

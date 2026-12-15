@@ -115,6 +115,7 @@ function renderHome(current: UpdateStatus | null): string {
   return renderToStaticMarkup(createElement(HomeView, {
     entry,
     addon,
+    windowVisible: true,
     running: false,
     starting: false,
     totalSec: 0,

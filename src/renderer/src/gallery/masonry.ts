@@ -3,6 +3,8 @@ const MIN_COLUMN = 220
 const FALLBACK_ASPECT = 16 / 9
 
 export interface TileBox {
+  column: number
+  row: number
   x: number
   y: number
   w: number
@@ -20,13 +22,19 @@ export function masonryLayout(width: number, aspects: number[]) {
     }
     const target = columns[column]
     const height = colWidth / Math.max(0.15, Math.min(8, aspect || FALLBACK_ASPECT))
-    const box = { x: column * (colWidth + TILE_GAP), y: target.height, w: colWidth, h: height }
+    const box = { column, row: target.indices.length, x: column * (colWidth + TILE_GAP), y: target.height, w: colWidth, h: height }
     target.indices.push(index)
     target.height += height + TILE_GAP
     return box
   })
   const height = Math.max(0, ...columns.map((column) => column.height - TILE_GAP))
   return { boxes, columns, height }
+}
+
+/** Masonry rows are per column. A tall neighbour can span several shorter tiles. */
+export function verticalTile(layout: ReturnType<typeof masonryLayout>, index: number, direction: -1 | 1): number {
+  const { column, row } = layout.boxes[index]
+  return layout.columns[column].indices[row + direction] ?? index
 }
 
 export function visibleTiles(layout: ReturnType<typeof masonryLayout>, top: number, bottom: number): number[] {

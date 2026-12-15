@@ -253,11 +253,13 @@ describe('HUD handover renderer entry and preserved stages', () => {
     expect(html).not.toContain('kevin-hud-bank')
   })
 
+  function overlaySources(): string {
+    return ['KevinHudOverlay.tsx', 'useHudFrame.ts', 'useHudMotion.ts', 'useHudMeasurements.ts']
+      .map((file) => readFileSync('src/renderer/src/components/' + file, 'utf8')).join('\n')
+  }
+
   it('keeps the existing HUD entrance/exit sweep, not a second window or stage', () => {
-    const overlay = readFileSync(
-      'src/renderer/src/components/KevinHudOverlay.tsx',
-      'utf8'
-    )
+    const overlay = overlaySources()
     expect(overlay).toContain('HudSweepCanvas')
     expect(overlay).toContain('HudRainCanvas')
     expect(overlay).toContain('data-hud-sweep=')
@@ -268,10 +270,7 @@ describe('HUD handover renderer entry and preserved stages', () => {
   })
 
   it('drives the handover from the phase stream only and clears it on exit', () => {
-    const overlay = readFileSync(
-      'src/renderer/src/components/KevinHudOverlay.tsx',
-      'utf8'
-    )
+    const overlay = overlaySources()
     expect(overlay).toContain("from './hudHandover'")
     expect(overlay).toContain('advanceHudHandover')
     expect(overlay).toContain('expireHudHandover')

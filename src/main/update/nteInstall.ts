@@ -5,7 +5,7 @@ import type { UpdateStatus } from '@shared/types'
 import { openJsonStore } from '../services/jsonStore'
 import { writeFileAtomic } from '../services/atomicFile'
 import { md5File } from '../services/hash'
-import { realDirectoryPath, isFileSystemRoot } from '../services/directoryPath'
+import { lstatOrNull, realDirectoryPath, isFileSystemRoot } from '../services/directoryPath'
 import { ProcessTree, canonicalExecutable, type ProcInfo } from '../services/processTree'
 import {
   NTE_APP_ID,
@@ -141,15 +141,6 @@ export function nteCacheRelativePath(md5: string, size: number): string {
 
 export function nteTargetPath(root: string, relative: string): string {
   return join(root, ...normalizeNteRelativePath(relative, '游戏文件').split('/'))
-}
-
-async function lstatOrNull(path: string): Promise<Stats | null> {
-  try {
-    return await fs.lstat(path)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
-  }
 }
 
 /**

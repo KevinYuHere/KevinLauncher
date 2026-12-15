@@ -17,7 +17,7 @@ export function recordModuleEvent(file:string,appId:string,event:ModuleEvent):Pr
     const library = await snapshot()
     const store = await readModuleStore(file)
     if (library.safe || !store.writable) return false
-    const app = (await AppStore.load()).apps.find(entry=>entry.id===appId)
+    const app = await AppStore.findApp(appId)
     if (!app) return false
     let dirty = false
     for (const [key,{def,pack}] of subscribers) {

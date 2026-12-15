@@ -824,6 +824,17 @@ async function runFixtureUpdate(
   return progress
 }
 
+function expectCommitStages(progress: Partial<UpdateStatus>[], delta: boolean): void {
+  const messages = progress
+    .filter((event) => event.phase === 'extracting' && event.progress === 0)
+    .map((event) => event.message)
+    .filter((message, i, all) => message !== all[i - 1])
+  const stages = ['正在校验更新文件…', '正在提交已验证的游戏文件…']
+  if (delta) stages.unshift('正在应用增量补丁…')
+  expect(messages.slice(-stages.length)).toEqual(stages)
+  expect(messages.includes('正在应用增量补丁…')).toBe(delta)
+}
+
 describe('Endfield delta update', () => {
   it('downloads split AES volumes, applies local+HDiff files and commits transactionally', async () => {
     const fixture = await makeDeltaFixture()
@@ -834,7 +845,7 @@ describe('Endfield delta update', () => {
     expect(await fs.readFile(join(fixture.dir, VFS, 'unchanged.chk'))).toEqual(fixture.unchanged)
     expect(await fs.readFile(join(fixture.dir, 'Endfield_Data/StreamingAssets/static.txt'))).toEqual(fixture.staticContent)
     await expect(fs.stat(join(fixture.dir, VFS, 'old.chk'))).rejects.toThrow()
-    expect(progress.some((entry) => entry.phase === 'extracting')).toBe(true)
+    expectCommitStages(progress, true)
     expect(progress.at(-1)?.phase).toBe('done')
     expect(fixture.server.requests.filter((entry) => entry.path.startsWith('/patch.zip.')).length).toBe(2)
     await expect(fs.stat(join(fixture.dir, '_kl_endfield', 'work'))).rejects.toThrow()
@@ -1013,6 +1024,7 @@ describe('Endfield pre-download and full update', () => {
     expect(await fs.readFile(join(dir, 'Endfield_Data/StreamingAssets/full.txt'), 'utf8')).toBe('full')
     expect(await fs.readFile(join(dir, 'Endfield.exe'), 'utf8')).toBe('MZ full')
     expect(await fs.readFile(join(dir, 'Endfield_Data/old.txt'), 'utf8')).toBe('old')
+    expectCommitStages(progress, false)
     expect(progress.at(-1)?.phase).toBe('done')
   })
 

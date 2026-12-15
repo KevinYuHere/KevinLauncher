@@ -33,11 +33,10 @@ export function observeWindowActivity(
   locked = powerMonitor.getSystemIdleState(1) === 'locked'
   suspended = false
   let visible = false
-  let minimized = false
   let focusedNow = false
   let reported: boolean | undefined
   const report = (): void => {
-    const foreground = !locked && !suspended && visible && !minimized && focusedNow
+    const foreground = !locked && !suspended && visible && focusedNow
     if (foreground === reported) return
     reported = foreground
     onForegroundChange?.(foreground)
@@ -56,7 +55,6 @@ export function observeWindowActivity(
   const show = (): void => {
     drawable.set(window, true)
     visible = true
-    minimized = false
     syncFocus()
     send()
     report()
@@ -66,23 +64,6 @@ export function observeWindowActivity(
     visible = false
     focusedNow = false
     focused.set(window, false)
-    send()
-    report()
-  }
-  const minimize = (): void => {
-    drawable.set(window, false)
-    visible = false
-    minimized = true
-    focusedNow = false
-    focused.set(window, false)
-    send()
-    report()
-  }
-  const restore = (): void => {
-    drawable.set(window, true)
-    visible = true
-    minimized = false
-    syncFocus()
     send()
     report()
   }
@@ -99,9 +80,9 @@ export function observeWindowActivity(
     report()
   }
   window.on('show', show)
-  window.on('restore', restore)
+  window.on('restore', show)
   window.on('hide', hide)
-  window.on('minimize', minimize)
+  window.on('minimize', hide)
   window.on('focus', focus)
   window.on('blur', blur)
   const lock = (): void => { locked = true; send(); report() }

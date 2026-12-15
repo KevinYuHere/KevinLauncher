@@ -73,6 +73,7 @@ const screenshot = {
   },
 }
 const answers = {
+  ...require('./fixtures/renderer-defaults.cjs')(),
   'apps:list': entries,
   'addons:list': entries.map(({ id }) => ({
     id,
@@ -85,11 +86,6 @@ const answers = {
   'playtime:totals': {},
   'fonts:list': [],
   'app:version': 'fixture',
-  'app:ready': null,
-  'app:upgradeFeatures': null,
-  'upgrade:migrationStatus': null,
-  'boot:discoveryStatus': { active: false, phase: 'inactive' },
-  'wallpaper:desktop': null,
   'launcher:getSettings': { themeAreas: {}, themeLocks: {} },
   'themes:list': {
     choice: { global: null, areas: {}, disabled: [], scopes: {}, params: {} },
@@ -104,14 +100,7 @@ const answers = {
     warnings: [],
   },
   'dataDir:get': {},
-  'modules:data': { disabledPacks: [], instances: {} },
-  'modules:context': null,
   'housekeeping:usage': {},
-  'appUpdate:status': {},
-  'appUpdate:state': { phase: 'idle' },
-  'appUpdate:hostNeeded': false,
-  'window:isMaximized': false,
-  'window:activity': true,
   'gallery:screenshotSuggestion': null,
   'gacha:stats': { total: 2, topRank: 5, secondRank: 4, rankCounts: pool.rankCounts, pools: [pool] },
   'gacha:page': { matched: 0, limit: 30, offset: 0, records: [] },
@@ -128,7 +117,15 @@ async function verify() {
   const manifest = path.resolve(output, '../package.json')
   const version = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).version : undefined
   answers['themes:list'].packs.unshift(...require('./fixtures/bundled-extensions.cjs')(version))
-  for (const [channel, value] of Object.entries(answers)) ipcMain.handle(channel, () => value)
+  const checks = []
+  let runtimeReads = 0
+  for (const [channel, value] of Object.entries(answers)) {
+    ipcMain.handle(channel, (_event, ...args) => {
+      if (channel === 'runtime:list') runtimeReads++
+      if (channel === 'update:info') checks.push(args)
+      return value
+    })
+  }
   const installDir = 'C:\\Example\\KevinLauncher'
   const dataDir = 'C:\\ExampleData\\' + longLabel
   const installTarget = { isInstalled: false, version: null, fileCount: 0 }
@@ -320,6 +317,11 @@ async function verify() {
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
   await win.loadFile(path.join(output, 'renderer/index.html'))
   await until('document.querySelector(".home")')
+  win.webContents.send('window:shown')
+  await delay(150)
+  assert.equal(runtimeReads, 1, 'startup must request the runtime once')
+  assert.deepEqual(checks, entries.map(({ id }) => [id, false, false]), 'one cheap startup check per game')
+  console.log('Verified automatic checks', JSON.stringify({ runtimeReads, games: checks.length }))
   for (const width of [1280, 900, 470]) {
     win.setContentSize(width, 650)
     await until('innerWidth === ' + width)
@@ -429,6 +431,46 @@ async function verify() {
     await win.loadFile(path.join(output, 'renderer/index.html'), { hash })
     await until('document.querySelector(' + JSON.stringify(selector) + ')')
   }
+  // A critical launcher update can finish downloading just after the user
+  // starts a pre-download. The game button must remain reachable underneath.
+  answers['update:info'].hasUpdate = false
+  const game = { appId: 'genshin', mode: 'preDownload', progress: 0.4, downloadedBytes: 40, totalBytes: 100 }
+  ipcMain.handle('update:start', (_event, id, mode) => {
+    assert.equal(id, game.appId)
+    assert.equal(mode, game.mode)
+    win.webContents.send('update:progress', { ...game, phase: 'downloading' })
+  })
+  ipcMain.handle('update:cancel', (_event, id) => {
+    assert.equal(id, game.appId)
+    win.webContents.send('update:progress', { ...game, phase: 'paused' })
+  })
+  const offer = { version: '9.9.9', critical: true }
+  const waiting = { ...offer, phase: 'waitingForGame', percent: 100, transferred: 100, total: 100,
+    bytesPerSecond: 0, installPercent: 0, message: '游戏更新和预下载全部完成或暂停后，启动器会自动安装更新。' }
+  for (const width of [900, 470]) {
+    win.setContentSize(width, 650)
+    await loadRole('', '[aria-label="开始预下载"]')
+    await click('[aria-label="开始预下载"]')
+    await until('document.querySelector("[aria-label=暂停预下载]")')
+    win.webContents.send('app-update:available', offer)
+    win.webContents.send('app-update:state', waiting)
+    await until('document.querySelector(".rail-update-btn")?.ariaLabel.includes("自动安装") && !document.querySelector(".update-modal,.critical-blocker")')
+    await run('document.querySelector(".rail-update-btn").focus()')
+    await until('document.querySelector(".rail-pop")?.innerText.includes("等待安装")')
+    await delay(300)
+    assert.ok(await run(`(() => {
+      const popup = document.querySelector('.rail-pop').getBoundingClientRect()
+      const pause = document.querySelector('[aria-label=暂停预下载]')
+      const box = pause.getBoundingClientRect()
+      return popup.left >= 0 && popup.right <= innerWidth && popup.top >= 0 && popup.bottom <= innerHeight &&
+        pause.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    })()`), 'Waiting for launcher installation should leave pre-download controls accessible at ' + width)
+    await click('[aria-label="暂停预下载"]')
+    await until('document.querySelector("[aria-label=继续预下载]")')
+    win.webContents.send('app-update:state', { ...waiting, phase: 'installing' })
+    await until('document.querySelector(".rail-update-btn")?.ariaLabel.includes("正在安装")')
+  }
+  console.log('Verified pre-download controls during a pending critical launcher update.')
   await loadRole('viewer=' + encodeURIComponent(installDir + '\\' + longLabel + '.png'), '.viewer-actions')
   assert.ok(
     await run("document.querySelector('.viewer-actions').getBoundingClientRect().right <= innerWidth"),

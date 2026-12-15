@@ -4,7 +4,7 @@ import {
 } from 'react'
 import type { AppEntry, GalleryItem } from '@shared/types'
 import { galleryImageKey, subscribeThumbnail, type Thumb } from '../gallery/thumbs'
-import { masonryLayout, visibleTiles, type TileBox } from '../gallery/masonry'
+import { masonryLayout, verticalTile, visibleTiles, type TileBox } from '../gallery/masonry'
 import { failureText } from '../format'
 import { showToast } from './toast'
 import Icon from './Icon'
@@ -94,7 +94,10 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
   const paths = useMemo(() => items.map((item) => item.path), [items])
 
   useEffect(() => {
-    if (!dir) return
+    if (!dir) {
+      setLoading(false)
+      return
+    }
     let current = true
     setLoading(true)
     setError(undefined)
@@ -168,8 +171,13 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
       const pending = pendingAspects.current
       pendingAspects.current = new Map()
       setAspects((prev) => {
-        if ([...pending].every(([key, value]) => prev.get(key) === value)) return prev
-        return new Map([...prev, ...pending])
+        let next: Map<string, number> | undefined
+        for (const [key, value] of pending) {
+          if (prev.get(key) === value) continue
+          next ??= new Map(prev)
+          next.set(key, value)
+        }
+        return next ?? prev
       })
     })
   }, [])
@@ -182,7 +190,15 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
 
   useEffect(() => {
     const keys = new Set(items.map(galleryImageKey))
-    setAspects((prev) => new Map([...prev].filter(([key]) => keys.has(key))))
+    setAspects(prev => {
+      let next: Map<string, number> | undefined
+      for (const key of prev.keys()) {
+        if (keys.has(key)) continue
+        next ??= new Map(prev)
+        next.delete(key)
+      }
+      return next ?? prev
+    })
   }, [items])
 
   const hasItems = items.length > 0
@@ -231,12 +247,16 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
   }, [focused])
 
   const navigate = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
-    const next = {
-      ArrowRight: index + 1, ArrowLeft: index - 1,
-      ArrowDown: index + layout.columns.length, ArrowUp: index - layout.columns.length,
-      Home: 0, End: items.length - 1
-    }[event.key]
-    if (next === undefined) return
+    let next: number
+    switch (event.key) {
+      case 'ArrowRight': next = index + 1; break
+      case 'ArrowLeft': next = index - 1; break
+      case 'ArrowDown': next = verticalTile(layout, index, 1); break
+      case 'ArrowUp': next = verticalTile(layout, index, -1); break
+      case 'Home': next = 0; break
+      case 'End': next = items.length - 1; break
+      default: return
+    }
     event.preventDefault()
     const target = Math.max(0, Math.min(items.length - 1, next))
     if (target !== index) {

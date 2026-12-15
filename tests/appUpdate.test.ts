@@ -11,7 +11,9 @@ import {
   deltaAssetName, isExactUpdateCompatibility, isHotUpdateCompatible,
   parseBetaVerification, parseUpdateCompatibility, parseUpdateManifest
 } from '../src/main/services/appUpdateManifest'
-import { pendingDataTransfer, runWithDataAccess, withShutdownDataAccess } from '../src/main/ipc/dataAccess'
+import {
+  pendingDataTransfer, runWithDataAccess, withExclusiveDataAccess, withGameUpdatesIdle, withShutdownDataAccess
+} from '../src/main/ipc/dataAccess'
 
 const mocks = vi.hoisted(() => ({
   data: '',
@@ -370,6 +372,92 @@ function stubRelease(
 }
 
 describe('update manifest integrity', () => {
+  it('auto-starts a critical update but leaves an early pre-download controllable until it drains', async () => {
+    const fetchMock = stubGitHub([stableRelease(version)], {
+      stableVersions: [version], criticalStableVersions: [version]
+    })
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const game = runWithDataAccess('update:start', () => promise)
+    const checkpoint = vi.fn()
+    const checker = new AppUpdateChecker(pendingDataTransfer, (_reason, apply, checkSpace) =>
+      withExclusiveDataAccess(async () => {
+        checkpoint()
+        await checkSpace()
+        await apply()
+      }), withGameUpdatesIdle)
+    const phases: string[] = []
+    checker.onState(state => phases.push(state.phase))
+    try {
+      await checker.check('auto')
+      await vi.waitFor(() => expect(checker.stateSnapshot()).toMatchObject({
+        phase: 'waitingForGame', critical: true, percent: 100, retry: 0, version
+      }))
+      expect(checker.isRunning()).toBe(true)
+      checker.begin()
+      checker.toggle()
+      expect(pendingDataTransfer()).toBeUndefined()
+      await expect(runWithDataAccess('update:status', () => 'downloading')).resolves.toBe('downloading')
+      expect(checkpoint).not.toHaveBeenCalled()
+      expect(mocks.relaunch).not.toHaveBeenCalled()
+      await runWithDataAccess('update:cancel', () => resolve())
+    } finally {
+      resolve()
+      await game
+      await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    }
+    expect(phases).not.toContain('error')
+    expect(phases.indexOf('waitingForGame')).toBeLessThan(phases.indexOf('installing'))
+    expect(checker.stateSnapshot()).toMatchObject({ phase: 'done', critical: true, retry: 0 })
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('-app.zip'))).toHaveLength(1)
+    expect(checkpoint).toHaveBeenCalledOnce()
+    expect(mocks.extract).toHaveBeenCalledOnce()
+    expect(mocks.relaunch).toHaveBeenCalledOnce()
+  })
+
+  it('waits for a game started during the download before handing off to the installer', async () => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    let game: Promise<void> | undefined
+    const download = stubRelease('45.0.0', () => {
+      game = runWithDataAccess('update:start', () => promise)
+      return asset
+    })
+    const checker = new AppUpdateChecker(pendingDataTransfer, undefined, withGameUpdatesIdle)
+    await checker.check()
+    checker.begin()
+    try {
+      await vi.waitFor(() => expect(checker.stateSnapshot().phase).toBe('waitingForGame'))
+      expect(mocks.openPath).not.toHaveBeenCalled()
+      expect(mocks.quit).not.toHaveBeenCalled()
+    } finally {
+      resolve()
+      await game
+      await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    }
+    expect(download).toHaveBeenCalledOnce()
+    expect(mocks.openPath).toHaveBeenCalledOnce()
+    expect(mocks.quit).toHaveBeenCalledOnce()
+  })
+
+  it('rejects an installer changed during a long game download', async () => {
+    stubRelease('45.0.0', () => asset)
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const game = runWithDataAccess('update:start', () => promise)
+    const checker = new AppUpdateChecker(pendingDataTransfer, undefined, withGameUpdatesIdle)
+    await checker.check()
+    checker.begin()
+    try {
+      await vi.waitFor(() => expect(checker.stateSnapshot().phase).toBe('waitingForGame'))
+      await fs.writeFile(join(mocks.data, 'update-staging', version, installerName), 'x'.repeat(asset.length))
+    } finally {
+      resolve()
+      await game
+      await vi.waitFor(() => expect(checker.isRunning()).toBe(false))
+    }
+    expect(checker.stateSnapshot()).toMatchObject({ phase: 'error', error: expect.stringContaining('校验失败') })
+    expect(mocks.openPath).not.toHaveBeenCalled()
+    expect(mocks.quit).not.toHaveBeenCalled()
+  })
+
   it('offers only a newer stable release when the installed application is a Beta', async () => {
     mocks.currentVersion = '2.0.6-beta.1'
     await fs.mkdir(mocks.data)

@@ -50,6 +50,7 @@ export function identityVUpdateLabel(info: UpdateInfo | undefined): string {
 interface HomeViewProps {
   entry: AppEntry
   addon: AddonDescriptor | undefined
+  windowVisible: boolean
   running: boolean
   starting?: boolean
   elapsedSec?: number
@@ -207,6 +208,7 @@ function rectsOverlap(a: Rect, b: Rect, gap: number): boolean {
 export default function HomeView({
   entry,
   addon,
+  windowVisible,
   running,
   starting,
   elapsedSec,
@@ -245,12 +247,6 @@ export default function HomeView({
   const refs = useRef<Partial<Record<HomeModuleId, HTMLDivElement | null>>>({})
   const prevVisible = useRef<string>('')
 
-  useEffect(() => {
-    if (!running) return
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [running])
-
   const speed = useDownloadSpeed(updateStatus)
   const liveStart = activeSince ?? (elapsedSec === undefined ? startedAt : undefined)
   const liveElapsed = running && liveStart ? Math.max(0, now - Date.parse(liveStart)) : 0
@@ -286,6 +282,13 @@ export default function HomeView({
   })
   const info = mod('info')
   const playtime = mod('playtime')
+  const showClock = windowVisible && running && playtime.visible && !!liveStart
+  useEffect(() => {
+    if (!showClock) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [showClock, liveStart])
   const launch = mod('launch')
   const wallpaper = mod('wallpaper')
   const linked = mod('linkedLaunch')

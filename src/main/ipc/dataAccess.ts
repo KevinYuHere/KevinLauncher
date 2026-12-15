@@ -5,6 +5,7 @@ let exclusive: Promise<void> | undefined
 let recoveryRequired: DataError | undefined
 let generation = 0
 let shuttingDown = false
+let installingLauncher = false
 
 /** These handlers acquire the gate after the user chooses a file or directory. */
 const TRANSACTION_CHANNELS = new Set(['data:export', 'data:import', 'dataDir:set', 'gameDiscovery:scan', 'gameDiscovery:cancel'])
@@ -20,6 +21,7 @@ export async function runWithDataAccess<T>(channel: string, action: () => T | Pr
   if (shuttingDown) throw new Error('启动器正在关闭')
   if (recoveryRequired) throw recoveryRequired
   if (admittedGeneration !== generation) throw new DataError('DATA_MOVED', '数据目录已更换，请重新操作')
+  if (channel === 'update:start' && installingLauncher) throw new Error('启动器正在安装更新，请稍后再试')
   const result = Promise.resolve().then(action)
   const done = result.then(() => undefined, () => undefined)
   active.set(done, channel)
@@ -36,12 +38,41 @@ export function advanceDataGeneration(): void {
 }
 export function currentDataGeneration(): number { return generation }
 
+function activeGameUpdates(): Promise<void>[] {
+  return [...active].filter(([, channel]) => channel === 'update:start').map(([done]) => done)
+}
+
+/** Keep the UI and game controls live while waiting. Only reserve the install
+ * once every admitted game task (including its cleanup) has actually settled. */
+export async function withGameUpdatesIdle(
+  onWaiting: () => void, install: (waited: boolean) => Promise<void>
+): Promise<void> {
+  let waiting = false
+  for (;;) {
+    if (shuttingDown) return
+    if (recoveryRequired) throw recoveryRequired
+    const games = activeGameUpdates()
+    if (!games.length) break
+    if (!waiting) onWaiting()
+    waiting = true
+    await Promise.all(games)
+  }
+  // No await between the final check and closing admission for new games.
+  if (installingLauncher) throw new Error('启动器正在安装更新，请稍后再试')
+  installingLauncher = true
+  try {
+    await install(waiting)
+  } finally {
+    installingLauncher = false
+  }
+}
+
 /** Wait for already admitted operations and defer new ones until the transaction is over. */
 export async function withExclusiveDataAccess<T>(action: () => Promise<T>): Promise<T> {
   if (shuttingDown) throw new Error('启动器正在关闭')
   if (recoveryRequired) throw recoveryRequired
   if (exclusive) throw new Error('正在导入或迁移数据，请稍后再试')
-  if ([...active.values()].includes('update:start')) {
+  if (activeGameUpdates().length) {
     throw new Error('请先完成或取消当前的游戏更新，再继续操作')
   }
   let release!: () => void

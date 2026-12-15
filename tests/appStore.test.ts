@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { changeApp } from '../src/main/ipc/changeApp'
+import { notifyAppsChanged } from '../src/main/ipc/context'
 import { AppStore } from '../src/main/services/appStore'
 import { recordUpgradeSource } from '../src/main/services/appActivation'
 import { applyUpgradeFeaturesOnReady, completeUpgradeIntro } from '../src/main/services/themePolicy'
 import { TokenStore } from '../src/main/services/tokenStore'
 
 const test = vi.hoisted(() => ({ data: '', resources: '', version: '2.0.5', encryption: true }))
+vi.mock('../src/main/ipc/context', () => ({ notifyAppsChanged: vi.fn() }))
 vi.mock('electron', () => ({
   app: { isPackaged: true, getPath: () => test.data, getVersion: () => test.version },
   safeStorage: {
@@ -41,6 +44,40 @@ afterEach(async () => {
 })
 
 describe('app configuration transactions', () => {
+  it('only reports an application change when its transaction commits', async () => {
+    await write(AppStore.file(), { version: 14, apps: [app] })
+    await expect(changeApp(app.id, entry => {
+      entry.name = 'discard'
+      throw new Error('failed')
+    })).rejects.toThrow('failed')
+    expect(notifyAppsChanged).not.toHaveBeenCalled()
+    expect((await AppStore.getApp(app.id)).name).toBe(app.name)
+    await changeApp(app.id, entry => { entry.name = 'saved' })
+    expect(notifyAppsChanged).toHaveBeenCalledTimes(1)
+    expect((await AppStore.getApp(app.id)).name).toBe('saved')
+  })
+
+  it('returns independent projections without cloning unrelated apps on every check', async () => {
+    await write(AppStore.file(), { version: 14, apps: [app, { id: 'other', name: 'Other' }] })
+    const initial = await AppStore.load()
+    const clone = vi.spyOn(globalThis, 'structuredClone')
+    const entry = await AppStore.findApp(app.id)
+    expect(entry).toEqual(initial.apps[0])
+    entry!.name = 'modified'
+    entry!.launchMethods.length = 0
+    expect(await AppStore.findApp(app.id)).toEqual(initial.apps[0])
+    expect(await AppStore.findApp('missing')).toBeUndefined()
+    await expect(AppStore.getApp('missing')).rejects.toThrow('应用不存在')
+    expect(await AppStore.getApp(app.id)).toEqual(initial.apps[0])
+    const modules = await AppStore.moduleApps()
+    expect(modules).toEqual(initial.apps.map(({id,name,screenshotDirectory,themeWorkParams}) =>
+      ({id,name,screenshotDirectory,themeWorkParams})))
+    expect(modules[0]).not.toHaveProperty('wallpapers')
+    modules[0].name = 'changed'
+    expect((await AppStore.getApp(app.id)).name).toBe(app.name)
+    await Promise.all([AppStore.launcherSettings(), AppStore.uiPrefs(), AppStore.linkedLaunches()])
+    expect(clone).not.toHaveBeenCalledWith(expect.objectContaining({ apps: expect.any(Array) }))
+  })
   it('copies one application appearance group and retains distinct wallpaper ownership',async()=>{
     const {copyAppAppearance}=await import('../src/main/services/copyAppAppearance')
     await write(AppStore.file(),{version:14,apps:[

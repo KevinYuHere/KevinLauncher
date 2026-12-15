@@ -1,3 +1,4 @@
+import { numberHeader } from './httpHeaders'
 import { promises as fs } from 'node:fs'
 import { get as httpsGet } from 'node:https'
 import { get as httpGet, type IncomingMessage } from 'node:http'
@@ -29,12 +30,6 @@ async function fileSize(path: string): Promise<number | null> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
-}
-
-function numberHeader(value: string | undefined): number | null {
-  if (!value || !/^\d+$/.test(value)) return null
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) ? parsed : null
 }
 
 async function responseFor(url: URL, start: number, options: DownloadOptions, redirects = 0): Promise<IncomingMessage> {

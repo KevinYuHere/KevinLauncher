@@ -107,6 +107,7 @@ function renderHome(addonId: AppEntry['addonId'], updateInfo: UpdateInfo | undef
   return renderToStaticMarkup(createElement(HomeView, {
     entry,
     addon,
+    windowVisible: true,
     running: false,
     starting: false,
     startedAt: undefined,

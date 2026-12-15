@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { UpdateInfo } from '@shared/types'
+import { UpdateDetailCache } from './updateDetailCache'
 
 /**
  * Options shared by the native update-info checks.
@@ -91,8 +92,7 @@ export interface NativeDetailOutcome {
 
 /** Apply a completed detail scan without inventing a successful zero-byte state. */
 export function applyNativeDetailOutcome(info: UpdateInfo, outcome: NativeDetailOutcome): void {
-  if (outcome.localReuseChecked === false) info.localReuseChecked = false
-  else info.localReuseChecked = true
+  info.localReuseChecked = outcome.localReuseChecked !== false
   if (outcome.mainSizeBytes !== undefined) info.mainSizeBytes = outcome.mainSizeBytes
   if (outcome.preDownloadSizeBytes !== undefined) info.preDownloadSizeBytes = outcome.preDownloadSizeBytes
   if (outcome.mainRemainingBytes !== undefined) info.mainRemainingBytes = outcome.mainRemainingBytes
@@ -107,14 +107,7 @@ export function applyNativeDetailOutcome(info: UpdateInfo, outcome: NativeDetail
   if (outcome.message) info.message = outcome.message
 }
 
-/** Re-entering the update page briefly reuses the last detailed scan. */
-const DETAIL_TTL_MS = 15_000
-const detailCache = new Map<string, { directory: string; at: number; value: NativeDetailOutcome }>()
-const detailPending = new Map<string, {
-  directory: string
-  controller: AbortController
-  promise: Promise<NativeDetailOutcome | undefined>
-}>()
+const details = new UpdateDetailCache<NativeDetailOutcome>(value => value.localReuseChecked !== false)
 
 function normalizedDirectory(directory: string): string {
   return resolve(directory).replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
@@ -129,14 +122,7 @@ function ownsDirectory(candidate: string, directory?: string): boolean {
 
 /** Stop in-flight scans and drop cached totals after a task changes the install. */
 export function invalidateNativeUpdateDetails(directory?: string): void {
-  for (const [key, run] of detailPending) {
-    if (!ownsDirectory(run.directory, directory)) continue
-    detailPending.delete(key)
-    run.controller.abort()
-  }
-  for (const [key, entry] of detailCache) {
-    if (ownsDirectory(entry.directory, directory)) detailCache.delete(key)
-  }
+  details.invalidate(candidate => ownsDirectory(candidate, directory))
 }
 
 /** Alias mirroring `invalidateHoYoUpdateInfo` for callers that use that name. */
@@ -159,34 +145,10 @@ export function scanNativeUpdateDetail(
   scan: (signal: AbortSignal) => Promise<NativeDetailOutcome>
 ): Promise<NativeDetailOutcome | undefined> {
   signal?.throwIfAborted()
-  if (!fresh) {
-    const cached = detailCache.get(key)
-    if (cached && Date.now() - cached.at < DETAIL_TTL_MS) return Promise.resolve(cached.value)
-    if (cached) detailCache.delete(key)
-  }
-  const running = detailPending.get(key)
-  if (running) return running.promise
-  const controller = new AbortController()
-  const token = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-  const promise = (async (): Promise<NativeDetailOutcome | undefined> => {
-    try {
-      const value = await scan(token)
-      token.throwIfAborted()
-      // A partial/failed scan is not a reusable detailed result.
-      if (value.localReuseChecked !== false) {
-        detailCache.set(key, { directory, at: Date.now(), value })
-      }
-      return value
-    } catch (error) {
-      if (token.aborted) {
-        if (signal?.aborted) throw signal.reason ?? error
-        return undefined
-      }
-      throw error
-    } finally {
-      if (detailPending.get(key)?.controller === controller) detailPending.delete(key)
-    }
-  })()
-  detailPending.set(key, { directory, controller, promise })
-  return promise
+  const pending = details.run(key, directory, fresh, signal, scan)
+  if (!signal) return pending
+  return pending.then(value => {
+    signal.throwIfAborted()
+    return value
+  })
 }

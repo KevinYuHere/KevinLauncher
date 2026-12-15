@@ -570,6 +570,30 @@ async function runPreDownload(
   }, true)
 }
 
+// Stage transitions bypass throttling. Subsequent progress reports use the
+// same byte/file counters and throttling as the rest of the transaction.
+function beginExtraction(report: Reporter, message: string, totalBytes = 0) {
+  report({ phase: 'extracting', progress: 0, downloadedBytes: 0, totalBytes, message }, true)
+  return (done: number, total: number): void => report({
+    phase: 'extracting',
+    progress: total > 0 ? done / total : 0,
+    downloadedBytes: done,
+    totalBytes: total,
+    message
+  })
+}
+
+async function commitEndfieldUpdate(
+  directory: string,
+  signal: AbortSignal,
+  report: Reporter,
+  message: string
+): Promise<void> {
+  const onProgress = beginExtraction(report, message)
+  const finished = await finishEndfieldCommit(directory, signal, onProgress)
+  if (!finished) throw new Error('缺少终末地更新提交记录')
+}
+
 async function runFormalUpdate(
   installation: EndfieldInstallation,
   release: EndfieldRelease,
@@ -605,42 +629,38 @@ async function runFormalUpdate(
     // Re-check after mkdir: a junction must not redirect the transaction.
     await endfieldWorkDir(installation.directory)
 
-    if (patch) {
-      const extract = await endfieldExtractDir(installation.directory)
-      const stage = await endfieldStageDir(installation.directory)
-      await fs.mkdir(extract, { recursive: true })
-      await fs.mkdir(stage, { recursive: true })
-      await requireRealDirectory(extract)
-      await requireRealDirectory(stage)
-      await extractEndfieldPackages({
-        targetDir: extract,
-        packageDirectory: download.directory,
-        parts,
-        patch,
-        signal,
-        report,
-        overrides
-      })
+    const extract = patch ? await endfieldExtractDir(installation.directory) : null
+    const stage = await endfieldStageDir(installation.directory)
+    if (extract) await fs.mkdir(extract, { recursive: true })
+    await fs.mkdir(stage, { recursive: true })
+    if (extract) await requireRealDirectory(extract)
+    await requireRealDirectory(stage)
+    await extractEndfieldPackages({
+      targetDir: extract ?? stage,
+      packageDirectory: download.directory,
+      parts,
+      patch,
+      signal,
+      report,
+      overrides
+    })
+
+    let deletions: string[] | undefined
+    if (patch && extract) {
       const manifest = await loadEndfieldPatchManifest({
         extractDir: extract,
         targetVersion,
         patch,
         signal
       })
-      const deletions = await readEndfieldDeleteList(extract)
+      deletions = await readEndfieldDeleteList(extract)
       const extractedBytes = await directoryBytes(extract, signal)
       const vfsBytes = manifest.files.reduce(
         (sum, node) => node.local_path || node.patch?.length ? sum + node.size : sum,
         0
       )
       await requireDiskSpace([{ path: stage, bytes: extractedBytes + vfsBytes }])
-      report({
-        phase: 'extracting',
-        progress: 0,
-        downloadedBytes: 0,
-        totalBytes: extractedBytes + vfsBytes,
-        message: '正在应用增量补丁…'
-      }, true)
+      const onProgress = beginExtraction(report, '正在应用增量补丁…', extractedBytes + vfsBytes)
       await stageEndfieldStaticFiles(extract, stage, signal)
       await applyEndfieldVfsManifest({
         extractDir: extract,
@@ -649,96 +669,24 @@ async function runFormalUpdate(
         manifest,
         signal,
         applyPatch: (base, diff, out) => defaultApplyPatch(base, diff, out, signal, overrides),
-        onProgress: (done, total) => report({
-          phase: 'extracting',
-          progress: total > 0 ? done / total : 0,
-          downloadedBytes: done,
-          totalBytes: total,
-          message: '正在应用增量补丁…'
-        })
-      })
-      if (await readEndfieldVersionAt(stage, installation.configRelative) !== targetVersion) {
-        throw new Error('更新包中的游戏版本与目标版本不符')
-      }
-      report({
-        phase: 'extracting',
-        progress: 0,
-        downloadedBytes: 0,
-        totalBytes: 0,
-        message: '正在校验更新文件…'
-      }, true)
-      await createEndfieldCommit(installation.directory, {
-        version: targetVersion,
-        config: installation.configRelative,
-        deletions,
-        cleanup,
-        signal,
-        onHashProgress: (done, total) => report({
-          phase: 'extracting',
-          progress: total > 0 ? done / total : 0,
-          downloadedBytes: done,
-          totalBytes: total,
-          message: '正在校验更新文件…'
-        })
-      })
-    } else {
-      const stage = await endfieldStageDir(installation.directory)
-      await fs.mkdir(stage, { recursive: true })
-      await requireRealDirectory(stage)
-      await extractEndfieldPackages({
-        targetDir: stage,
-        packageDirectory: download.directory,
-        parts,
-        patch: null,
-        signal,
-        report,
-        overrides
-      })
-      if (await readEndfieldVersionAt(stage, installation.configRelative) !== targetVersion) {
-        throw new Error('更新包中的游戏版本与目标版本不符')
-      }
-      await assertFullStage(stage)
-      report({
-        phase: 'extracting',
-        progress: 0,
-        downloadedBytes: 0,
-        totalBytes: 0,
-        message: '正在校验更新文件…'
-      }, true)
-      await createEndfieldCommit(installation.directory, {
-        version: targetVersion,
-        config: installation.configRelative,
-        cleanup,
-        signal,
-        onHashProgress: (done, total) => report({
-          phase: 'extracting',
-          progress: total > 0 ? done / total : 0,
-          downloadedBytes: done,
-          totalBytes: total,
-          message: '正在校验更新文件…'
-        })
+        onProgress
       })
     }
 
-    report({
-      phase: 'extracting',
-      progress: 0,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      message: '正在提交已验证的游戏文件…'
-    }, true)
-    const finished = await finishEndfieldCommit(
-      installation.directory,
+    if (await readEndfieldVersionAt(stage, installation.configRelative) !== targetVersion) {
+      throw new Error('更新包中的游戏版本与目标版本不符')
+    }
+    if (!patch) await assertFullStage(stage)
+    const onHashProgress = beginExtraction(report, '正在校验更新文件…')
+    await createEndfieldCommit(installation.directory, {
+      version: targetVersion,
+      config: installation.configRelative,
+      deletions,
+      cleanup,
       signal,
-      (completed, total) => report({
-        phase: 'extracting',
-        progress: total > 0 ? completed / total : 0,
-        downloadedBytes: completed,
-        totalBytes: total,
-        message: '正在提交已验证的游戏文件…'
-      })
-    )
-    if (!finished) throw new Error('缺少终末地更新提交记录')
+      onHashProgress
+    })
+    await commitEndfieldUpdate(installation.directory, signal, report, '正在提交已验证的游戏文件…')
     committed = true
     if (await readEndfieldVersionAt(installation.directory, installation.configRelative) !== targetVersion) {
       throw new Error('更新完成后游戏版本与目标版本不符')
@@ -788,25 +736,7 @@ export async function runEndfieldUpdate(
 
   if (await endfieldRecoveryPending(directory)) {
     if (context.mode !== 'update') throw new Error('请先完成上次中断的终末地更新')
-    report({
-      phase: 'extracting',
-      progress: 0,
-      downloadedBytes: 0,
-      totalBytes: 0,
-      message: '正在完成上次中断的更新…'
-    }, true)
-    const finished = await finishEndfieldCommit(
-      directory,
-      context.signal,
-      (completed, total) => report({
-        phase: 'extracting',
-        progress: total > 0 ? completed / total : 0,
-        downloadedBytes: completed,
-        totalBytes: total,
-        message: '正在完成上次中断的更新…'
-      })
-    )
-    if (!finished) throw new Error('缺少终末地更新提交记录')
+    await commitEndfieldUpdate(directory, context.signal, report, '正在完成上次中断的更新…')
     await inspectEndfieldInstallation(directory)
     context.signal.throwIfAborted()
     report({

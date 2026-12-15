@@ -808,6 +808,12 @@ function normalizeChannelState(state: Partial<ChannelState> | undefined, channel
   }
 }
 
+interface VerifiedDownload {
+  path: string
+  size: number
+  sha256: string
+}
+
 export class AppUpdateChecker {
   /** Old clients can apply an app ZIP without knowing about the shared host resources. */
   async needsHostCompletion(): Promise<boolean> {
@@ -847,7 +853,10 @@ export class AppUpdateChecker {
         await checkSpace()
         requireBackup(await backupUserData(reason))
         await apply()
-      }
+      },
+    private readonly withGameUpdatesIdle: (
+      onWaiting: () => void, install: (waited: boolean) => Promise<void>
+    ) => Promise<void> = (_onWaiting, install) => install(false)
   ) {}
 
   private info: AppUpdateInfo | null = null
@@ -1536,7 +1545,7 @@ export class AppUpdateChecker {
     controller: AbortController
     installer: boolean
     message?: string
-  }): Promise<void> {
+  }): Promise<VerifiedDownload> {
     const { info, name, path, size, sha256, urls, controller, installer, message } = options
     if (!isSha256(sha256)) throw new Error('更新清单缺少文件的 SHA-256')
     this.patch({
@@ -1545,7 +1554,8 @@ export class AppUpdateChecker {
       total: size,
       transferred: 0,
       percent: 0,
-      message: message ?? (installer ? '正在下载安装程序…' : '正在下载更新…')
+      message: message ?? (installer ? '正在下载安装程序…' : '正在下载更新…'),
+      error: undefined
     })
     if (!(await verifyPayloadDownload(path, size, sha256))) {
       await downloadWithFallback({
@@ -1570,6 +1580,22 @@ export class AppUpdateChecker {
     }
     controller.signal.throwIfAborted()
     this.patch({ percent: 100, transferred: size, bytesPerSecond: 0 })
+    return { path, size, sha256 }
+  }
+
+  private installWhenReady(file: VerifiedDownload, install: () => Promise<void>): Promise<void> {
+    return this.withGameUpdatesIdle(() => {
+      this.patch({
+        phase: 'waitingForGame',
+        message: '游戏更新和预下载全部完成或暂停后，启动器会自动安装更新。'
+      })
+    }, async (waited) => {
+      // A game download can take hours. Recheck the staged bytes before using them.
+      if (waited && !(await verifyPayloadDownload(file.path, file.size, file.sha256))) {
+        throw new Error('等待期间更新文件丢失或校验失败，请重新下载')
+      }
+      await install()
+    })
   }
 
   /**
@@ -1624,11 +1650,11 @@ export class AppUpdateChecker {
       }
 
       let delta = this.usableDelta(info)
-      let deltaArchive = delta ? join(staging, delta.name) : null
-      if (delta && deltaArchive) {
+      let file: VerifiedDownload | undefined
+      if (delta) {
         try {
-          await this.downloadVerified({
-            info, name: delta.name, path: deltaArchive, size: delta.size,
+          file = await this.downloadVerified({
+            info, name: delta.name, path: join(staging, delta.name), size: delta.size,
             sha256: delta.sha256, urls: info.deltaUrls ?? [], controller, installer: false,
             message: '正在下载差量更新…'
           })
@@ -1636,45 +1662,44 @@ export class AppUpdateChecker {
           if (controller.signal.aborted) throw error
           log(`appUpdate: delta ${delta.name} unavailable (${(error as Error).message}) — falling back to the application ZIP`)
           this.dropDelta(info.version)
-          await fs.rm(deltaArchive, { recursive: true, force: true }).catch(() => {})
+          await fs.rm(join(staging, delta.name), { recursive: true, force: true }).catch(() => {})
           delta = undefined
-          deltaArchive = null
         }
       }
-      if (!delta || !deltaArchive) {
-        await this.downloadVerified({
-          info, name: payloadAssetName(info.version), path: archive, size: info.payloadSize,
-          sha256: info.payloadSha256, urls: info.payloadUrls, controller, installer: false
+      const payload = file ?? await this.downloadVerified({
+        info, name: payloadAssetName(info.version), path: archive, size: info.payloadSize,
+        sha256: info.payloadSha256, urls: info.payloadUrls, controller, installer: false
+      })
+      await this.installWhenReady(payload, async () => {
+        this.patch({
+          phase: 'installing', percent: 100, installPercent: 0, installTotal: info.installSize,
+          message: '正在安装更新…'
         })
-      }
-      this.patch({
-        phase: 'installing', percent: 100, installPercent: 0, installTotal: info.installSize,
-        message: '正在安装更新…'
+        const data = app.getPath('userData')
+        await this.withUpdateBackup(`update ${info.version}`, async () => {
+          await this.applyHotUpdate(payload.path, info, delta, staging, controller)
+        }, async () => {
+          await requireDiskSpace([
+            { path: data, bytes: await estimateDataCopyBytes(data) },
+            { path: process.resourcesPath, bytes: info.installSize }
+          ])
+        })
+        awaitingSave = true
+        await flushBeforeShutdown(async () => {
+          awaitingSave = false
+          await prepareApplicationActivation(info.version)
+        })
+        await this.clearCriticalMarker()
+        await fs.rm(staging, { recursive: true, force: true }).catch(() => {})
+        this.patch({
+          phase: 'done',
+          installPercent: 100,
+          message: '更新完成，正在重启…',
+          critical: this.criticalAllowed(info)
+        })
+        app.relaunch({ execPath: launcherEntryPath() })
+        app.exit(0)
       })
-      const data = app.getPath('userData')
-      await this.withUpdateBackup(`update ${info.version}`, async () => {
-        await this.applyHotUpdate(deltaArchive ?? archive, info, delta, staging, controller)
-      }, async () => {
-        await requireDiskSpace([
-          { path: data, bytes: await estimateDataCopyBytes(data) },
-          { path: process.resourcesPath, bytes: info.installSize }
-        ])
-      })
-      awaitingSave = true
-      await flushBeforeShutdown(async () => {
-        awaitingSave = false
-        await prepareApplicationActivation(info.version)
-      })
-      await this.clearCriticalMarker()
-      await fs.rm(staging, { recursive: true, force: true }).catch(() => {})
-      this.patch({
-        phase: 'done',
-        installPercent: 100,
-        message: '更新完成，正在重启…',
-        critical: this.criticalAllowed(info)
-      })
-      app.relaunch({ execPath: launcherEntryPath() })
-      app.exit(0)
     } catch (error) {
       if (controller.signal.aborted) {
         log('appUpdate: paused')
@@ -1844,28 +1869,30 @@ export class AppUpdateChecker {
   ): Promise<void> {
     const name = installerAssetName(info.version)
     const installer = join(staging, name)
-    await this.downloadVerified({
+    const file = await this.downloadVerified({
       info, name, path: installer, size: info.installerSize, sha256: info.installerSha256,
       urls: info.installerUrls, controller, installer: true
     })
-    if (info.installerUnpackedSize) {
-      await requireDiskSpace([{ path: app.getPath('temp'), bytes: info.installerUnpackedSize }])
-    }
+    await this.installWhenReady(file, async () => {
+      if (info.installerUnpackedSize) {
+        await requireDiskSpace([{ path: app.getPath('temp'), bytes: info.installerUnpackedSize }])
+      }
 
-    this.patch({
-      phase: 'installing',
-      percent: 100,
-      installPercent: 100,
-      installTotal: info.installerUnpackedSize,
-      message: '正在打开安装程序…'
+      this.patch({
+        phase: 'installing',
+        percent: 100,
+        installPercent: 100,
+        installTotal: info.installerUnpackedSize,
+        message: '正在打开安装程序…'
+      })
+      // The installer takes its own snapshot immediately before writing.
+      log(`appUpdate: opening ${installer}`)
+      const failure = await shell.openPath(installer)
+      if (failure) throw new Error(failure)
+      // The installer closes this instance itself before overwriting the files.
+      markQuitting()
+      app.quit()
     })
-    // The installer takes its own snapshot immediately before writing.
-    log(`appUpdate: opening ${installer}`)
-    const failure = await shell.openPath(installer)
-    if (failure) throw new Error(failure)
-    // The installer closes this instance itself before overwriting the files.
-    markQuitting()
-    app.quit()
   }
 
   /** Keep every version mentioned by a running instance or recoverable transaction. */

@@ -1,6 +1,7 @@
+import { numberHeader } from '../services/httpHeaders'
+import { lstatOrNull } from '../services/directoryPath'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import type { Stats } from 'node:fs'
 import { createReadStream } from 'node:fs'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { get as httpsGet } from 'node:https'
@@ -35,21 +36,6 @@ export interface RangeOptions {
 
 function fail(reason: string): never {
   throw new Error(reason)
-}
-
-function numberHeader(value: string | undefined): number | null {
-  if (!value || !/^\d+$/.test(value)) return null
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) ? parsed : null
-}
-
-async function lstatOrNull(path: string): Promise<Stats | null> {
-  try {
-    return await fs.lstat(path)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
-  }
 }
 
 async function hashRange(path: string, start: number, end: number, signal: AbortSignal): Promise<string> {

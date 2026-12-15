@@ -28,12 +28,15 @@ afterEach(async () => {
   await Promise.all(temps.splice(0).map(path => fs.rm(path, { recursive: true, force: true })))
 })
 
-it('marks 3.1.4 itself critical without a new intro, theme change or Beta policy', async () => {
-  const selected = await selectReleasePolicy(root, '3.1.4')
+it.each([
+  ['3.1.4', '3.1.4-beta.3'],
+  ['3.1.5', '3.1.5-beta.5']
+])('marks %s itself critical without a new intro, theme change or Beta policy', async (version, beta) => {
+  const selected = await selectReleasePolicy(root, version)
   expect(selected).toMatchObject({ kind: 'exact', critical: true })
-  expect(selected?.policy).toEqual({ version: '3.1.4', critical: true })
+  expect(selected?.policy).toEqual({ version, critical: true })
   expect(normalizeReleaseUpgradePolicy(selected?.policy)).toBeNull()
-  expect(await selectReleasePolicy(root, '3.1.4-beta.3')).toBeNull()
+  expect(await selectReleasePolicy(root, beta)).toBeNull()
 })
 
 describe('stable 3.1.0 release policy', () => {

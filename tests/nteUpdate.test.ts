@@ -688,6 +688,9 @@ describe('NTE update and pre-download execution', () => {
 
     expect(transferNetwork.calls).toEqual([])
     assertCheckingMonotonic(progress)
+    const applying = progress.filter((item) => item.message === '正在应用更新…')
+    expect(applying.at(-1)).toMatchObject({ phase: 'extracting', progress: 1 })
+    expect(progress.at(-1)).toMatchObject({ phase: 'extracting', progress: 1, message: '更新完成' })
     expect(await fs.readFile(join(data.root, ...entry.path.split('/')))).toEqual(data.target)
     const config = await fs.readFile(join(data.root, ...NTE_SDK_DIR.split('/'), 'config.xml'), 'utf8')
     expect(config).toContain('<ResVersion>1.5.14</ResVersion>')

@@ -24,7 +24,7 @@ const custom = {
 const apps = [{ name: 'Default', homeModules: {} }, { name: 'Saved', homeModules: custom },
   { name: 'Mixed', homeModules: { info: { x: 0.35, y: null }, playtime: { visible: false } } }]
   .map(item => ({ ...item, id: item.name, launchMethods: [], linkedLaunchIds: ['linked'], wallpapers: [],
-    monitorProcessNames: [], environmentVariables: {}, wallpaperSettings: {}, launchEffect: 'none',
+    monitorProcessNames: [], environmentVariables: {}, wallpaperSettings: {trigger:'appSwitch'}, launchEffect: 'none',
     glass: { material: 'blur', brightness: 40, blur: 8 } }))
 
 // Load the same tracker as the production window IPC into this isolated main process.
@@ -125,14 +125,14 @@ async function verify() {
     return new Response(clip, {headers:{'Content-Type':'video/webm','Content-Length':String(clip.length),'Access-Control-Allow-Origin':'*'}})
   })
   const writes = []
+  const rotations = []
+  ipcMain.handle('wallpaper:advance', (_event, id) => { rotations.push(id) })
   const answers = {
+    ...require('./fixtures/renderer-defaults.cjs')(),
     'apps:list': apps, 'addons:list': [], 'ui:getPrefs': {}, 'runtime:list': [], 'linked:list': [{ id: 'linked', name: '联动' }],
     'playtime:totals': {}, 'launcher:getSettings': { themeAreas: {}, themeLocks: {} }, 'fonts:list': [],
-    'themes:list': { choice: { global: null, areas: {}, scopes: {}, params: {}, disabled: [] }, packs: [], safe: false, quarantined: [], warnings: [] },
-    'app:version': 'test', 'app:ready': null, 'app:upgradeFeatures': null, 'wallpaper:desktop': null,
-    'dataDir:get': {}, 'housekeeping:usage': {}, 'appUpdate:status': {}, 'appUpdate:state': { phase: 'idle' },
-    'update:status': { phase: 'idle' }, 'window:isMaximized': false, 'window:activity': true,
-    'appUpdate:hostNeeded': false, 'modules:data': {disabledPacks:[],instances:{}}
+    'app:version': 'test', 'dataDir:get': {}, 'housekeeping:usage': {},
+    'update:status': { phase: 'idle' }
   }
   for (const [channel, value] of Object.entries(answers)) ipcMain.handle(channel, () => value)
   ipcMain.handle('wallpaper:depth', (event, id, wallpaperId, settings) => {
@@ -179,6 +179,7 @@ async function verify() {
   assert.equal(failures.length, 0, failures.join('\n'))
   await delay(350)
   assert.ok(await run('window.homeSlides > 0'), 'the stage slide should still play')
+  assert.deepEqual(rotations, [], 'opening a game with no alternate wallpaper must not request a write')
   assert.deepEqual(writes, [], 'opening games must preserve their saved layouts')
 
   await run(`(() => {
@@ -291,6 +292,20 @@ async function verify() {
   win.webContents.send('window:activity', true)
   await until(layers+' === 2')
   assert.ok(requestedMedia.has('/depth-next-front.png') && requestedMedia.has('/depth-next-back.png'))
+  assert.deepEqual(rotations, [], 'single-image and single-video entries must not auto-rotate')
+  await run("document.querySelector('.rail-item[aria-label=主页]').click()")
+  await until("document.querySelector('.hi-title')?.textContent === 'Saved'")
+  videoApp.name = 'Two wallpapers'
+  videoApp.wallpapers.push({id:'second',name:'另一张',file:'second.png'})
+  win.webContents.send('apps:changed')
+  await until("document.querySelector('.hi-title')?.textContent === 'Two wallpapers'")
+  assert.deepEqual(rotations, [], 'editing the wallpaper list is not an app switch')
+  await run("document.querySelectorAll('.game-chip')[0].click()")
+  await until("document.querySelector('.hi-title')?.textContent === 'Default'")
+  await run("document.querySelectorAll('.game-chip')[1].click()")
+  await until("document.querySelector('.hi-title')?.textContent === 'Two wallpapers'")
+  await delay(100)
+  assert.deepEqual(rotations, [videoApp.id], 'one real app switch requests one rotation')
   console.log('Verified ' + order.length + ' home mounts, ' + frames + ' layout samples, zero writes on switch, a jelly drag/drop and wallpaper pointer input. Video decoded and moved as one layer, paused and resumed, and continued playing with parallax disabled.')
   win.destroy()
 }

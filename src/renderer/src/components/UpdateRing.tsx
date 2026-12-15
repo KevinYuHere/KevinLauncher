@@ -37,13 +37,12 @@ export default function UpdateRing({
 
   const done = state.phase === 'done'
   const installing = state.phase === 'installing' || done
+  const waiting = state.phase === 'waitingForGame'
   const paused = state.phase === 'paused'
   const failed = state.phase === 'error'
   const retrying = failed && (state.retry ?? 0) > 0
   const critical = state.phase === 'idle' ? info?.critical === true : state.critical === true
-  const active =
-    state.phase === 'downloading' || paused || installing || state.phase === 'error'
-  if (!info && !active) return null
+  if (!info && state.phase === 'idle') return null
 
   const value = installing ? state.installPercent / 100 : state.percent / 100
   const percent = Math.floor(Math.min(1, Math.max(0, value)) * 100)
@@ -56,7 +55,7 @@ export default function UpdateRing({
     : state.transferred
   const retryStatus = errorReason(state.message) || '重要更新失败，正在自动重试…'
 
-  const label = done
+  const progressLabel = done
     ? '更新已安装，正在重启…'
     : installing
       ? '正在安装更新…'
@@ -71,6 +70,8 @@ export default function UpdateRing({
           : state.phase === 'idle'
             ? `${critical ? '重要更新' : '发现新版本'} ${info?.version ?? ''}，点击下载`
             : `${critical ? '重要更新' : '正在下载更新'} ${percent}%${critical ? '（不可暂停）' : ''}`
+  const prefix = critical && !failed ? '重要更新 · ' : ''
+  const label = waiting ? prefix + state.message : progressLabel
 
   const rawFailure = state.error || state.message || '更新失败'
   const failureContext = `${state.message} ${state.error ?? ''}`
@@ -86,9 +87,19 @@ export default function UpdateRing({
     ? `${retryStatus}${retryDetail ? ` 详情：${retryDetail}` : ''}`
     : failureText(rawFailure, failureHint)
 
+  const popover = (): [string, string] => {
+    if (waiting) return [state.message, '等待安装']
+    if (done) return ['更新已安装，正在重启', '正在重启']
+    if (installing) return ['正在安装更新', '请勿关闭启动器']
+    if (failed) return [failureSummary, retrying ? '自动重试中' : '点击重试']
+    if (paused) return ['已暂停', '点击继续']
+    return ['正在下载更新', critical ? '不可暂停' : formatEta(remaining)]
+  }
+  const [heading, hint] = popover()
+
   const click = (): void => {
     if (state.phase === 'idle' || state.phase === 'error') onStart()
-    else if (!installing && !critical) onToggle()
+    else if ((state.phase === 'downloading' || paused) && !critical) onToggle()
   }
 
   return (
@@ -100,7 +111,7 @@ export default function UpdateRing({
       onBlur={() => setHover(false)}
     >
       <button className="rail-item rail-update-btn" aria-label={label} onClick={click}
-        aria-disabled={installing || (critical && !['idle', 'error'].includes(state.phase))}>
+        aria-disabled={waiting || installing || (critical && !['idle', 'error'].includes(state.phase))}>
         {state.phase === 'idle' || state.phase === 'error' ? (
           <span className="rail-update-icon">
             {themedRing && <RailShield />}
@@ -116,7 +127,7 @@ export default function UpdateRing({
                 state={
                   installing
                     ? 'applying'
-                    : paused
+                    : paused || waiting
                       ? 'paused'
                       : 'downloading'
                 }
@@ -136,18 +147,7 @@ export default function UpdateRing({
       {hover && state.phase !== 'idle' && (
         <div className="rail-pop glass wallpaper-region">
           <span className="wp-region-layer" aria-hidden="true" />
-          <div className="rail-pop-head">
-            {critical && !failed ? '重要更新 · ' : ''}
-            {failed
-              ? failureSummary
-              : done
-                ? '更新已安装，正在重启'
-                : installing
-                  ? '正在安装更新'
-                  : paused
-                    ? '已暂停'
-                    : '正在下载更新'}
-          </div>
+          <div className="rail-pop-head">{prefix}{heading}</div>
           <div className="rail-pop-percent">{percent}%</div>
           <div className="rail-pop-row">
             <span>
@@ -160,19 +160,7 @@ export default function UpdateRing({
                 </>
               )}
             </span>
-            <span>
-              {done
-                ? '正在重启'
-                : installing
-                  ? '请勿关闭启动器'
-                  : failed
-                    ? retrying ? '自动重试中' : '点击重试'
-                    : paused
-                      ? '点击继续'
-                      : critical
-                        ? '不可暂停'
-                        : formatEta(remaining)}
-            </span>
+            <span>{hint}</span>
           </div>
         </div>
       )}

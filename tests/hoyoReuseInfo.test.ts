@@ -71,6 +71,7 @@ const patch = {
 }
 
 interface Fixture {
+  mainId?: string
   mainTag?: string
   preTag?: string
   diffTags?: string[]
@@ -109,7 +110,7 @@ function stubChunk(game: HoYoGame, fixture: Fixture = {}): void {
     const url = new URL(String(input))
     calls.push(url)
     const endpoint = url.pathname.split('/').pop()!
-    const main = branch('main-id', 'main', mainTag, diffTags)
+    const main = branch(fixture.mainId ?? 'main-id', 'main', mainTag, diffTags)
     const pre = branch('pre-id', 'pre', preTag, diffTags)
     if (endpoint === 'getGameConfigs') return envelope({
       launch_configs: [{ game: record(game), default_download_mode: 'DOWNLOAD_MODE_CHUNK' }]
@@ -188,6 +189,15 @@ describe('miHoYo local-reuse update information', () => {
     }
   )
 
+  it('does not reuse estimates after a same-size package is republished under a new id', async () => {
+    stubChunk('starrail')
+    estimates.chunk.mockResolvedValue(40)
+    expect((await getHoYoUpdateInfo('starrail', gameDir, { detail: true })).mainRemainingBytes).toBe(40)
+    stubChunk('starrail', { mainId: 'replacement' })
+    estimates.chunk.mockResolvedValue(80)
+    expect((await getHoYoUpdateInfo('starrail', gameDir, { detail: true })).mainRemainingBytes).toBe(80)
+  })
+
   it('computes formal and pre-download remaining bytes only on a detailed check', async () => {
     stubChunk('starrail')
     estimates.chunk.mockImplementation(async (...args: unknown[]) => args[4] === true ? 5678 : 1234)
@@ -221,7 +231,7 @@ describe('miHoYo local-reuse update information', () => {
   it('keeps a verified zero-byte completion and exposes a repair when the cache is missing', async () => {
     stubChunk('starrail')
     await markFinished()
-    estimates.chunk.mockImplementation(async (...args: unknown[]) => args[4] === true ? 0 : 0)
+    estimates.chunk.mockResolvedValue(0)
     const complete = await getHoYoUpdateInfo('starrail', gameDir, { detail: true })
     expect(complete).toMatchObject({
       preDownloadVersion: '3.0',

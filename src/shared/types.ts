@@ -958,6 +958,8 @@ export interface AppUpdateStatus {
 export type AppUpdatePhase =
   | 'idle'
   | 'downloading'
+  /** Download verified. Installation waits for game updates and pre-downloads to settle. */
+  | 'waitingForGame'
   /** Download paused by the user (install cannot be paused). */
   | 'paused'
   | 'installing'

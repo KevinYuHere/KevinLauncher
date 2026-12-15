@@ -775,7 +775,7 @@ export function decodeNewGameArchive(
 export function manualTemplate(game: NewGachaGame): Record<string, unknown> {
   const record: Record<string, unknown> = {
     time: '2026-12-04 12:00:00',
-    pool: game === 'petitplanet' ? '星海唤舟' : game === 'endfield' ? '卡池名称' : '卡池名称',
+    pool: game === 'petitplanet' ? '星海唤舟' : '卡池名称',
     name: '记录名称',
     uid: '',
     rarity: null

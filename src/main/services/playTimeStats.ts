@@ -67,7 +67,7 @@ export function calculatePlayTime(
     totalSec += session.durationSec
     const start = Date.parse(session.startUtc)
     const end = Date.parse(session.endUtc)
-    if (!Number.isFinite(start) || end <= boundaries[0] || start >= boundaries[length]) continue
+    if (!Number.isFinite(start) || end < boundaries[0] || start >= boundaries[length]) continue
     // Legacy durations are already rounded. Allocate each day its share of
     // the elapsed seconds using cumulative rounding so the parts add back up.
     const elapsed = end - start

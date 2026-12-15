@@ -10,6 +10,7 @@ import { gameWorkKey } from './hoyoTemp'
 import { getHoYoMetadata, HOYO_CN_LAUNCHER_ID as LAUNCHER_ID, hoyoFetch } from './hoyoNetwork'
 import { validateHoYoInstall } from './hoyoInstall'
 import { realDirectoryPath } from '../services/directoryPath'
+import { UpdateDetailCache } from './updateDetailCache'
 export { GAME_BIZ } from './hoyoInstall'
 
 const API_BASE = 'https://hyp-api.mihoyo.com/hyp/hyp-connect/api'
@@ -192,25 +193,12 @@ interface DetailOutcome {
   message?: string
 }
 
-/** Re-entering the page briefly reuses the last detailed scan. */
-const DETAIL_TTL_MS = 15_000
-const detailCache = new Map<string, { at: number; value: DetailOutcome }>()
-const detailPending = new Map<string, { controller: AbortController; promise: Promise<DetailOutcome | undefined> }>()
+const details = new UpdateDetailCache<DetailOutcome>()
 
-/** Stop in-flight scans and drop cached totals after a task changes the install. */
+/** Invalidate both the configured alias and the resolved directory. */
 export function invalidateHoYoUpdateInfo(gameDir?: string): void {
-  const prefix = gameDir ? gameDir.toLowerCase() + '\0' : ''
-  const owns = (key: string): boolean => !prefix || key.startsWith(prefix) || key.includes('\0' + prefix)
-  for (const [key, run] of detailPending) {
-    if (!owns(key)) continue
-    detailPending.delete(key)
-    run.controller.abort()
-  }
-  if (!prefix) {
-    detailCache.clear()
-    return
-  }
-  for (const key of detailCache.keys()) if (owns(key)) detailCache.delete(key)
+  const path = gameDir?.toLowerCase()
+  details.invalidate((directory, key) => !path || directory === path || key.startsWith(path + '\0'))
 }
 
 function checkedBytes(bytes: number): number {
@@ -224,45 +212,23 @@ function advertisedPlanBytes(plan: Awaited<ReturnType<typeof getSophonPlan>>, lo
     : plan.build.categories.reduce((sum, category) => sum + category.compressedSize, 0)
 }
 
+/** A publisher can replace a package without changing the display version or byte count. */
+function estimateSource(pkg: BranchPackage | VersionPackage | null) {
+  if (!pkg) return null
+  if ('packageId' in pkg) return [pkg.packageId, pkg.branch, pkg.diffTags, pkg.categories]
+  return pkg.files.map(file => [file.name, file.size, file.md5, file.language])
+}
+
 function detailKey(
   game: HoYoGame, gameDir: string, scanDir: string, info: UpdateInfo, mode: string, marker: string | null,
-  filters: { ignoreFields: string[]; blacklist: string[] }, scenario: string, audio: string[]
+  filters: { ignoreFields: string[]; blacklist: string[] }, scenario: string, audio: string[],
+  main: BranchPackage | VersionPackage | null, pre: BranchPackage | VersionPackage | null
 ): string {
   return scanDir.toLowerCase() + '\0' + gameDir.toLowerCase() + '\0' + JSON.stringify([
     game, mode, info.currentVersion, info.latestVersion, info.preDownloadVersion,
     info.mainSizeBytes, info.preDownloadSizeBytes, marker,
-    filters.ignoreFields, filters.blacklist, scenario, audio
+    filters.ignoreFields, filters.blacklist, scenario, audio, estimateSource(main), estimateSource(pre)
   ])
-}
-
-/** Join an identical scan, reuse a recent result, or start one cancellable scan. */
-function scanDetail(
-  key: string, fresh: boolean, signal: AbortSignal,
-  scan: (signal: AbortSignal) => Promise<DetailOutcome>
-): Promise<DetailOutcome | undefined> {
-  if (!fresh) {
-    const cached = detailCache.get(key)
-    if (cached && Date.now() - cached.at < DETAIL_TTL_MS) return Promise.resolve(cached.value)
-    if (cached) detailCache.delete(key)
-  }
-  const running = detailPending.get(key)
-  if (running) return running.promise
-  const controller = new AbortController()
-  const token = AbortSignal.any([signal, controller.signal])
-  const promise = (async (): Promise<DetailOutcome | undefined> => {
-    try {
-      const value = await scan(token)
-      detailCache.set(key, { at: Date.now(), value })
-      return value
-    } catch (error) {
-      if (token.aborted) return undefined
-      throw error
-    } finally {
-      if (detailPending.get(key)?.controller === controller) detailPending.delete(key)
-    }
-  })()
-  detailPending.set(key, { controller, promise })
-  return promise
 }
 
 /**
@@ -413,8 +379,9 @@ export async function getHoYoUpdateInfo(
       // configured path like UpdateManager; keeping both spellings in the key
       // lets invalidation by the configured path cancel or clear this scan.
       const scanDir = await realDirectoryPath(gameDir)
-      const key = detailKey(game, gameDir, scanDir, info, mode, marker, filters, scenario, audio)
-      const outcome = await scanDetail(key, fresh, signal, async scanSignal => {
+      const key = detailKey(game, gameDir, scanDir, info, mode, marker, filters, scenario, audio,
+        mainBranch ?? mainPackage, preBranch ?? prePackage)
+      const outcome = await details.run(key, gameDir.toLowerCase(), fresh, signal, async scanSignal => {
         const out: DetailOutcome = {}
         if (mode === 'chunk' && mainBranch && config) {
           if (info.hasUpdate) {

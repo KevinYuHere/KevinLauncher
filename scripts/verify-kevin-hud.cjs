@@ -571,6 +571,8 @@ async function run() {
   const announceConfig = {
     ...BASE_CONFIG,
     height: HEIGHT,
+    iconOffsetX: STYLED_CONFIG.iconOffsetX,
+    iconOffsetY: STYLED_CONFIG.iconOffsetY,
     metrics: ['clock', 'fps', 'cpu']
   }
   send(frame('announce', announceConfig, {
@@ -611,6 +613,8 @@ async function run() {
         const surface = document.querySelector('.kevin-hud-surface')
         const title = document.querySelector('.kevin-hud-title-motion')
         if (!surface || !title) return false
+        const plate = surface.getAnimations().find((animation) => animation.animationName === 'kevin-hud-plate')
+        if (plate && plate.playState !== 'finished') return false
         const height = Number.parseFloat(getComputedStyle(surface).height)
         const opacity = Number(getComputedStyle(title).opacity)
         return Number.isFinite(height) && Math.abs(height - ${HEIGHT}) <= 0.6 && opacity > 0.99
@@ -629,6 +633,10 @@ async function run() {
   assert.equal(announce.identity.icon, 'true')
   assert.equal(announce.identity.name, 'true')
   assert.equal(announce.icon.kind, 'img')
+  // Icon offsets apply to the announcement badge. During monitoring the
+  // icon is the description in the same metric cell as the application name.
+  const iconTransform = await execute(`getComputedStyle(document.querySelector('.kevin-hud-icon-frame')).transform`)
+  assertMatrix(iconTransform, [1, 0, 0, 1, 7, -3], 'announcement icon offset transform')
   assert.ok(announce.icon.naturalWidth > 0, 'The synthetic icon must render from its data URL.')
   assert.equal(announce.metrics.length, 0, 'The title announcement must not show telemetry cells.')
   assert.equal(announce.tokens.height, `${HEIGHT}px`)
@@ -670,13 +678,13 @@ async function run() {
   const noIdentity = await readHudState(execute)
   assertHostHeight('monitor without identity')
   assert.equal(noIdentity.phase, 'monitor')
-  assert.equal(noIdentity.identity.present, false, 'Monitor identity appears only when selected.')
+  assert.equal(noIdentity.identity.present, false, 'The monitor must not retain the announcement row.')
   assert.equal(noIdentity.cells.length, 4)
   assert.equal(noIdentity.bank.layout, 'single')
   assert.equal(noIdentity.bank.mode, 'metrics')
   assert.equal(noIdentity.bank.overflow, false, 'A short row must not animate overflow.')
   assert.equal(noIdentity.bank.trackAnimationName, 'none')
-  assert.equal(noIdentity.surface.motion, 'enter', 'The settled surface keeps its finished entrance pose.')
+  assert.equal(noIdentity.surface.motion, 'idle', 'The settled monitor must not replay the entrance after handover.')
   assert.equal(noIdentity.surface.exitMode, null)
   assert.ok(approximately(Number.parseFloat(noIdentity.surface.computedHeight), HEIGHT, 0.6))
   for (const cell of noIdentity.cells) {
@@ -745,22 +753,17 @@ async function run() {
   await sleep(500)
   const overflowing = await readHudState(execute)
   assertHostHeight('overflow monitor')
-  assert.equal(overflowing.cells.length, 9)
+  // Legacy appIcon is now the descriptor of appName. They must share a
+  // single cell in the original selection order, including under overflow.
   assert.deepEqual(
     overflowing.cells.map((cell) => cell.metric),
-    ALL_METRICS,
-    'Every selected metric, including icon and name, shares the single track in user order.'
+    ALL_METRICS.filter((metric) => metric !== 'appIcon')
   )
-  assert.equal(
-    overflowing.cells[0].ariaLabel,
-    `应用名称：${APP_NAME}`,
-    'The app name must remain a list item in the same single track, in configured order.'
-  )
-  assert.equal(
-    overflowing.cells[1].ariaLabel,
-    '应用图标',
-    'The app icon must follow the app name in the same single track, not a separate identity row.'
-  )
+  assert.equal(overflowing.cells[0].ariaLabel, `应用名称：${APP_NAME}`)
+  assert.equal(overflowing.metrics[0].value, APP_NAME)
+  assert.ok(await execute(`
+    !!document.querySelector('.kevin-hud-cell[data-cell="appName"] .kevin-hud-metric-app-icon img.kevin-hud-icon-art')
+  `))
   assert.ok(
     overflowing.cells.every((cell) => Math.abs(cell.top - overflowing.cells[0].top) <= 1.5),
     'The app icon and name must share one row with every other selected metric.'
@@ -835,6 +838,7 @@ async function run() {
         'monitor',
         {
           ...BASE_CONFIG,
+          positionMode: 'custom',
           anchor,
           direction: 'center',
           metrics: ['clock', 'fps', 'cpu', 'gpu']
@@ -860,12 +864,12 @@ async function run() {
     }
   }
 
-  stage = 'warm the six-item monitor so newly selected cells finish entering'
+  stage = 'warm the five-item monitor so newly selected cells finish entering'
   send(frame('monitor', BASE_CONFIG, VALUES_MONITOR))
   await until(
     `(() => {
       const cells = document.querySelectorAll('.kevin-hud-bank .kevin-hud-cell[data-cell]')
-      if (cells.length !== 6) return false
+      if (cells.length !== 5) return false
       const read = (metric) => document.querySelector('[data-cell="' + metric + '"] .kevin-hud-metric-value')?.textContent?.trim()
       if (read('clock') !== '23:08' || read('fps') !== '171 FPS' || read('gpu') !== 'GPU 88%') return false
       return document.getAnimations().every(
@@ -874,7 +878,7 @@ async function run() {
           !/^kevin-hud-(?:plate|icon|title|reveal|ripple)(?:-exit)?$/.test(animation.animationName || '')
       )
     })()`,
-    'six selected monitor items entered',
+    'five selected monitor items entered',
     6000
   )
   await sleep(80)
@@ -911,7 +915,7 @@ async function run() {
   assert.deepEqual(refreshed.runningEntranceAnimations, [], 'A normal value refresh must not leave motion running.')
   assert.deepEqual(
     refreshedState.metrics.map((metric) => metric.value),
-    ['23:09', '180', '--', 'GPU 91%']
+    [APP_NAME, '23:09', '180', '--', 'GPU 91%']
   )
 
   stage = 'verify glass/color tokens and signed offsets without replaying motion'
@@ -920,17 +924,15 @@ async function run() {
   await until(
     `(() => {
       const surface = document.querySelector('.kevin-hud-surface')
-      const title =
-      document.querySelector('.kevin-hud-title-block') ||
-      document.querySelector('.kevin-hud-cell[data-cell="appName"] .kevin-hud-copy')
-      const icon = document.querySelector('.kevin-hud-icon-frame')
+      const title = document.querySelector('.kevin-hud-cell[data-cell="appName"] .kevin-hud-copy')
+      const icon = document.querySelector('.kevin-hud-metric-app-icon svg.kevin-hud-icon-art image')
       const read = (metric) => document.querySelector('[data-cell="' + metric + '"] .kevin-hud-metric-value')?.textContent?.trim()
       if (read('clock') !== '23:08' || read('fps') !== '171 FPS') return false
       const style = getComputedStyle(surface)
       return style.getPropertyValue('--khud-border-width').trim() === '3px' &&
         style.getPropertyValue('--khud-enter-x').trim() === '-28px' &&
         getComputedStyle(title).transform !== 'none' &&
-        getComputedStyle(icon).transform !== 'none'
+        !!icon
     })()`,
     'styled monitor values, direction and offsets'
   )
@@ -942,7 +944,7 @@ async function run() {
   assert.deepEqual(styled.runningEntranceAnimations, [], 'A preview edit must not leave motion running.')
 
   assert.deepEqual(channelsOf(style.fillColor), [101, 67, 33])
-  assert.ok(approximately(Number(style.fillOpacity), 0.85, 0.01), 'Background opacity must update.')
+  assert.ok(approximately(Number(style.backgroundOpacity), 0.85, 0.01), 'Background opacity must update.')
   assert.equal(style.requestedBorderWidth, '3px', 'The styled frame must request a 3px border exactly.')
   assertCssLengthWithinDeviceSnap(style.borderWidth, 3, style.devicePixelRatio, 'updated border width')
   assert.deepEqual(channelsOf(style.borderColor), [254, 220, 186])
@@ -957,7 +959,6 @@ async function run() {
   assert.deepEqual(channelsOf(style.iconColor), [171, 205, 239])
   assert.equal(style.iconKind, 'tinted-svg')
   assertMatrix(style.textTransform, [1, 0, 0, 1, -11, 4], 'text offset transform')
-  assertMatrix(style.iconTransform, [1, 0, 0, 1, 7, -3], 'icon offset transform')
 
   stage = 'settled exit reverses the same elements without remounting'
   const beforeExit = await readHudState(execute)
@@ -1337,7 +1338,7 @@ async function run() {
         borderRadius: style.borderRadius,
         offsets: {
           textTransform: style.textTransform,
-          iconTransform: style.iconTransform
+          iconTransform
         }
       }
     },
@@ -1961,23 +1962,23 @@ async function readStyleState(execute) {
   return execute(`(() => {
     const surface = document.querySelector('.kevin-hud-surface')
     const fill = document.querySelector('.kevin-hud-fill')
-    const title =
-      document.querySelector('.kevin-hud-title-block') ||
-      document.querySelector('.kevin-hud-cell[data-cell="appName"] .kevin-hud-copy')
-    const iconFrame = document.querySelector('.kevin-hud-icon-frame')
-    const appName = document.querySelector('.kevin-hud-app-name')
-    const metricValue = document.querySelector('.kevin-hud-metric-value')
+    const title = document.querySelector('.kevin-hud-cell[data-cell="appName"] .kevin-hud-copy')
+    const iconFrame = document.querySelector('.kevin-hud-metric-app-icon')
+    const appName = document.querySelector('[data-cell="appName"] .kevin-hud-metric-value')
+    const metricValue = document.querySelector('[data-cell="clock"] .kevin-hud-metric-value')
     const image = iconFrame?.querySelector('img.kevin-hud-icon-art')
     const tinted = iconFrame?.querySelector('svg.kevin-hud-icon-art image')
     const style = getComputedStyle(surface)
     const fillStyle = getComputedStyle(fill)
     const titleStyle = getComputedStyle(title)
-    const iconStyle = getComputedStyle(iconFrame)
+    const backgroundStyle = getComputedStyle(document.querySelector('.kevin-hud-background'))
+    const foregroundStyle = getComputedStyle(document.querySelector('.kevin-hud-foreground'))
+    const tint = iconFrame.querySelector('feFlood')
     const rect = surface.getBoundingClientRect()
     return {
-      borderWidth: style.borderTopWidth,
+      borderWidth: foregroundStyle.borderTopWidth,
       requestedBorderWidth: style.getPropertyValue('--khud-border-width').trim(),
-      borderColor: style.borderTopColor,
+      borderColor: foregroundStyle.borderTopColor,
       borderRadius: style.borderTopLeftRadius,
       requestedRadius: style.getPropertyValue('--khud-radius').trim(),
       designWidth: style.getPropertyValue('--khud-width').trim(),
@@ -1986,13 +1987,12 @@ async function readStyleState(execute) {
       boxWidth: Math.round(rect.width * 100) / 100,
       boxHeight: Math.round(rect.height * 100) / 100,
       fillColor: fillStyle.backgroundColor,
-      fillOpacity: fillStyle.opacity,
+      backgroundOpacity: backgroundStyle.opacity,
       appNameColor: getComputedStyle(appName).color,
       metricColor: getComputedStyle(metricValue).color,
-      iconColor: iconStyle.color,
+      iconColor: getComputedStyle(tint).floodColor,
       iconKind: tinted ? 'tinted-svg' : image ? 'img' : 'fallback',
-      textTransform: titleStyle.transform,
-      iconTransform: iconStyle.transform
+      textTransform: titleStyle.transform
     }
   })()`)
 }

@@ -31,6 +31,27 @@ const session = (start: Date, end: Date, seconds = (end.getTime() - start.getTim
 })
 
 describe('使用时长', () => {
+  it('counts rounded legacy sessions exactly at the first local midnight', () => {
+    const start = local(1, 0)
+    const result = calculatePlayTime([session(start, start, 8), session(local(0, 23), start)], 'example', 30, local(30, 12).getTime())
+    expect(result.daily[0].sec).toBe(8)
+    expect(result.monthSec).toBe(8)
+    expect(result.totalSec).toBe(3608)
+  })
+
+  it('keeps detached null-prototype totals and rejects duplicate sessions after reload', async () => {
+    const store = new PlayTimeStore()
+    const record = { ...session(local(1, 0), local(1, 1)), appId: '__proto__' }
+    await store.addSession(record)
+    await store.reload()
+    await store.addSession(record)
+    const totals = store.totalsMap()
+    expect(Object.getPrototypeOf(totals)).toBeNull()
+    expect(totals['__proto__']).toBe(3600)
+    totals['__proto__'] = 0
+    expect(store.totalForApp('__proto__')).toBe(3600)
+  })
+
   it('computes the local Monday week across DST, clock rollback, checkpoints and reloads', async()=>{
     vi.stubEnv('TZ','America/New_York')
     const store = new PlayTimeStore()

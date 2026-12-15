@@ -611,6 +611,23 @@ function predownloadRecord(target: NteTarget, count: number): NtePredownloadReco
   }
 }
 
+function commitNteUpdate(
+  context: NativeGameUpdateContext,
+  journal: NteCommitJournal,
+  fresh: boolean
+): Promise<void> {
+  return finishNteCommit(journal, context.signal, {
+    fresh,
+    onProgress: (progress) => {
+      emitProgress(context, {
+        phase: 'extracting',
+        progress: progress.total > 0 ? Math.min(1, progress.done / progress.total) : 1,
+        message: progress.message
+      })
+    }
+  })
+}
+
 async function resumeCommit(
   context: NativeGameUpdateContext,
   install: NteInstall,
@@ -624,16 +641,7 @@ async function resumeCommit(
     message: '正在完成上次中断的更新…'
   })
   await assertNteGameClosed(install.root, context.signal)
-  await finishNteCommit(journal, context.signal, {
-    fresh: false,
-    onProgress: (progress) => {
-      emitProgress(context, {
-        phase: 'extracting',
-        progress: progress.total > 0 ? Math.min(1, progress.done / progress.total) : 1,
-        message: progress.message
-      })
-    }
-  })
+  await commitNteUpdate(context, journal, false)
   return readNteInstall(install.root, context.signal)
 }
 
@@ -750,16 +758,7 @@ export async function runNteUpdate(context: NativeGameUpdateContext): Promise<vo
     // The download pass above hash-verified every changed cache entry.
     false
   )
-  await finishNteCommit(journal, context.signal, {
-    fresh: true,
-    onProgress: (progress) => {
-      emitProgress(context, {
-        phase: 'extracting',
-        progress: progress.total > 0 ? Math.min(1, progress.done / progress.total) : 1,
-        message: progress.message
-      })
-    }
-  })
+  await commitNteUpdate(context, journal, true)
   const state = await loadNteState(install.root)
   if (state.writable && state.state.predownload?.version === target.version) {
     await clearNtePredownload(install.root)

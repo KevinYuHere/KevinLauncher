@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { collectGalleryImages } from '../src/main/services/gallery'
-import { masonryLayout, visibleTiles } from '../src/renderer/src/gallery/masonry'
+import { masonryLayout, verticalTile, visibleTiles } from '../src/renderer/src/gallery/masonry'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules() })
 
@@ -31,6 +31,15 @@ it('finds intersecting tiles in a masonry gallery while bounding the visible lis
   const matches = visibleTiles(layout, top, top + 600)
   expect(matches).toEqual(layout.boxes.flatMap((box, i) => box.y + box.h >= top && box.y <= top + 600 ? [i] : []))
   expect(matches.length).toBeLessThan(50)
+})
+
+it('moves up and down in the actual column and stays put at the edge', () => {
+  const layout = masonryLayout(500, [0.5, 2, 2, 2, 2])
+  expect(layout.columns[1].indices).toEqual([1, 2, 3, 4])
+  expect(verticalTile(layout, 1, 1)).toBe(2)
+  expect(verticalTile(layout, 3, -1)).toBe(2)
+  expect(verticalTile(layout, 0, 1)).toBe(0)
+  expect(verticalTile(layout, 4, 1)).toBe(4)
 })
 
 describe('thumbnail leases', () => {

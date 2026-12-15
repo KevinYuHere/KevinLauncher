@@ -9,7 +9,10 @@ import {
   type PetitHistoryOcrResult
 } from '@shared/gameHistoryImport'
 import {
+  copySelectedImage,
+  imageDimensions,
   inspectScreenshotSelection,
+  type ScreenshotImageInfo,
   normalizeScreenshotSelection,
   SCREENSHOT_HISTORY_IMAGE_LIMITS,
   type SelectedScreenshot
@@ -45,9 +48,6 @@ import {
  */
 
 const PETIT_IMAGE_MIN_DIMENSION = 64
-const PETIT_IMAGE_MAX_DIMENSION = 10_000
-const PETIT_IMAGE_MAX_PIXELS = 40_000_000
-const COPY_BUFFER_BYTES = 1024 * 1024
 const CONTROL_AND_BIDI = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g
 
 export interface PetitHistoryImageInput {
@@ -69,57 +69,7 @@ function rethrowPetitImageSelection(error: unknown): never {
   throw new Error('图片选择无效，请重新选择')
 }
 
-export interface PetitHistoryImageInfo {
-  mediaType: 'png' | 'jpeg'
-  width: number
-  height: number
-}
-
-function pngDimensions(header: Buffer): PetitHistoryImageInfo | undefined {
-  if (header.length < 33 ||
-      header[0] !== 0x89 || header.toString('ascii', 1, 4) !== 'PNG' ||
-      header[4] !== 0x0d || header[5] !== 0x0a || header[6] !== 0x1a || header[7] !== 0x0a) return undefined
-  if (header.readUInt32BE(8) !== 13 || header.toString('ascii', 12, 16) !== 'IHDR') return undefined
-  return {
-    mediaType: 'png',
-    width: header.readUInt32BE(16),
-    height: header.readUInt32BE(20)
-  }
-}
-
-function isStartOfFrame(marker: number): boolean {
-  return (marker >= 0xc0 && marker <= 0xc3) ||
-    (marker >= 0xc5 && marker <= 0xc7) ||
-    (marker >= 0xc9 && marker <= 0xcb) ||
-    (marker >= 0xcd && marker <= 0xcf)
-}
-
-function jpegDimensions(header: Buffer): PetitHistoryImageInfo | undefined {
-  if (header.length < 4 || header[0] !== 0xff || header[1] !== 0xd8) return undefined
-  let offset = 2
-  while (offset + 1 < header.length) {
-    if (header[offset] !== 0xff) return undefined
-    while (offset < header.length && header[offset] === 0xff) offset++
-    if (offset >= header.length) break
-    const marker = header[offset++]
-    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
-    if (marker === 0xd9 || marker === 0xda) break
-    if (offset + 2 > header.length) break
-    const length = header.readUInt16BE(offset)
-    if (length < 2) return undefined
-    if (offset + length > header.length) break
-    if (isStartOfFrame(marker)) {
-      if (length < 7) return undefined
-      return {
-        mediaType: 'jpeg',
-        height: header.readUInt16BE(offset + 3),
-        width: header.readUInt16BE(offset + 5)
-      }
-    }
-    offset += length
-  }
-  throw new Error('无法读取图片尺寸，请选择完整的 JPG 或 PNG 图片')
-}
+export type PetitHistoryImageInfo = ScreenshotImageInfo
 
 /**
  * Generic image validation for this helper. Unlike the NTE profile it does not
@@ -127,90 +77,16 @@ function jpegDimensions(header: Buffer): PetitHistoryImageInfo | undefined {
  * verified; it only bounds the decoded size before OCR.
  */
 export function inspectPetitImageHeader(header: Buffer): PetitHistoryImageInfo {
-  const info = pngDimensions(header) ?? jpegDimensions(header)
+  const info = imageDimensions(header, '图片')
   if (!info) throw new Error('无法识别图片格式，请选择完整的 JPG 或 PNG 图片')
-  if (!Number.isSafeInteger(info.width) || !Number.isSafeInteger(info.height) ||
-      info.width < PETIT_IMAGE_MIN_DIMENSION || info.height < PETIT_IMAGE_MIN_DIMENSION) {
+  if (info.width < PETIT_IMAGE_MIN_DIMENSION || info.height < PETIT_IMAGE_MIN_DIMENSION) {
     throw new Error(`图片尺寸过小，至少需要 ${PETIT_IMAGE_MIN_DIMENSION}×${PETIT_IMAGE_MIN_DIMENSION}`)
   }
-  if (info.width > PETIT_IMAGE_MAX_DIMENSION || info.height > PETIT_IMAGE_MAX_DIMENSION ||
-      info.width * info.height > PETIT_IMAGE_MAX_PIXELS) {
+  const { maxDimension, maxPixels } = SCREENSHOT_HISTORY_IMAGE_LIMITS
+  if (info.width > maxDimension || info.height > maxDimension || info.width * info.height > maxPixels) {
     throw new Error('图片分辨率过大，请先缩小或只截取历史记录区域后重试')
   }
   return info
-}
-
-async function writeAll(handle: fs.FileHandle, buffer: Buffer): Promise<void> {
-  let offset = 0
-  while (offset < buffer.length) {
-    const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset)
-    if (bytesWritten <= 0) throw new Error('无法写入图片文字识别的临时文件')
-    offset += bytesWritten
-  }
-}
-
-/**
- * Copy exactly the validated player-selected file to a private temporary path
- * while hashing nothing and never touching the source. A size change aborts.
- */
-async function materializeImage(
-  selected: SelectedScreenshot,
-  destination: string,
-  signal?: AbortSignal
-): Promise<PetitHistoryImageInfo> {
-  signal?.throwIfAborted()
-  let source: fs.FileHandle
-  try {
-    source = await fs.open(selected.path, 'r')
-  } catch {
-    throw new Error('无法读取所选图片，请重新选择')
-  }
-  let destinationHandle: fs.FileHandle | undefined
-  try {
-    let stat
-    try {
-      stat = await source.stat()
-    } catch {
-      throw new Error('无法读取所选图片，请重新选择')
-    }
-    if (!stat.isFile() || stat.size !== selected.size || stat.size <= 0 ||
-        stat.size > SCREENSHOT_HISTORY_IMAGE_LIMITS.maxFileBytes) {
-      throw new Error('图片在读取前发生变化，请重新选择')
-    }
-    try {
-      destinationHandle = await fs.open(destination, 'wx', 0o600)
-    } catch {
-      throw new Error('无法创建图片文字识别的临时文件')
-    }
-    const buffer = Buffer.allocUnsafe(COPY_BUFFER_BYTES)
-    const header: Buffer[] = []
-    let headerLength = 0
-    let total = 0
-    for (;;) {
-      signal?.throwIfAborted()
-      const { bytesRead } = await source.read(buffer, 0, buffer.length, null)
-      if (bytesRead === 0) break
-      total += bytesRead
-      if (total > selected.size || total > SCREENSHOT_HISTORY_IMAGE_LIMITS.maxFileBytes) {
-        throw new Error('图片在读取过程中发生变化，请重新选择')
-      }
-      const chunk = buffer.subarray(0, bytesRead)
-      if (headerLength < SCREENSHOT_HISTORY_IMAGE_LIMITS.headerBytes) {
-        const take = Math.min(bytesRead, SCREENSHOT_HISTORY_IMAGE_LIMITS.headerBytes - headerLength)
-        if (take > 0) {
-          header.push(Buffer.from(chunk.subarray(0, take)))
-          headerLength += take
-        }
-      }
-      await writeAll(destinationHandle, chunk)
-    }
-    if (total !== selected.size) throw new Error('图片在读取过程中发生变化，请重新选择')
-    signal?.throwIfAborted()
-    return inspectPetitImageHeader(Buffer.concat(header, headerLength))
-  } finally {
-    await destinationHandle?.close().catch(() => undefined)
-    await source.close().catch(() => undefined)
-  }
 }
 
 function readableLines(page: ScreenshotHistoryOcrPage): PetitHistoryOcrLine[] {
@@ -291,14 +167,12 @@ export async function analyzePetitHistoryImage(
       throw new Error('无法创建图片文字识别的临时目录')
     }
     const copiedPath = join(tempRoot, 'page.bin')
-    const info = await materializeImage(selected, copiedPath, signal)
+    const info = inspectPetitImageHeader(await copySelectedImage(selected, copiedPath, '图片', signal))
     const ocrPath = join(tempRoot, info.mediaType === 'png' ? 'page.png' : 'page.jpg')
-    if (ocrPath !== copiedPath) {
-      try {
-        await fs.rename(copiedPath, ocrPath)
-      } catch {
-        throw new Error('无法准备图片文字识别的临时文件')
-      }
+    try {
+      await fs.rename(copiedPath, ocrPath)
+    } catch {
+      throw new Error('无法准备图片文字识别的临时文件')
     }
     signal?.throwIfAborted()
 

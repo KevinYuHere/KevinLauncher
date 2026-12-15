@@ -16,26 +16,18 @@ async function isRegularFile(path: string): Promise<boolean> {
   }
 }
 
-function videoSettings(entry: LauncherConfig['apps'][number], item: { depth?: { settings?: ParallaxSettings } }): ParallaxSettings {
-  const base = item.depth?.settings ?? entry.wallpaperSettings?.parallax ?? DEFAULT_PARALLAX
-  return { ...base, mode: 'single' }
-}
-
-function smartSettings(entry: LauncherConfig['apps'][number], item: { depth?: { settings?: ParallaxSettings } }): ParallaxSettings {
-  const base = item.depth?.settings ?? entry.wallpaperSettings?.parallax ?? DEFAULT_PARALLAX
-  return { ...base, mode: 'smart' }
-}
-
 type WallpaperConfig = LauncherConfig['apps'][number]['wallpapers'][number]
 
-function singleSettings(entry: LauncherConfig['apps'][number], item: { depth?: { settings?: ParallaxSettings } }): ParallaxSettings {
+function depthSettings(
+  entry: LauncherConfig['apps'][number], item: WallpaperConfig, mode: 'single' | 'smart'
+): ParallaxSettings {
   const base = item.depth?.settings ?? entry.wallpaperSettings?.parallax ?? DEFAULT_PARALLAX
-  return { ...base, mode: 'single' }
+  return { ...base, mode }
 }
 
 /** One-layer depth means the source image alone; stale/incomplete layers must not survive. */
 export function applySingleDepth(entry: LauncherConfig['apps'][number], item: WallpaperConfig): void {
-  const depth = { ...item.depth, settings: singleSettings(entry, item) }
+  const depth = { ...item.depth, settings: depthSettings(entry, item, 'single') }
   delete depth.layers
   item.depth = depth
 }
@@ -166,12 +158,12 @@ export async function applyLocalWallpapers(tasks: UpgradeMigrationTask[]): Promi
         continue
       }
       if (task.kind === 'video') {
-        item.depth = { ...item.depth, settings: videoSettings(entry, item) }
+        item.depth = { ...item.depth, settings: depthSettings(entry, item, 'single') }
         applied.push(task)
         continue
       }
       if (await canReuseLayers(item)) {
-        item.depth = { ...item.depth, settings: smartSettings(entry, item) }
+        item.depth = { ...item.depth, settings: depthSettings(entry, item, 'smart') }
         applied.push(task)
       } else {
         unusable.push(task)

@@ -6,7 +6,7 @@ import { appWorkParamsFor, boundThemeValues,parameterStorageScope } from '@share
 import { themeId } from '@shared/themeChoice'
 import { bindWindowRole, moduleWindowOwner } from '../services/windowRole'
 import { floatingModuleSession } from '../services/floatingModuleSession'
-import { AppStore, requireApp } from '../services/appStore'
+import { AppStore } from '../services/appStore'
 import { floatingDefinition, floatingModuleData } from '../services/themeModuleView'
 import { editModuleData, moduleDataFile, readModuleData } from '../services/themeModuleState'
 import { activeModule,activeModuleInputs } from '../services/moduleContributions'
@@ -32,7 +32,7 @@ export function registerThemeModulesIpc() {
   let contextRevision = 0
   handleIpc('modules:context', async (_event,id:unknown)=>{
     if (id !== null && (typeof id !== 'string' || id.length>160)) throw Error('应用无效')
-    const revision = ++contextRevision, apps = (await AppStore.load()).apps
+    const revision = ++contextRevision, apps = await AppStore.moduleApps()
     if (revision !== contextRevision) return
     const prior = moduleHost.selectedApp
     moduleHost.context(id,apps)
@@ -100,7 +100,7 @@ export function registerThemeModulesIpc() {
         if (!owner && def && appScopedModule(def) && edit.appId !== moduleHost.selectedApp) throw Error('请选择当前应用')
         if (action?.type === 'openGallery') {
           if (edit.value !== undefined || !edit.appId || (!owner && edit.appId !== moduleHost.selectedApp)) throw Error('请选择当前应用')
-          const entry = requireApp(await AppStore.load(),edit.appId)
+          const entry = await AppStore.getApp(edit.appId)
           if (!entry.screenshotDirectory) throw Error('此应用尚未设置截图目录')
           const range = action.scope === 'session' ? moduleHost.range(entry.id) : undefined
           if (action.scope === 'session' && !range) throw Error('暂无本次游戏记录')
@@ -110,7 +110,7 @@ export function registerThemeModulesIpc() {
         }
       }
       const appParams = edit?.type === 'act' && edit.appId !== undefined
-        ? requireApp(await AppStore.load(), edit.appId).themeWorkParams : undefined
+        ? (await AppStore.getApp(edit.appId)).themeWorkParams : undefined
       const bindings = pack && edit.type === 'act' ? boundThemeValues(pack,'module.' + edit.module,'module',
         appWorkParamsFor(pack, library.choice.params, appParams)) : {}
       const data = await editModuleData(file(),packs,edit,bindings)
@@ -135,7 +135,7 @@ export function registerThemeModulesIpc() {
         activeModule(key)?.pack.parameters.some(p=>p.scope==='module.'+id && parameterStorageScope(p)==='app')
       const appId = scoped ? moduleHost.selectedApp ?? undefined : undefined
       if (scoped && !appId) throw Error('请选择当前应用')
-      const appParams = appId ? requireApp(await AppStore.load(),appId).themeWorkParams : undefined
+      const appParams = appId ? (await AppStore.getApp(appId)).themeWorkParams : undefined
       const existing = windows.get(key)
       if (existing && !existing.isDestroyed()) {
         if (moduleWindowOwner(existing.webContents)?.appId===appId) {

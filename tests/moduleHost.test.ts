@@ -57,6 +57,8 @@ describe('declarative module host',()=>{
     expect(galleryRangeCount(items,{start:4,end:6})).toBe(5)
     expect(galleryRangeCount(items,{start:3,end:3})).toBe(1)
     expect(galleryRangeCount(items,{start:8,end:12})).toBe(0)
+    expect(galleryRangeCount(items,{start:7,end:2})).toBe(0)
+    expect(galleryRangeCount(items,{start:NaN,end:6})).toBe(0)
   })
 
   it('shows a bounded weekly percentage from a literal or per-app goal, clipping the open segment at local Monday',()=>{

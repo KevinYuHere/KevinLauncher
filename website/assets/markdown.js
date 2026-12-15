@@ -1,4 +1,5 @@
-import { copy, element, siteRoot } from './site.js'
+import { bindCopy } from './copy.mjs'
+import { element, siteRoot } from './site.js'
 
 function safeUrl(raw) {
   if (/^https?:\/\//i.test(raw)) return raw
@@ -55,10 +56,11 @@ export function markdown(source, { omitTitle = false, copyCode = true, idPrefix 
       if (i < lines.length) i++
       const wrap = element('div', undefined, 'code-block')
       const pre = element('pre')
-      pre.append(element('code', code.join('\n')))
+      const text = code.join('\n')
+      pre.append(element('code', text))
       if (copyCode) {
         const button = element('button', '复制代码', 'copy-code')
-        button.addEventListener('click', () => copy(code.join('\n'), button))
+        bindCopy(button, text)
         wrap.append(button)
       }
       wrap.append(pre)

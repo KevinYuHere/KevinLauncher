@@ -30,10 +30,10 @@ type NativeImageType = ReturnType<typeof nativeImage.createFromPath>
  * and `ClipboardItem` is not a global in the main process), so build a PNG entry
  * from the native image.
  */
-function copyImage(image: NativeImageType): void {
+async function copyImage(image: NativeImageType): Promise<void> {
   try {
     const blob = new Blob([new Uint8Array(image.toPNG())], { type: 'image/png' })
-    void clipboard.write([new ClipboardItem({ 'image/png': blob })])
+    await clipboard.write([new ClipboardItem({ 'image/png': blob })])
   } catch (error) {
     log(`gallery: copy image failed (${(error as Error).message})`)
   }
@@ -42,8 +42,7 @@ function copyImage(image: NativeImageType): void {
 export function registerGalleryIpc(): void {
   handleIpc('gallery:list', async (_e, appId: string) => {
     if (typeof appId !== 'string') return []
-    const store = await AppStore.load()
-    const entry = store.apps.find((a) => a.id === appId)
+    const entry = await AppStore.findApp(appId)
     const dir = entry?.screenshotDirectory
     if (!dir || typeof dir !== 'string' || !isAbsolute(dir)) {
       rememberGalleryDirectory(appId, null)
@@ -77,7 +76,7 @@ export function registerGalleryIpc(): void {
   // config or reads images. The apply command below re-checks it again.
   handleIpc('gallery:screenshotSuggestion', async (_e, appId: string) => {
     if (typeof appId !== 'string' || appId.length === 0) return null
-    const entry = (await AppStore.load()).apps.find((app) => app.id === appId)
+    const entry = await AppStore.findApp(appId)
     return entry ? suggestScreenshotDirectoryForApp(entry) : null
   })
 
@@ -126,7 +125,7 @@ export function registerGalleryIpc(): void {
         label: '复制图片',
         click: () => {
           const image = nativeImage.createFromPath(path)
-          if (!image.isEmpty()) copyImage(image)
+          if (!image.isEmpty()) void copyImage(image)
         }
       })
     }

@@ -1539,6 +1539,8 @@ describe('KEVIN HUD shared item sizing', () => {
       'KevinHudOverlay.tsx'
     )
     expect(overlayTsx).not.toContain('new MutationObserver')
+    expect(readProjectFile('src', 'renderer', 'src', 'components', 'useHudMeasurements.ts'))
+      .not.toContain('new MutationObserver')
 
     const memoryCss = readProjectFile(
       'src',

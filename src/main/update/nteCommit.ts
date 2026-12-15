@@ -1,3 +1,4 @@
+import { lstatOrNull } from '../services/directoryPath'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
@@ -326,15 +327,6 @@ export async function createNteCommit(
   }
   await saveJournal(journal)
   return journal
-}
-
-async function lstatOrNull(path: string): Promise<Awaited<ReturnType<typeof fs.lstat>> | null> {
-  try {
-    return await fs.lstat(path)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
-  }
 }
 
 /** A published target is only skipped when its actual bytes are verified. */

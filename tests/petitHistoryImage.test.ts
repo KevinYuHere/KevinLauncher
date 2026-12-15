@@ -228,6 +228,9 @@ describe('Petit Planet local image text helper', () => {
   })
 
   it('accepts bounded PNG/JPEG headers without imposing the NTE landscape ratio', () => {
+    const broken = fixturePng(1080, 1920)
+    broken[1] |= 0x80
+    expect(() => inspectPetitImageHeader(broken)).toThrow('图片格式')
     expect(inspectPetitImageHeader(fixturePng(1080, 1920)))
       .toEqual({ mediaType: 'png', width: 1080, height: 1920 })
     expect(inspectPetitImageHeader(jpegHeader(1920, 1080)))

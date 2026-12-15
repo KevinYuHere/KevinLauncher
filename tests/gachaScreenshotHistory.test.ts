@@ -290,6 +290,11 @@ describe('screenshot history image admission', () => {
   })
 
   it('reads PNG/JPEG dimensions and enforces resolution and aspect bounds', () => {
+    for (const index of [1, 12]) {
+      const broken = fixturePng(1920, 1080, 'corrupt')
+      broken[index] |= 0x80
+      expect(() => inspectScreenshotHeader(broken)).toThrow('格式')
+    }
     const png = inspectScreenshotHeader(fixturePng(1920, 1080, 'header'))
     expect(png).toEqual({ mediaType: 'png', width: 1920, height: 1080 })
     const jpeg = inspectScreenshotHeader(jpegHeader(2560, 1440))

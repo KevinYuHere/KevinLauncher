@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from 'node:fs'
 import { resolveScreenshotDirectory } from './mediaAccess'
-import { collectGalleryImages } from './gallery'
+import { collectGalleryImages, GALLERY_LIMIT } from './gallery'
 import { localWeekStart } from './playTimeStats'
 import type { AppEntry, GalleryItem, RunningApp, UpdateStatus } from '@shared/types'
 import { MODULE_HOST_FIELDS,type ModuleEvent,type ModuleHostField,type ModuleHostValues } from '@shared/themeModules'
@@ -8,6 +8,7 @@ import { MODULE_HOST_FIELDS,type ModuleEvent,type ModuleHostField,type ModuleHos
 export interface SessionRange {start:number;end:number}
 /** Gallery listings are newest first. Count the inclusive range without visiting every image. */
 export function galleryRangeCount(items:GalleryItem[],range:SessionRange):number {
+  if (!(range.start <= range.end)) return 0
   function boundary(time:number,inclusive:boolean) {
     let lo=0,hi=items.length
     while (lo<hi) {
@@ -58,7 +59,7 @@ export class ModuleHost {
       this.observe()
     }
   }
-  context(appId:string | null, entries:readonly AppEntry[]) {
+  context(appId:string | null, entries:readonly Pick<AppEntry, 'id' | 'name' | 'screenshotDirectory'>[]) {
     this.apps = new Map(entries.map(entry=>[entry.id,{name:entry.name,screenshotDirectory:entry.screenshotDirectory}]))
     this.selected = appId && this.apps.has(appId) ? appId : null
     for (const key of this.last.keys()) if (!this.apps.has(key)) this.last.delete(key)
@@ -90,7 +91,7 @@ export class ModuleHost {
       if (this.galleries.get(id) !== observation) return
       observation.watcher = watch(root,{recursive:true,persistent:false},()=>this.scheduleScan(id,observation))
       observation.watcher.on('error',()=>this.loseGallery(id,observation))
-      await this.scan(id,observation)
+      await this.scan(id,observation,root)
     } catch { this.loseGallery(id,observation) }
   }
   private loseGallery(id:string, observation:GalleryObservation) {
@@ -105,17 +106,17 @@ export class ModuleHost {
     if (observation.timer) return
     observation.timer = setTimeout(()=>{ observation.timer=undefined; void this.scan(id,observation) },350)
   }
-  private async scan(id:string,observation:GalleryObservation) {
+  private async scan(id:string,observation:GalleryObservation,initialRoot?:string) {
     observation.scanning = true
     try {
-      const root = await resolveScreenshotDirectory(observation.directory)
+      const root = initialRoot ?? await resolveScreenshotDirectory(observation.directory)
       const next = await collectGalleryImages(root)
       if (this.galleries.get(id) !== observation) return
       const prior = observation.listing
       observation.listing = next
       if (prior) {
         const known = new Set(prior.map(item=>item.path))
-        const floor = prior.length === 3000 ? prior[prior.length-1].mtimeMs : -Infinity
+        const floor = prior.length === GALLERY_LIMIT ? prior[prior.length-1].mtimeMs : -Infinity
         if (next.some(item=>item.mtimeMs > floor && !known.has(item.path))) {
           observation.addedAt = Date.now()
           this.sources?.event(id,'gallery.added')

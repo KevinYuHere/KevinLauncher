@@ -70,8 +70,7 @@ export function registerUpdateIpc(): void {
 
   handleIpc('update:info', async (_e, appId: unknown, detail?: unknown, fresh?: unknown) => {
     if (typeof appId !== 'string' || !appId) throw new Error('无效的应用')
-    const store = await AppStore.load()
-    const entry = store.apps.find((a) => a.id === appId)
+    const entry = await AppStore.findApp(appId)
     if (!entry) throw new Error('应用不存在，可能已被移除')
     const preview = trialBuild ? getUpdatePreview(appId) : undefined
     if (trialBuild && entry.addonId) {
@@ -92,14 +91,16 @@ export function registerUpdateIpc(): void {
       return unsupportedInfo('genshin', '这个应用还没有绑定游戏模块，无法检查或更新游戏')
     }
     const gameDir = gameInstallDirectory(entry)
-    await rememberTarget(appId, entry.addonId, gameDir)
+    // Cheap queries have no local scan to cancel. Keep the task's directory
+    // intact and avoid a redundant realpath lookup on the home screen.
+    const querySpecified = detail !== undefined || fresh !== undefined
+    if (!querySpecified || flag(detail)) await rememberTarget(appId, entry.addonId, gameDir)
 
     if (isNativeGameAddon(entry.addonId)) {
       // The service reads the real AppStore entry; renderer-supplied entries or
       // file paths are never accepted here. Forward the explicit query flags;
       // a bare `update:info` keeps the historical two-argument call so older
       // callers and fixtures retain their documented behavior.
-      const querySpecified = detail !== undefined || fresh !== undefined
       return querySpecified
         ? getNativeGameUpdateInfo(entry, app.getPath('userData'), undefined, {
             detail: flag(detail),
@@ -129,8 +130,7 @@ export function registerUpdateIpc(): void {
       return
     }
     if (trialBuild) throw new Error('本地试用版不会连接真实游戏更新服务器')
-    const store = await AppStore.load()
-    const entry = store.apps.find((a) => a.id === appId)
+    const entry = await AppStore.findApp(appId)
     if (!entry?.addonId) throw new Error('这个应用还没有绑定游戏模块，无法检查或更新游戏')
     // A renderer-supplied reference is only a hint for the exact cached
     // installer it just saw. Identity V's service validates it against its own

@@ -89,6 +89,7 @@ test('3.1.x stable acceptance pins each published predecessor and its critical p
   expect(source).toContain("'3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true })")
   expect(source).toContain("'3.1.3': Object.freeze({ fromVersion: '3.1.2', critical: true })")
   expect(source).toContain("'3.1.4': Object.freeze({ fromVersion: '3.1.3', critical: true })")
+  expect(source).toContain("'3.1.5': Object.freeze({ fromVersion: '3.1.4', critical: true })")
   expect(source).toContain(
     'const lightUpdateSpec = !beta ? STABLE_LIGHT_UPDATES[source.version] ?? null : null'
   )
@@ -129,6 +130,12 @@ test('3.1.x stable acceptance pins each published predecessor and its critical p
   const files = (policy: unknown) => ({
     'theme-policy.json': Buffer.from(JSON.stringify(policy))
   })
+  const candidate = '3.1.5'
+  const readCandidate = async (directory: string) => JSON.parse(await readFile(
+    new URL(`../resources/${directory}/${candidate}.json`, import.meta.url), 'utf8'
+  ))
+  checkMigration(await readCandidate('release-migrations'), candidate, '3.1.5 应用包')
+  checkPolicy(files(await readCandidate('release-policies')), candidate, '3.1.5 应用包', true)
   expect(() => checkPolicy(
     files({ version: '3.1.3', critical: true }), '3.1.3', '3.1.3 应用包', true
   )).not.toThrow()
@@ -333,7 +340,7 @@ test('3.1.2+ host metadata retains the canonical primary and covers the measured
   // Later app-only patches keep the same host chain and must carry it too.
   expect(() => check(fresh, '3.1.3', canonical, measuredLf)).not.toThrow()
 
-  for (const version of ['3.1.2', '3.1.3', '3.1.4']) {
+  for (const version of ['3.1.2', '3.1.3', '3.1.4', '3.1.5']) {
     expect(() => check(ancient, version, canonical, measuredLf)).toThrow()
     expect(() => check({ ...fresh, hostSha256Alternates: [] }, version, canonical, measuredLf)).toThrow()
     expect(() => check({ ...fresh, hostSha256Alternates: ['b'.repeat(64)] },

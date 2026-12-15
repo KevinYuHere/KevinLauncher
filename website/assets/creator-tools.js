@@ -1,3 +1,4 @@
+import { bindCopy } from './copy.mjs'
 import { checkCreatorManifest } from './manifest-preflight.mjs'
 
 const dataURL = name => new URL('../data/'+name+'.json',import.meta.url)
@@ -22,7 +23,7 @@ async function recipes(root){
     for(const el of selections)el.setAttribute('aria-pressed',String(el.dataset.key===item.group+'/'+item.id))
     const copy=node('button','复制 JSON',{type:'button'})
     const json = JSON.stringify(item.value, null, 2)
-    copy.onclick=async()=>{try{await navigator.clipboard.writeText(json);copy.textContent='已复制'}catch{copy.textContent='请选中下方代码复制'}}
+    bindCopy(copy, json, '请选中下方代码复制')
     const code=node('pre'), title=node('strong',item.label??item.id)
     code.append(node('code',json))
     const source=node('a','打开源文件',{href:new URL('downloads/'+item.path,import.meta.url).href})

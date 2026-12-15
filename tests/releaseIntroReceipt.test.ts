@@ -143,50 +143,7 @@ describe('stable 3.1.0 upgrade receipt and one-time introduction', () => {
     await expect(fs.access(receipt)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('fetches without visibility, allows a no-batch target, and waits out a running migration', () => {
-    const source = readFileSync('src/renderer/src/App.tsx', 'utf8')
-    const start = source.indexOf('// Release introductions are fetched')
-    const end = source.indexOf('// The persisted marker')
-    expect(start).toBeGreaterThan(-1)
-    expect(end).toBeGreaterThan(start)
-    const block = source.slice(start, end)
-    // Fetching is independent of native/document visibility; only recording is
-    // gated by a real foreground edge below.
-    expect(block).not.toContain('(!windowIsVisible && !windowShown)')
-    expect(block).not.toContain('windowIsVisible')
-    // A release without a migration batch is `null` and must still offer its
-    // introduction; a running/active batch is deferred until complete.
-    expect(block).not.toMatch(/upgradeMigration\s*===\s*null/)
-    expect(block).toContain('upgradeMigration?.active === true')
-    expect(block).toContain("upgradeMigration?.phase === 'running'")
-    // A failed/transient request must not set the permanent latch.
-    expect(block.indexOf('featureRequested.current = true'))
-      .toBeGreaterThan(block.indexOf('.then('))
-  })
-
-  it('guards completion natively and ties it to a real show/focus edge', () => {
-    const source = readFileSync('src/renderer/src/App.tsx', 'utf8')
-    const start = source.indexOf('// The persisted marker')
-    const completionEnd = source.indexOf('void window.api.listFonts', start)
-    expect(start).toBeGreaterThan(-1)
-    expect(completionEnd).toBeGreaterThan(start)
-    const completion = source.slice(start, completionEnd)
-    expect(completion).toContain('completeUpgradeIntro')
-    // A monotonic foreground edge retries completion; a boolean would stay true.
-    expect(completion).toContain('windowShowRevision')
-    const shown = source.indexOf('const markShown')
-    const edgesEnd = source.indexOf('// Release introductions are fetched', shown)
-    expect(shown).toBeGreaterThan(-1)
-    expect(edgesEnd).toBeGreaterThan(shown)
-    const edges = source.slice(shown, edgesEnd)
-    expect(edges).toContain('window.api.onWindowShown(markShown)')
-    expect(edges).toContain("window.addEventListener('focus', markShown)")
-    // The observed native foreground edge retries too, without polling; only a
-    // true (shown/focused) value is an edge, false must not re-acknowledge.
-    expect(edges).toContain('window.api.onWindowActivity')
-    expect(edges).toMatch(/onWindowActivity\(\(foreground\)\s*=>\s*\{\s*if \(foreground\) markShown\(\)/)
-    expect(edges).toContain('offActivity()')
-
+  it('guards completion natively and retires the receipt only after a successful write', () => {
     const media = readFileSync('src/main/ipc/media.ts', 'utf8')
     const fetchStart = media.indexOf("handleIpc('app:upgradeFeatures'")
     const completeStart = media.indexOf("handleIpc('app:completeUpgradeIntro'")

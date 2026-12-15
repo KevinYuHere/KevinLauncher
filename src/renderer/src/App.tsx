@@ -13,11 +13,8 @@ import type {
   AddonDescriptor,
   AppEntry,
   AppSettingsPatch,
-  AppUpdateInfo,
-  AppUpdateState,
   CacheKind,
   DiskCacheKind,
-  FeatureIntro,
   HomeModuleId,
   IdentityVInstallerRef,
   LauncherFontScript,
@@ -26,16 +23,16 @@ import type {
   LinkedLaunch,
   NewAppEntry,
   RunningApp,
-  UpdateInfo,
-  UpdateStatus,
-  UpdateChannel,
   UsageReport,
   WallpaperSettings
 } from '@shared/types'
-import { currentWallpaper, defaultLaunchMethod, isVideoFile } from '@shared/appEntry'
+import { useWallpaperRotation } from './useWallpaperRotation'
+import { useGameUpdates } from './useGameUpdates'
+import { infoFor, updateInfoSource } from './gameUpdateChecks'
+import { currentWallpaper, isVideoFile } from '@shared/appEntry'
 import { dataErrorDetails } from '@shared/dataErrors'
 import Rail from './components/Rail'
-import { perf } from './perfProbe'
+import { perf, perfEnabled } from './perfProbe'
 import GamesRow from './components/GamesRow'
 import LinkedLaunchRow from './components/LinkedLaunchRow'
 import WindowControls from './components/WindowControls'
@@ -47,7 +44,7 @@ import SettingsView from './components/SettingsView'
 import AppearanceView, { type AppearanceSection } from './components/AppearanceView'
 import GameDiscovery from './components/GameDiscovery'
 import { effectiveClassicGlass } from '@shared/classicAppearance'
-import { ThemeRuntime, playThemeLaunch, resolveNativeLaunchEffect, useThemeLibrary } from './theme/packRuntime'
+import { ThemeRuntime, useThemeLibrary } from './theme/packRuntime'
 import { SceneAtmosphereLayer } from './theme/sceneAtmosphere'
 import ParallaxWallpaper, {type DepthBackdrop} from './components/ParallaxWallpaper'
 import ModuleManagerView from './components/ModuleManagerView'
@@ -70,8 +67,6 @@ import AppUpdateDialog from './components/AppUpdateDialog'
 import UpgradeLoading from './components/UpgradeLoading'
 import TaskWorkspace from './components/TaskWorkspace'
 import UpdateRing from './components/UpdateRing'
-import type { UpgradeMigrationState } from '@shared/upgradeMigration'
-import type { BootDiscoveryState } from '@shared/bootDiscovery'
 import { ConfirmHost, confirm } from './components/confirm'
 import IconCropper from './components/IconCropper'
 import type { ViewId } from './viewTypes'
@@ -85,8 +80,9 @@ import { usePreparedWallpaper } from './usePreparedWallpaper'
 import { installWallpaperRegionUpdater, updateWallpaperRegions } from './wallpaperRegion'
 import { useVisualActivity, useWindowVisible } from './useWindowVisible'
 import { useDebouncedEntitySave } from './useDebouncedEntitySave'
-import { linkedLaunchRuntimeKey, useKevinHudLaunch } from './useKevinHudLaunch'
-import { useDialogFocus } from './components/useDialogFocus'
+import { useAppLaunch } from './useAppLaunch'
+import { useLauncherStartup } from './useLauncherStartup'
+import { useLauncherUpdate } from './useLauncherUpdate'
 import { setLiquidVisible } from './liquidMaterial'
 import { setSpringsActive } from './drag/spring'
 import { clearThumbnailCache, thumbnailCacheUsage } from './gallery/thumbs'
@@ -96,13 +92,6 @@ import { applyLauncherTypography } from './launcherTypography'
 import { LatestRead } from './latestRead'
 
 const LaunchTransition = lazy(() => import('./components/LaunchTransition'))
-
-/** Stop a themed launch run without touching the native launch-effect path. */
-function cancelThemeLaunch(run: unknown): void {
-  if (!run || typeof run !== 'object' || !('cancel' in run)) return
-  const cancel = (run as { cancel?: unknown }).cancel
-  if (typeof cancel === 'function') cancel.call(run)
-}
 
 /** Identity V updates its selected idv-login; the game directory is optional. */
 function isIdentityVEntry(entry: AppEntry | null | undefined): boolean {
@@ -116,51 +105,6 @@ function isIdentityVEntry(entry: AppEntry | null | undefined): boolean {
  */
 function hasUpdatePage(entry: AppEntry | null, addon: AddonDescriptor | undefined): boolean {
   return !!addon?.capabilities.update || isIdentityVEntry(entry)
-}
-
-function updateInfoSource(entry: AppEntry): string {
-  const target = defaultLaunchMethod(entry)?.targetPath
-  // The idv-login executable is the update target even when a game directory is
-  // configured, so changing the selected launcher must invalidate the result.
-  return JSON.stringify([
-    entry.addonId,
-    entry.gameDirectory?.trim() || target,
-    isIdentityVEntry(entry) ? target : ''
-  ])
-}
-
-function infoFor(entry: AppEntry, result?: { source: string; info: UpdateInfo }): UpdateInfo | undefined {
-  return result?.source === updateInfoSource(entry) ? result.info : undefined
-}
-
-/** Same versions/mode, so a cheap re-check must not discard a detailed estimate. */
-function sameUpdateTarget(a: UpdateInfo, b: UpdateInfo): boolean {
-  return a.game === b.game &&
-    a.currentVersion === b.currentVersion &&
-    a.latestVersion === b.latestVersion &&
-    a.preDownloadVersion === b.preDownloadVersion &&
-    a.hasUpdate === b.hasUpdate &&
-    a.installerReady === b.installerReady &&
-    a.mainSizeBytes === b.mainSizeBytes &&
-    a.preDownloadSizeBytes === b.preDownloadSizeBytes
-}
-
-/** Local calendar date as `YYYY-MM-DD` (used to run daily update checks). */
-function localDate(): string {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-/** No upgrade running (mirrors the main process' idle state). */
-const IDLE_APP_UPDATE: AppUpdateState = {
-  phase: 'idle',
-  version: null,
-  percent: 0,
-  transferred: 0,
-  total: 0,
-  bytesPerSecond: 0,
-  installPercent: 0,
-  message: ''
 }
 
 export default function App(): ReactElement {
@@ -186,16 +130,7 @@ export default function App(): ReactElement {
   const [linkedFocusId, setLinkedFocusId] = useState<string | null>(null)
   const [linkedLaunches, setLinkedLaunches] = useState<LinkedLaunch[]>([])
   const [totals, setTotals] = useState<Record<string, number>>({})
-  const [updateInfos, setUpdateInfos] = useState<Record<string, { source: string; info: UpdateInfo }>>({})
-  const [updateStatuses, setUpdateStatuses] = useState<Record<string, UpdateStatus>>({})
-  const updateInfoRequests = useRef(new Map<string, symbol>())
-  const updateInfoDetailPending = useRef(new Map<string, symbol>())
-  const updateProgressRevisions = useRef(new Map<string, number>())
-  const completedUpdateIds = useRef(new Map<string, string>())
-  const viewRef = useRef(view)
-  viewRef.current = view
-  const currentIdRef = useRef(currentId)
-  currentIdRef.current = currentId
+  const { updateInfos, updateStatuses, checkUpdate } = useGameUpdates(apps, view, currentId)
 
   const [gamesHidden, setGamesHidden] = useState(false)
   const [peeking, setPeeking] = useState(false)
@@ -234,34 +169,17 @@ export default function App(): ReactElement {
   const [appsLoaded, setAppsLoaded] = useState(false)
   const [startupError, setStartupError] = useState('')
   const [startupAttempt, setStartupAttempt] = useState(0)
-  // `undefined` = status still being checked, `null` = no one-time migration.
-  // While active the normal app bootstrap must not run so the screen cannot show
-  // a half-migrated theme or an old app list.
-  const [upgradeMigration, setUpgradeMigration] = useState<UpgradeMigrationState | null | undefined>(undefined)
-  const upgradeMigrationActive = upgradeMigration === undefined || upgradeMigration?.active === true
-  // Genuine first-use lookup. `undefined` = still checking, null = not applicable.
-  const [bootDiscovery, setBootDiscovery] = useState<BootDiscoveryState | null | undefined>(undefined)
-  const bootDiscoveryActive = bootDiscovery?.active === true
+  const windowIsVisible = useWindowVisible()
+  const {
+    upgradeMigration, setUpgradeMigration, upgradeMigrationActive, upgradeDiscovery,
+    bootDiscovery, bootDiscoveryActive, featureIntro, featureDialog, dismissIntro
+  } = useLauncherStartup(appsLoaded, startupError, windowIsVisible)
   useEffect(()=>{
     if (appsLoaded && !startupError && !upgradeMigrationActive) void window.api.moduleContext(currentId).catch(moduleFailure)
   },[currentId,apps,appsLoaded,startupError,upgradeMigrationActive])
   // Continuous decoration, wallpaper depth and scene atmosphere share one
   // launcher-owned gate, so returning restores them even while a game runs.
   const visible = useVisualActivity()
-  const { launchFx, playLaunchFx, finishLaunchFx, handOff } = useKevinHudLaunch({
-    visible,
-    commit: (runtimeKey, reducedMotion) =>
-      window.api.kevinHudCommitLaunch(runtimeKey, reducedMotion)
-  })
-  const windowIsVisible = useWindowVisible()
-  /** Monotonic real foreground edge; unlike a boolean it can retry completion. */
-  const [windowShowRevision, setWindowShowRevision] = useState(0)
-  const [introQueue, setIntroQueue] = useState<FeatureIntro[]>([])
-  const featureIntro = introQueue[0] ?? null
-  const featureDialog = useRef<HTMLDivElement>(null)
-  const featureRequested = useRef(false)
-  const featureInFlight = useRef(false)
-  useDialogFocus(featureDialog, featureIntro !== null)
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute('data-visual-paused', !visible)
     setLiquidVisible(visible)
@@ -278,30 +196,11 @@ export default function App(): ReactElement {
   const animRef = useRef<HTMLDivElement>(null)
   const texturePageRef = useRef<HTMLElement>(null)
   const prevViewRef = useRef<ViewId>('home')
-  /** Last date (local `YYYY-MM-DD`) each app was checked, so a check runs once a day. */
-  const checkedUpdateDate = useRef<Map<string, string>>(new Map())
-  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
-  const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>(IDLE_APP_UPDATE)
-  const criticalDialog = useRef<HTMLDivElement>(null)
-  const criticalUpdateError = appUpdateState.phase === 'error' && appUpdateState.critical === true
-  useDialogFocus(criticalDialog, criticalUpdateError)
-  const [dismissedUpdate, setDismissedUpdate] = useState<string | null>(null)
-  const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [updateCheckText, setUpdateCheckText] = useState('')
-  const [hostIncomplete,setHostIncomplete]=useState(false)
-  useEffect(()=>{
-    let mounted=true
-    void window.api.appUpdateHostNeeded().then(needed=>{
-      if(!mounted || !needed)return
-      setHostIncomplete(true)
-      showToast('当前安装缺少内置壁纸资源，可在启动器设置中完成本次安装。')
-    }).catch(console.error)
-    return ()=>{mounted=false}
-  },[])
-  /** Newer check requests supersede older results (e.g. a quick channel switch). */
-  const updateCheckRevision = useRef(0)
-  /** Do not let an event from an older channel re-open the update card mid-check. */
-  const suppressUpdateEvents = useRef(false)
+  const {
+    appUpdate, appUpdateState, criticalDialog, criticalUpdateError, updateOffer, dismissUpdate,
+    checkingUpdate, updateCheckText, hostIncomplete, completingHost, completeHost,
+    handleUpdateStart, handleUpdateToggle, handleCheckUpdate, changeUpdateChannel
+  } = useLauncherUpdate()
   const [dataDir, setDataDir] = useState('')
   /** Windows desktop wallpaper — background when the launcher has no apps. */
   const [desktopWall, setDesktopWall] = useState<string | null>(null)
@@ -311,34 +210,26 @@ export default function App(): ReactElement {
   const clearingCache = useRef(false)
   const usageRevision = useRef(0)
 
-  const refreshApps = useCallback(async (): Promise<void> => {
-    setApps(await window.api.listApps())
-  }, [])
-  /** The newest runtime read wins; stale "starting" snapshots must not win. */
-  const runningRead = useRef<LatestRead<RunningApp[]> | null>(null)
-  /** A newer launch/stop owns the post-launch work of an older request. */
-  const launchSequence = useRef(new Map<string, number>())
-  const refreshRunning = useCallback(async (): Promise<void> => {
-    runningRead.current ??= new LatestRead<RunningApp[]>(setRunning)
-    await runningRead.current.run(() => window.api.listRunning())
-  }, [])
-  // A minimized/tray window can miss the runtime event for a game that was
-  // closed quickly. Re-read once whenever it becomes visible again so the
-  // launch button never keeps a stale "starting" snapshot.
+  const [reads] = useState(() => ({
+    apps: new LatestRead<AppEntry[]>(setApps),
+    running: new LatestRead<RunningApp[]>(setRunning),
+    totals: new LatestRead<Record<string, number>>(setTotals),
+    linked: new LatestRead<LinkedLaunch[]>(setLinkedLaunches)
+  }))
+  const refreshApps = useCallback(() => reads.apps.run(() => window.api.listApps()), [reads])
+  const refreshRunning = useCallback(() => reads.running.run(() => window.api.listRunning()), [reads])
+  const refreshTotals = useCallback(() => reads.totals.run(() => window.api.playTimeTotals()), [reads])
+  const refreshLinked = useCallback(() => reads.linked.run(() => window.api.listLinkedLaunches()), [reads])
+  // Startup already reads the runtime. Refresh only on an actual return from the tray.
+  const wasVisible = useRef(windowIsVisible)
   useEffect(() => {
-    if (!windowIsVisible) return
-    void refreshRunning().catch(console.error)
+    const restored = windowIsVisible && !wasVisible.current
+    wasVisible.current = windowIsVisible
+    if (restored) void refreshRunning().catch(console.error)
   }, [windowIsVisible, refreshRunning])
-  const refreshTotals = useCallback(async (): Promise<void> => {
-    setTotals(await window.api.playTimeTotals())
-  }, [])
-  const refreshLinked = useCallback(async (): Promise<void> => {
-    setLinkedLaunches(await window.api.listLinkedLaunches())
-  }, [])
 
-  const handleReorder = useCallback(async (ids: string[]): Promise<void> => {
-    setApps(await window.api.reorderApps(ids))
-  }, [])
+  const handleReorder = useCallback((ids: string[]) =>
+    reads.apps.run(() => window.api.reorderApps(ids)), [reads])
 
   const toggleGames = useCallback(async (): Promise<void> => {
     const next = !gamesHidden
@@ -356,42 +247,6 @@ export default function App(): ReactElement {
       if (el && gamesHidden && !el.matches(':hover')) setPeeking(false)
     }, 120)
   }, [gamesHidden])
-
-  useEffect(() => {
-    let live = true
-    const off = window.api.onUpgradeMigrationChanged(state => {
-      if (live) setUpgradeMigration(state)
-    })
-    void window.api.upgradeMigrationStatus().then((status) => {
-      if (!live) return
-      setUpgradeMigration(status ?? null)
-    }).catch((error) => {
-      console.error(error)
-      if (live) setUpgradeMigration(null)
-    })
-    return () => {
-      live = false
-      off()
-    }
-  }, [])
-
-  const upgradeDiscovery = upgradeMigration?.operations?.find(op => op.id === 'discover-games')
-  useEffect(() => {
-    let live = true
-    const off = window.api.onBootDiscoveryChanged(state => {
-      if (live) setBootDiscovery(state)
-    })
-    void window.api.bootDiscoveryStatus().then((state) => {
-      if (live) setBootDiscovery(state ?? null)
-    }).catch((error) => {
-      console.error(error)
-      if (live) setBootDiscovery(null)
-    })
-    return () => {
-      live = false
-      off()
-    }
-  }, [])
 
   useEffect(() => {
     if (upgradeMigrationActive) return
@@ -431,70 +286,6 @@ export default function App(): ReactElement {
   }, [refreshApps, refreshRunning, refreshTotals, refreshLinked, startupAttempt, showToast, upgradeMigrationActive])
 
   useEffect(() => {
-    if (!upgradeMigrationActive && appsLoaded && !startupError) {
-      void window.api.confirmAppReady().catch(console.error)
-    }
-  }, [appsLoaded, startupError, upgradeMigrationActive])
-
-  useEffect(() => {
-    const markShown = (): void => setWindowShowRevision((revision) => revision + 1)
-    const off = window.api.onWindowShown(markShown)
-    // The native foreground notification is the authoritative show/restore edge
-    // on sessions where neither `window:shown` nor a DOM focus event arrives.
-    // Only `true` is a real edge; `false` is a hide/blur and must not retry.
-    const offActivity = window.api.onWindowActivity((foreground) => {
-      if (foreground) markShown()
-    })
-    // A tray restore can deliver focus without a fresh "shown" notification on
-    // some Windows sessions; both are real foreground edges, never a poll.
-    window.addEventListener('focus', markShown)
-    return () => {
-      off()
-      offActivity()
-      window.removeEventListener('focus', markShown)
-    }
-  }, [])
-
-  // Release introductions are fetched only after the durable migration state is
-  // known and the normal app bootstrap has finished. A release without a batch
-  // reports `null`; it must still offer its introduction. While a batch is
-  // active or still running, wait for `complete` so a mid-migration answer
-  // cannot be latched. Fetching does not require a visible native window: the
-  // introduction is only *recorded* after the dialog was mounted and a real
-  // foreground edge arrived (the effect below). A transient failure is not
-  // latched; the next foreground edge or restart retries.
-  useEffect(() => {
-    if (upgradeMigration === undefined || upgradeMigration?.active === true ||
-        upgradeMigration?.phase === 'running' || bootDiscoveryActive ||
-        !appsLoaded || startupError || featureRequested.current || featureInFlight.current) return
-    featureInFlight.current = true
-    void window.api.consumeUpgradeFeatures().then((intro) => {
-      // A resolved answer is authoritative: either an introduction was handed
-      // over or this exact target has no pending introduction.
-      featureRequested.current = true
-      if (!intro) return
-      setIntroQueue((queue) => queue.some((item) =>
-        item.title === intro.title && item.body === intro.body) ? queue : [...queue, intro])
-    }).catch((error) => {
-      // Keep both latches open. The receipt/introduction marker is untouched on
-      // the main side, so a later foreground edge or restart retries.
-      console.error(error)
-    }).finally(() => {
-      featureInFlight.current = false
-    })
-  }, [appsLoaded, startupError, windowShowRevision, upgradeMigrationActive, bootDiscoveryActive, upgradeMigration])
-
-  // The persisted marker is written only after this dialog was actually mounted
-  // and rendered while the window was visible, never when the policy is merely
-  // read or the theme is applied. The native visibility guard lives on the main
-  // side; this effect only retries on a real show/focus edge, because Electron
-  // may initially report a tray-hidden document as visible.
-  useEffect(() => {
-    if (!featureIntro || !windowIsVisible || bootDiscoveryActive) return
-    void window.api.completeUpgradeIntro().catch(console.error)
-  }, [featureIntro, windowIsVisible, windowShowRevision, bootDiscoveryActive])
-
-  useEffect(() => {
     void window.api.listFonts().then(setFonts)
     void window.api.appVersion().then(setVersion)
     void window.api.desktopWallpaper().then(setDesktopWall)
@@ -506,67 +297,6 @@ export default function App(): ReactElement {
       void window.api.getLauncherSettings().then(setLauncherSettings)
     )
   }, [])
-
-  // Launcher self-update: adopt the result of the startup / 24h check (the main
-  // process runs it) and of any later check.
-  useEffect(() => {
-    let alive = true
-    let received = false
-    const revision = updateCheckRevision.current
-    const off = window.api.onAppUpdateAvailable((info) => {
-      received = true
-      if (!suppressUpdateEvents.current) setAppUpdate(info)
-    })
-    void window.api.appUpdateStatus().then((status) => {
-      if (alive && revision === updateCheckRevision.current && !received &&
-          !suppressUpdateEvents.current && status.info) setAppUpdate(status.info)
-    }).catch(console.error)
-    return () => { alive = false; off() }
-  }, [])
-
-  // Download / install progress for the rail indicator.
-  useEffect(() => {
-    let alive = true
-    let received = false
-    const off = window.api.onAppUpdateState((state) => {
-      received = true
-      setAppUpdateState(state)
-    })
-    void window.api.appUpdateState().then((state) => {
-      if (alive && !received) setAppUpdateState(state)
-    }).catch(console.error)
-    return () => { alive = false; off() }
-  }, [])
-
-  // Once the download has taken over, the dialog steps aside; the rail ring shows
-  // progress. This also handles a critical update auto-starting without a click.
-  // A critical failure closes the normal dialog and shows the blocking retry card.
-  useEffect(() => {
-    if (!appUpdate) return
-    const phase = appUpdateState.phase
-    const sameVersion = appUpdateState.version === appUpdate.version
-    if (
-      sameVersion &&
-      (phase === 'downloading' ||
-        phase === 'paused' ||
-        phase === 'installing' ||
-        phase === 'done' ||
-        (phase === 'error' && appUpdateState.critical))
-    ) {
-      setAppUpdate(null)
-    }
-  }, [appUpdate, appUpdateState])
-
-  const handleUpdateStart = useCallback((): void => {
-    // The dialog steps aside; the rail ring shows the progress from now on.
-    setAppUpdate(null)
-    void window.api.appUpdateStart()
-  }, [])
-
-  const handleUpdateToggle = useCallback((): void => {
-    void window.api.appUpdateToggle()
-  }, [])
-
 
   // Resolve the legacy single font and the independent English/Chinese choices
   // into one controlled font-face pair plus the existing `--app-font` token.
@@ -611,60 +341,6 @@ export default function App(): ReactElement {
     () => (current ? running.find((r) => r.appId === current.id) : undefined),
     [current, running]
   )
-
-
-
-  /**
-   * Manual check, or the forced refresh after an update-channel change. A newer
-   * request supersedes an older one so a slow answer for the previous channel
-   * cannot re-open a stale availability card.
-   */
-  const handleCheckUpdate = useCallback(async (expectedChannel?: UpdateChannel): Promise<void> => {
-    const revision = ++updateCheckRevision.current
-    suppressUpdateEvents.current = true
-    setCheckingUpdate(true)
-    setUpdateCheckText('正在检查…')
-    try {
-      let status = await window.api.appUpdateCheck()
-      // The updater shares an in-flight check. If that one belongs to the
-      // previous channel, wait for it and ask again instead of showing its offer.
-      for (let retry = 0; retry < 2 && expectedChannel && status.channel &&
-        status.channel !== expectedChannel && revision === updateCheckRevision.current; retry++) {
-        status = await window.api.appUpdateCheck()
-      }
-      if (revision !== updateCheckRevision.current) return
-      if (expectedChannel && status.channel && status.channel !== expectedChannel) {
-        setAppUpdate(null)
-        setUpdateCheckText('更新通道已切换，请稍后重新检查')
-        return
-      }
-      if (status.hasUpdate && status.info) {
-        // Same dialog as the automatic startup check.
-        setDismissedUpdate(null)
-        setAppUpdate(status.info)
-        setUpdateCheckText(`发现新版本 ${status.info.version}`)
-        showToast(`发现新版本 ${status.info.version}`)
-      } else if (status.error) {
-        setUpdateCheckText(`检查更新失败：${status.error}`)
-        showToast(`检查更新失败：${status.error}`)
-      } else {
-        setAppUpdate(null)
-        setUpdateCheckText('已是最新版本')
-        showToast('已是最新版本')
-      }
-    } catch (error) {
-      if (revision === updateCheckRevision.current) {
-        const message = dataErrorDetails(error)?.message ?? (error instanceof Error ? error.message : String(error))
-        setUpdateCheckText(`检查更新失败：${message}`)
-        showToast(`检查更新失败：${message}`)
-      }
-    } finally {
-      if (revision === updateCheckRevision.current) {
-        suppressUpdateEvents.current = false
-        setCheckingUpdate(false)
-      }
-    }
-  }, [showToast])
 
   const refreshUsage = useCallback(async (): Promise<void> => {
     const revision = ++usageRevision.current
@@ -754,75 +430,6 @@ export default function App(): ReactElement {
     if (view !== 'linkedLaunch') setLinkedFocusId(null)
   }, [view])
 
-  /** Latest app list, so the window-shown handler always sees fresh data. */
-  const appsRef = useRef<AppEntry[]>([])
-  appsRef.current = apps
-  const checkUpdate = useCallback(async (appId: string, detail = false, fresh = false): Promise<UpdateInfo | null> => {
-    const entry = appsRef.current.find((app) => app.id === appId)
-    if (!entry) return null
-    // A cheap background check never supersedes the detailed scan in flight.
-    if (!detail && updateInfoDetailPending.current.has(appId)) return null
-    const source = updateInfoSource(entry)
-    const request = Symbol()
-    const detailRequest = detail ? Symbol() : undefined
-    updateInfoRequests.current.set(appId, request)
-    if (detailRequest) updateInfoDetailPending.current.set(appId, detailRequest)
-    try {
-      const info = await window.api.updateInfo(appId, detail, fresh)
-      const latest = appsRef.current.find((app) => app.id === appId)
-      if (updateInfoRequests.current.get(appId) !== request || !latest || updateInfoSource(latest) !== source) return null
-      setUpdateInfos((prev) => {
-        const previous = prev[appId]
-        let nextInfo = info
-        // A daily/visibility re-check may land after the user already viewed
-        // the accurate numbers. Keep them while the target is unchanged; a new
-        // version, mode or audio selection correctly invalidates the estimate.
-        if (!detail && previous?.source === source && previous.info.localReuseChecked &&
-            sameUpdateTarget(previous.info, info)) {
-          const repair = previous.info.preDownloadFinished === false &&
-            (previous.info.preDownloadRemainingBytes ?? 0) > 0
-          nextInfo = {
-            ...info,
-            mainRemainingBytes: previous.info.mainRemainingBytes,
-            preDownloadRemainingBytes: previous.info.preDownloadRemainingBytes,
-            mainRemainingUnknown: previous.info.mainRemainingUnknown,
-            localReuseChecked: true,
-            preDownloadFinished: previous.info.preDownloadFinished === false ? false : info.preDownloadFinished,
-            message: repair ? previous.info.message : info.message
-          }
-        }
-        return { ...prev, [appId]: { source, info: nextInfo } }
-      })
-      return info
-    } finally {
-      if (updateInfoRequests.current.get(appId) === request) updateInfoRequests.current.delete(appId)
-      if (detailRequest && updateInfoDetailPending.current.get(appId) === detailRequest) {
-        updateInfoDetailPending.current.delete(appId)
-      }
-    }
-  }, [])
-
-  // Check every supported game for updates once per day. Runs when the app list
-  // loads/changes and whenever the window becomes visible (startup or tray).
-  const runDailyChecks = useCallback(
-    (list?: AppEntry[]): void => {
-      const date = localDate()
-      for (const app of list ?? appsRef.current) {
-        if (!app.addonId) continue
-        const key = JSON.stringify([date, updateInfoSource(app)])
-        if (checkedUpdateDate.current.get(app.id) === key) continue
-        checkedUpdateDate.current.set(app.id, key)
-        void checkUpdate(app.id).catch(console.error)
-      }
-    },
-    [checkUpdate]
-  )
-
-  useEffect(() => {
-    runDailyChecks(apps)
-  }, [apps, runDailyChecks])
-
-  useEffect(() => window.api.onWindowShown(() => runDailyChecks()), [runDailyChecks])
   useEffect(() => window.api.onShutdownFailed((message) => {
     showToast(`数据保存失败，启动器会继续运行以免丢失；详情：${message}`)
   }), [])
@@ -853,195 +460,10 @@ export default function App(): ReactElement {
     []
   )
 
-  /** Play an app's launch effect, radiating from `el` (defaults to window centre). */
-  const presentLaunchFx = useCallback(
-    (effect: AppEntry['launchEffect'], el?: HTMLElement | null, work?: string | null, params?: AppEntry['themeWorkParams']) => {
-      const button = (el ?? document.querySelector<HTMLElement>('.home .start-btn'))?.getBoundingClientRect()
-      const themed = playThemeLaunch(
-        button ? [(button.left + button.width / 2) / innerWidth, 1 - (button.top + button.height / 2) / innerHeight] : [.5, .5],
-        el ?? document.querySelector<HTMLElement>('.home .start-btn'), work, params
-      )
-      if (themed) return themed
-      effect = resolveNativeLaunchEffect(el ?? null, effect ?? 'none', work)
-      if (effect === 'none') return null
-      // Only the gravity effect is anchored to the launch button's atom; every
-      // other effect starts at the clicked element.
-      const atom = document.querySelector<HTMLElement>('.home .start-atom')
-      const anchor = effect === 'gravity' || effect === 'nova' ? (atom ?? el) : el
-      const r = anchor?.getBoundingClientRect()
-      return playLaunchFx(effect, {
-        x: r && r.width ? (r.left + r.width / 2) / window.innerWidth : 0.5,
-        y: r && r.height ? 1 - (r.top + r.height / 2) / window.innerHeight : 0.4
-      })
-    },
-    [playLaunchFx]
-  )
-
-  /**
-   * Start an in-place visual preview. It uses the same themed/native renderer
-   * as a launch but returns a cancellable handle and never prepares a HUD.
-   */
-  const previewLaunchEffect = useCallback(
-    (effect: string, origin: HTMLElement | null, params?: AppEntry['themeWorkParams']) => {
-      if (!effect || effect === 'none' ||
-        matchMedia('(prefers-reduced-motion: reduce)').matches) return null
-      const run = presentLaunchFx('none', origin, effect, params)
-      if (!run) return null
-      const themedCancel = (run as { cancel?: unknown }).cancel
-      if (typeof themedCancel === 'function') {
-        return { done: run.done, cancel: () => (themedCancel as () => void)() }
-      }
-      // Native LaunchTransition runs are cancelled through the hook that owns
-      // their key; this prevents a fast selector change from stacking the old
-      // native overlay under a newly selected themed transition.
-      const key = (run as { key?: number }).key
-      return { done: run.done, cancel: () => finishLaunchFx(key) }
-    },
-    [presentLaunchFx, finishLaunchFx]
-  )
-
-  /** The launcher's existing post-launch window action. */
-  const runAfterLaunchAction = useCallback(async (): Promise<void> => {
-    const action = launcherSettings.afterLaunch
-    if (action === 'minimize') await window.api.windowMinimize()
-    else if (action === 'tray') await window.api.hideToTray()
-    else if (action === 'close') await window.api.windowClose()
-  }, [launcherSettings.afterLaunch])
-
-  const handleLaunch = useCallback(
-    async (id: string, methodId?: string): Promise<void> => {
-      const entry = apps.find((a) => a.id === id)
-      const sequence = (launchSequence.current.get(id) ?? 0) + 1
-      launchSequence.current.set(id, sequence)
-      const effectRun = presentLaunchFx(
-        entry?.launchEffect ?? 'none',
-        document.querySelector('.home .start-btn') as HTMLElement | null, entry?.launchWork, entry?.themeWorkParams
-      )
-      let result: Awaited<ReturnType<typeof window.api.launchApp>>
-      try {
-        result = await window.api.launchApp(id, methodId)
-      } catch (error) {
-        void refreshRunning().catch(console.error)
-        cancelThemeLaunch(effectRun)
-        if (launchSequence.current.get(id) === sequence) {
-          showToast(`未能启动：${error instanceof Error && error.message ? error.message : '请稍后重试'}`)
-        }
-        return
-      }
-      // Reconcile after every resolved launch/window action: an event may have
-      // been missed while the IPC promise was pending (or a later state arrived
-      // first), and the button must not keep an old "starting" snapshot.
-      void refreshRunning().catch(console.error)
-      if (!result.ok) {
-        cancelThemeLaunch(effectRun)
-        if (launchSequence.current.get(id) === sequence) {
-          showToast(result.error ? `未能启动：${result.error}` : '未能启动，请检查启动文件是否正确')
-        }
-        return
-      }
-      if (launchSequence.current.get(id) !== sequence) {
-        // A newer launch or stop superseded this request. Do not run its
-        // wallpaper/HUD/after-launch work against the newer state.
-        cancelThemeLaunch(effectRun)
-        return
-      }
-      if (result.message) showToast(result.message)
-      // A launch may be a wallpaper-rotation trigger.
-      if (entry?.wallpaperSettings?.trigger === 'appLaunch') {
-        await window.api.wallpaperAdvance(id)
-      }
-      // `kevinHudStarted` means this launch prepared a HUD request, not that the
-      // HUD already started. With a prepared request, commit it exactly once
-      // after this launch's transition; otherwise keep the legacy timing.
-      const hudPrepared = result.kevinHudStarted === true
-      if(hudPrepared && entry?.kevinHud?.absorbLauncher!==false && effectRun && 'prepareHud' in effectRun && typeof effectRun.prepareHud === 'function')effectRun.prepareHud()
-      const hudOwned = await handOff(effectRun, id, hudPrepared)
-      if (!hudOwned) await runAfterLaunchAction()
-    },
-    [apps, showToast, presentLaunchFx, handOff, runAfterLaunchAction, refreshRunning]
-  )
-
-  const handleStop = useCallback(
-    async (id: string): Promise<void> => {
-      launchSequence.current.set(id, (launchSequence.current.get(id) ?? 0) + 1)
-      const result = await window.api.stopApp(id)
-      void refreshRunning().catch(console.error)
-      if (!result.ok) showToast(result.error ? `未能停止：${result.error}` : '未能停止，请稍后重试')
-      else showToast(result.killed > 0 ? `已停止，并结束了 ${result.killed} 个相关进程` : '已停止')
-    },
-    [showToast, refreshRunning]
-  )
-
-  // Live update/download progress (feeds the home-screen controls).
-  useEffect(() => {
-    return window.api.onUpdateProgress((status) => {
-      updateProgressRevisions.current.set(status.appId, (updateProgressRevisions.current.get(status.appId) ?? 0) + 1)
-      setUpdateStatuses((prev) => ({ ...prev, [status.appId]: status }))
-      const clearEstimate = (): void => setUpdateInfos((prev) => {
-        const cur = prev[status.appId]
-        if (!cur) return prev
-        const info = { ...cur.info }
-        delete info.mainRemainingBytes
-        delete info.preDownloadRemainingBytes
-        delete info.mainRemainingUnknown
-        delete info.localReuseChecked
-        delete info.message
-        return { ...prev, [status.appId]: { ...cur, info } }
-      })
-      if (status.phase === 'done' || status.phase === 'error') {
-        const key = `${status.taskId ?? ''}:${status.phase}`
-        if (status.taskId && completedUpdateIds.current.get(status.appId) === key) return
-        if (status.taskId) completedUpdateIds.current.set(status.appId, key)
-        // Supersede a pre-completion version lookup that's still in flight.
-        updateInfoRequests.current.delete(status.appId)
-        clearEstimate()
-        const identityv = isIdentityVEntry(appsRef.current.find((app) => app.id === status.appId))
-        setUpdateInfos((prev) => {
-          const cur = prev[status.appId]
-          if (!cur) return prev
-          const info = { ...cur.info }
-          if (status.phase === 'done') {
-            if (identityv) {
-              // A downloaded installer is not an installed one; keep the
-              // explicit installerReady flag so the page can open it again.
-              info.hasUpdate = false
-              info.installerReady = true
-              info.preDownloadVersion = null
-              info.preDownloadFinished = undefined
-            } else if (status.mode === 'update') {
-              info.hasUpdate = false
-              info.preDownloadFinished = undefined
-            } else {
-              info.preDownloadFinished = true
-            }
-          } else if (status.mode === 'preDownload') {
-            // A failed repair must offer the retry button even if an old marker
-            // still claimed the pre-download was complete.
-            info.preDownloadFinished = false
-          }
-          return { ...prev, [status.appId]: { ...cur, info } }
-        })
-        // Detailed rescan only while the user is looking at this game's update
-        // page; elsewhere the cheap marker/version check is enough. `fresh`
-        // discards a total computed before the task changed the install.
-        void checkUpdate(status.appId,
-          viewRef.current === 'update' && currentIdRef.current === status.appId, true).catch(console.error)
-      } else if (status.phase === 'paused') {
-        clearEstimate()
-      }
-    })
-  }, [checkUpdate])
-
-  useEffect(() => {
-    if (!currentId) return
-    let alive = true
-    const revision = updateProgressRevisions.current.get(currentId)
-    void window.api.updateStatus(currentId).then((status) => {
-      if (!alive || revision !== updateProgressRevisions.current.get(currentId)) return
-      setUpdateStatuses((prev) => ({ ...prev, [currentId]: status }))
-    }).catch(console.error)
-    return () => { alive = false }
-  }, [currentId])
+  const {
+    launchFx, finishLaunchFx, previewLaunchEffect,
+    handleLaunch, handleStop, handleLinkedLaunch, handleStopLinked
+  } = useAppLaunch({ apps, current, visible, afterLaunch: launcherSettings.afterLaunch, refreshRunning })
 
   const handleUpdate = useCallback(
     async (id: string, mode: 'update' | 'preDownload', installerRef?: IdentityVInstallerRef): Promise<void> => {
@@ -1184,42 +606,6 @@ export default function App(): ReactElement {
     []
   )
 
-  // ---------------------------------------------------------- linked launches
-  const handleLinkedLaunch = useCallback(
-    async (id: string, origin?: HTMLElement | null): Promise<void> => {
-      // A linked launch is not bound to a single app: play the launch effect of
-      // the app you are currently viewing, radiating from the clicked control.
-      const effectRun = presentLaunchFx(current?.launchEffect ?? 'none', origin, current?.launchWork, current?.themeWorkParams)
-      // The optional owner lets the main process verify that this app really
-      // owns the linked launch before it prepares the app's HUD.
-      let result: Awaited<ReturnType<typeof window.api.launchLinkedLaunch>>
-      try {
-        result = await window.api.launchLinkedLaunch(id, current?.id)
-      } catch (error) {
-        cancelThemeLaunch(effectRun)
-        showToast(`未能启动关联项：${error instanceof Error && error.message ? error.message : '请稍后重试'}`)
-        return
-      }
-      if (!result.ok) {
-        cancelThemeLaunch(effectRun)
-        showToast(result.error ? `未能启动关联项：${result.error}` : '未能启动关联项，请检查启动文件是否正确')
-        return
-      }
-      const hudPrepared = result.kevinHudStarted === true
-      if(hudPrepared && current?.kevinHud?.absorbLauncher!==false && effectRun && 'prepareHud' in effectRun && typeof effectRun.prepareHud === 'function')effectRun.prepareHud()
-      await handOff(effectRun, linkedLaunchRuntimeKey(id), hudPrepared)
-    },
-    [current, showToast, presentLaunchFx, handOff]
-  )
-
-  const handleStopLinked = useCallback(
-    async (id: string): Promise<void> => {
-      const result = await window.api.stopApp(`linked:${id}`)
-      if (!result.ok) showToast(result.error ? `未能停止：${result.error}` : '未能停止，请稍后重试')
-    },
-    []
-  )
-
   const linkedRunningKeys = useMemo(
     () => running.filter((r) => r.appId.startsWith('linked:')).map((r) => r.appId),
     [running]
@@ -1230,9 +616,8 @@ export default function App(): ReactElement {
     [linkedLaunches]
   )
 
-  const handleLinkedReorder = useCallback(async (ids: string[]): Promise<void> => {
-    setLinkedLaunches(await window.api.reorderLinkedLaunches(ids))
-  }, [])
+  const handleLinkedReorder = useCallback((ids: string[]) =>
+    reads.linked.run(() => window.api.reorderLinkedLaunches(ids)), [reads])
 
   const handleLinkedAdd = useCallback(async (): Promise<void> => {
     await window.api.addLinkedLaunch({
@@ -1243,7 +628,6 @@ export default function App(): ReactElement {
       runAsAdmin: true,
       showInGamesRow: true
     })
-    setLinkedLaunches(await window.api.listLinkedLaunches())
   }, [])
 
   const handleLinkedUpdate = useCallback(async (entry: LinkedLaunch): Promise<void> => {
@@ -1294,14 +678,7 @@ export default function App(): ReactElement {
   const setBehavior = (patch: Parameters<typeof window.api.setLauncherBehavior>[0]): void => {
           void window.api.setLauncherBehavior(patch).then((settings) => {
             setLauncherSettings(settings)
-            if (patch.updateChannel) {
-              // The channel change is committed: drop the old channel's card and
-              // hint, then force a fresh check. A running download is untouched.
-              setAppUpdate(null)
-              setDismissedUpdate(null)
-              setUpdateCheckText('')
-              void handleCheckUpdate(settings.updateChannel)
-            }
+            if (patch.updateChannel) changeUpdateChannel(settings.updateChannel)
           }).catch((error) => showToast(
             `启动器设置保存失败：${dataErrorDetails(error)?.message ?? (error as Error).message}`
           ))
@@ -1333,7 +710,7 @@ export default function App(): ReactElement {
     if (view === 'update' && entry) {
       return (
         <UpdateView
-          key={entry.id}
+          key={entry.id + updateInfoSource(entry)}
           entry={entry}
           info={infoFor(entry, updateInfos[entry.id])}
           status={updateStatuses[entry.id]}
@@ -1452,8 +829,8 @@ export default function App(): ReactElement {
         onCleanUsage={(kinds) => void handleCleanUsage(kinds)}
         onCheckUpdate={() => void handleCheckUpdate(launcherSettings.updateChannel)}
         incompleteHost={hostIncomplete}
-        completingHost={['downloading','installing'].includes(appUpdateState.phase)}
-        onCompleteHost={()=>void window.api.appUpdateCompleteHost().catch(e=>showToast(String(e)))}
+            completingHost={completingHost}
+            onCompleteHost={completeHost}
         checkingUpdate={checkingUpdate}
         updateCheckText={updateCheckText}
         onExportLogs={() =>
@@ -1533,49 +910,7 @@ export default function App(): ReactElement {
     }
   }, [bg, prepared, isVideo, current?.backgroundBlur, current?.backgroundDim])
 
-  // Wallpaper rotation triggers: on app switch, once on launcher start (first
-  // time an app is shown) and on an interval. `appLaunch` is handled in
-  // `handleLaunch`.
-  const startedApps = useRef<Set<string>>(new Set())
-  const switchedWallpaperFor = useRef<string | null>(null)
-  useEffect(() => {
-    if (!current) {
-      switchedWallpaperFor.current = null
-      return undefined
-    }
-    const settings = current.wallpaperSettings
-    const trigger = settings?.trigger
-    if (trigger === 'appSwitch') {
-      if (switchedWallpaperFor.current !== current.id) {
-        switchedWallpaperFor.current = current.id
-        void window.api.wallpaperAdvance(current.id)
-      }
-      return undefined
-    }
-    switchedWallpaperFor.current = null
-    if (trigger === 'launcherStart') {
-      if (!startedApps.current.has(current.id)) {
-        startedApps.current.add(current.id)
-        void window.api.wallpaperAdvance(current.id)
-      }
-      return undefined
-    }
-    if (trigger === 'interval') {
-      if (!visible) return undefined
-      if (!startedApps.current.has(current.id)) {
-        startedApps.current.add(current.id)
-        void window.api.wallpaperAdvance(current.id)
-      }
-      const minutes = Math.max(1, settings?.intervalMinutes ?? 30)
-      const timer = window.setInterval(
-        () => void window.api.wallpaperAdvance(current.id),
-        minutes * 60_000
-      )
-      return () => window.clearInterval(timer)
-    }
-    return undefined
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.id, current?.wallpaperSettings?.trigger, current?.wallpaperSettings?.intervalMinutes, visible])
+  useWallpaperRotation(current, visible)
 
   // Live background tuning from the settings sliders: update instantly, persist
   // debounced.
@@ -1758,6 +1093,7 @@ export default function App(): ReactElement {
   // Diagnostics: mark when a render commits and when its first frame is painted
   // (used to compare app switches with page switches; see `perfProbe`).
   useEffect(() => {
+    if (!perfEnabled) return
     perf('render')
     const raf = requestAnimationFrame(() => perf('paint'))
     return () => cancelAnimationFrame(raf)
@@ -1964,6 +1300,7 @@ export default function App(): ReactElement {
               key={current.id}
               entry={current}
               addon={currentAddon}
+              windowVisible={windowIsVisible}
               running={!!currentRunning && currentRunning.confirmed !== false}
               starting={currentRunning?.starting === true}
               startedAt={currentRunning?.startedAt}
@@ -2099,7 +1436,7 @@ export default function App(): ReactElement {
               <button
                 className="btn primary"
                 data-dialog-first
-                onClick={() => setIntroQueue((queue) => queue.slice(1))}
+                onClick={dismissIntro}
               >
                 {featureIntro.buttonLabel || '开始使用'}
               </button>
@@ -2108,11 +1445,11 @@ export default function App(): ReactElement {
         </div>
       )}
 
-      {appUpdate && !featureIntro && appUpdate.version !== dismissedUpdate && (
+      {updateOffer && !featureIntro && (
         <AppUpdateDialog
-          info={appUpdate}
+          info={updateOffer}
           onStart={handleUpdateStart}
-          onDismiss={() => setDismissedUpdate(appUpdate.version)}
+          onDismiss={dismissUpdate}
         />
       )}
       </div>

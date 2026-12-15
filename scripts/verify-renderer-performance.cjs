@@ -93,12 +93,12 @@ async function fixture() {
   let launched = 0
   let savedMethods
   const answers = {
+    ...require('./fixtures/renderer-defaults.cjs')(),
     'addons:list': [], 'ui:getPrefs': { gamesRowHidden: false }, 'runtime:list': [], 'linked:list': [],
     'playtime:totals': {}, 'launcher:getSettings': { themeAreas: {}, themeLocks: {}, updateChannel: 'stable' },
-    'fonts:list': [], 'app:version': 'fixture', 'wallpaper:desktop': null, 'dataDir:get': { current: temp },
+    'fonts:list': [], 'app:version': 'fixture', 'dataDir:get': { current: temp },
     'housekeeping:usage': { staleStaging: 0, retainedStaging: 0, legacyThumbs: 0, logs: 0, gameCache: 0, media: 0, recovery: 0 },
-    'housekeeping:clean': { diskBytes: 0, failures: [] }, 'appUpdate:status': {}, 'appUpdate:state': { phase: 'idle' },
-    'window:isMaximized': false, 'window:activity': true, 'app:ready': undefined,
+    'housekeeping:clean': { diskBytes: 0, failures: [] },
     'gallery:openViewer': undefined,
     'update:status': { appId: 'synthetic', phase: 'idle' }
   }

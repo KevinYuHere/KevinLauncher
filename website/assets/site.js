@@ -35,23 +35,12 @@ export function bytes(size) {
       : (size / 1048576).toFixed(1) + ' MB'
     : ''
 }
-export async function copy(text, button) {
-  const original = button.textContent
-  try {
-    await navigator.clipboard.writeText(text)
-    button.textContent = '已复制'
-  } catch {
-    button.textContent = '请手动选中复制'
-  }
-  setTimeout(() => {
-    button.textContent = original
-  }, 1600)
-}
 const themeToggle = document.querySelector('#theme-toggle')
 const menuToggle = document.querySelector('#nav-toggle')
 const panel = document.querySelector('#theme-panel')
 const menu = document.querySelector('#nav-mobile')
 function hide(popup, toggle) {
+  if (popup.hidden) return
   popup.hidden = true
   toggle.setAttribute('aria-expanded', 'false')
   if (toggle === menuToggle) toggle.setAttribute('aria-label', '打开导航')
@@ -91,14 +80,12 @@ themeOptions.forEach((item) =>
     themeToggle.focus()
   }),
 )
-document.addEventListener('pointerdown', (event) => {
+function closeOutside(event) {
   if (!panel.contains(event.target) && !themeToggle.contains(event.target)) hide(panel, themeToggle)
   if (!menu.contains(event.target) && !menuToggle.contains(event.target)) hide(menu, menuToggle)
-})
-document.addEventListener('focusin', (event) => {
-  if (!panel.contains(event.target) && !themeToggle.contains(event.target)) hide(panel, themeToggle)
-  if (!menu.contains(event.target) && !menuToggle.contains(event.target)) hide(menu, menuToggle)
-})
+}
+document.addEventListener('pointerdown', closeOutside)
+document.addEventListener('focusin', closeOutside)
 menu.addEventListener('click', (event) => {
   if (event.target.closest('a')) hide(menu, menuToggle)
 })

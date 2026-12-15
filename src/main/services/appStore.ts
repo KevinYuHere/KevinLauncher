@@ -183,7 +183,26 @@ export class AppStore {
   }
 
   static load(): Promise<LauncherConfig> {
-    return enqueue(async (file) => structuredClone(await readConfig(file)))
+    return this.snapshot(config => config)
+  }
+
+  /** Project before cloning so a read for one game never copies every wallpaper and HUD. */
+  private static snapshot<T>(select: (config: LauncherConfig) => T): Promise<T> {
+    return enqueue(async file => structuredClone(select(await readConfig(file))))
+  }
+
+  static findApp(appId: string): Promise<AppEntry | undefined> {
+    return this.snapshot(config => config.apps.find(entry => entry.id === appId))
+  }
+
+  static getApp(appId: string): Promise<AppEntry> {
+    return this.snapshot(config => requireApp(config, appId))
+  }
+
+  /** App switches only need module bindings and gallery roots, never wallpaper or launcher data. */
+  static moduleApps(): Promise<Pick<AppEntry, 'id' | 'name' | 'screenshotDirectory' | 'themeWorkParams'>[]> {
+    return this.snapshot(config => config.apps.map(({ id, name, screenshotDirectory, themeWorkParams }) =>
+      ({ id, name, screenshotDirectory, themeWorkParams })))
   }
 
   static reload(): Promise<void> {
@@ -269,13 +288,12 @@ export class AppStore {
     })
   }
 
-  static async uiPrefs(): Promise<{ gamesRowHidden: boolean }> {
-    const config = await this.load()
-    return { gamesRowHidden: !!config.ui?.gamesRowHidden }
+  static uiPrefs(): Promise<{ gamesRowHidden: boolean }> {
+    return this.snapshot(config => ({ gamesRowHidden: !!config.ui?.gamesRowHidden }))
   }
 
   static async launcherSettings(): Promise<LauncherSettings> {
-    return launcherSettings((await this.load()).launcher)
+    return launcherSettings(await this.snapshot(config => config.launcher))
   }
 
   static setLauncher(
@@ -348,7 +366,7 @@ export class AppStore {
           locks = {}
         }
         const apps = config.apps.map((entry) => applyAppThemePolicy(entry, theme).app)
-        if (!themeHistory.includes(policy.version)) themeHistory.push(policy.version)
+        themeHistory.push(policy.version)
         config.apps = apps
         config.launcher = {
           ...current,
@@ -394,8 +412,8 @@ export class AppStore {
     })
   }
 
-  static async linkedLaunches(): Promise<LinkedLaunch[]> {
-    return (await this.load()).linkedLaunches ?? []
+  static linkedLaunches(): Promise<LinkedLaunch[]> {
+    return this.snapshot(config => config.linkedLaunches ?? [])
   }
 
   static reorderLinkedLaunches(ids: string[]): Promise<LinkedLaunch[]> {

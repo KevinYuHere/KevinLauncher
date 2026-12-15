@@ -1,5 +1,15 @@
-import { promises as fs } from 'fs'
+import { promises as fs, type Stats } from 'fs'
 import { basename, dirname, isAbsolute, join, normalize, parse, resolve } from 'path'
+
+/** Missing is the only benign failure. Keep permissions and non-directory errors visible. */
+export async function lstatOrNull(path: string): Promise<Stats | null> {
+  try {
+    return await fs.lstat(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
 
 export function isFileSystemRoot(dir: string): boolean {
   // Node's parser treats the extended UNC prefix as a device, not a share.
@@ -28,10 +38,7 @@ export async function createSiblingWorkspace(target: string, prefix: string): Pr
   // Windows rejects mkdir on a volume root even with recursive enabled.
   // mkdtemp still reports genuine errors writing there.
   if (!isFileSystemRoot(parent)) {
-    const existing = await fs.lstat(parent).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-      return null
-    })
+    const existing = await lstatOrNull(parent)
     if (!existing) await fs.mkdir(parent, { recursive: true })
     else if (!existing.isDirectory()) throw new Error('暂存区的父路径必须是实体目录：' + parent)
   }

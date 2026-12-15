@@ -1,5 +1,6 @@
 import { app, dialog, nativeImage } from 'electron'
 import { handleIpc } from './access'
+import { changeApp } from './changeApp'
 import { randomUUID } from 'crypto'
 import { copyFile } from 'fs/promises'
 import { basename, dirname, join } from 'path'
@@ -49,13 +50,6 @@ import { extractAccent } from '../services/theme'
 import { log } from '../services/logger'
 import { broadcast, notifyAppsChanged } from './context'
 import { decodeDataUrl, errorText, getDesktopWallpaper } from './util'
-
-
-async function changeApp(appId: string, change: (entry: AppEntry) => void | Promise<void>): Promise<AppEntry> {
-  const entry = await AppStore.mutateApp(appId, change)
-  notifyAppsChanged()
-  return entry
-}
 
 function readIconData(dataUrl: string): Buffer {
   const image = nativeImage.createFromBuffer(decodeDataUrl(dataUrl))

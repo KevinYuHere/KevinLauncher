@@ -23,7 +23,7 @@ vi.mock('electron', () => ({
 vi.mock('../src/main/ipc/access', () => ({
   handleIpc: (channel: string, handler: (...args: unknown[]) => unknown) => mocks.handlers.set(channel, handler)
 }))
-vi.mock('../src/main/services/appStore', () => ({ AppStore: { load: mocks.load } }))
+vi.mock('../src/main/services/appStore', () => ({ AppStore: { findApp: mocks.load } }))
 vi.mock('../src/main/services/appVersion', () => ({ currentAppVersion: () => '3.0.0' }))
 vi.mock('../src/main/services/buildIdentity', () => ({ trialBuild: false }))
 vi.mock('../src/main/ipc/context', () => ({
@@ -113,7 +113,7 @@ const call = async (channel: string, ...args: unknown[]): Promise<unknown> =>
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.handlers.clear()
-  mocks.load.mockResolvedValue({ apps: Object.values(entries) })
+  mocks.load.mockImplementation(async id => Object.values(entries).find(entry => entry.id === id))
   mocks.getHoYo.mockResolvedValue(info('petitplanet'))
   mocks.getNative.mockImplementation(async (entry: AppEntry) => info(entry.addonId as AddonId))
   mocks.getArknights.mockResolvedValue(info('arknights'))

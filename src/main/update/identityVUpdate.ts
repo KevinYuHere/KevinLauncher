@@ -1,3 +1,4 @@
+import { numberHeader } from '../services/httpHeaders'
 import { promises as fs } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { shell } from 'electron'
@@ -681,12 +682,6 @@ async function requestAsset(url: string, start: number, signal: AbortSignal): Pr
   throw new FatalDownloadError('安装包下载重定向次数过多')
 }
 
-function headerNumber(value: string | null): number | null {
-  if (!value || !/^\d+$/.test(value)) return null
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) ? parsed : null
-}
-
 async function readChunk(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   signal: AbortSignal
@@ -743,17 +738,17 @@ async function downloadToPart(
   }
   if (response.status === 206) {
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '')
-    const first = range ? headerNumber(range[1]) : null
-    const last = range ? headerNumber(range[2]) : null
-    const full = range ? headerNumber(range[3]) : null
-    const length = headerNumber(response.headers.get('content-length'))
+    const first = range ? numberHeader(range[1]) : null
+    const last = range ? numberHeader(range[2]) : null
+    const full = range ? numberHeader(range[3]) : null
+    const length = numberHeader(response.headers.get('content-length'))
     if (first !== start || last === null || full !== size || last < first || last >= full ||
         (length !== null && length !== last - first + 1)) {
       await response.body?.cancel().catch(() => undefined)
       throw new ResetDownloadError('下载服务器返回了无效的分段范围')
     }
   } else if (response.status === 200) {
-    const length = headerNumber(response.headers.get('content-length'))
+    const length = numberHeader(response.headers.get('content-length'))
     if (length !== null && length !== size) {
       await response.body?.cancel().catch(() => undefined)
       throw new FatalDownloadError('安装包下载长度与发行信息不符')

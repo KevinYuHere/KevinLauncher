@@ -3,6 +3,7 @@ import { extname, join } from 'node:path'
 import type { GalleryItem } from '@shared/types'
 
 export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif'])
+export const GALLERY_LIMIT = 3000
 const MAX_DEPTH = 6
 const STAT_BATCH = 32
 
@@ -10,7 +11,7 @@ function newestFirst(a: GalleryItem, b: GalleryItem): number {
   return b.mtimeMs - a.mtimeMs || a.path.localeCompare(b.path)
 }
 
-export async function collectGalleryImages(directory: string, limit = 3000): Promise<GalleryItem[]> {
+export async function collectGalleryImages(directory: string, limit = GALLERY_LIMIT): Promise<GalleryItem[]> {
   let latest: GalleryItem[] = []
   let batch: Promise<GalleryItem | null>[] = []
   const flush = async (): Promise<void> => {

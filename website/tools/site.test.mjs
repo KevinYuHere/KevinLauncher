@@ -3,12 +3,41 @@ import { readFile, readdir, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { bindCopy } from '../assets/copy.mjs'
 import { checkCreatorManifest } from '../assets/manifest-preflight.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const site = join(root, '_site')
 const json = async file => JSON.parse(await readFile(file, 'utf8'))
 const downloads = join(site, 'assets', 'downloads')
+
+test('repeated clipboard actions restart feedback and restore the original button label', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const button = { textContent: '复制代码' }
+  const written = []
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    async writeText(text) {
+      if (written.length) throw new Error('denied')
+      written.push(text)
+    }
+  } })
+  t.after(() => {
+    if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor)
+    else delete navigator.clipboard
+  })
+  bindCopy(button, 'sample')
+  await button.onclick()
+  assert.deepEqual(written, ['sample'])
+  assert.equal(button.textContent, '已复制')
+  t.mock.timers.tick(1000)
+  await button.onclick()
+  t.mock.timers.tick(600)
+  assert.equal(button.textContent, '请手动选中复制')
+  assert.equal(button.disabled, false)
+  t.mock.timers.tick(1000)
+  assert.equal(button.textContent, '复制代码')
+})
 
 test('page navigation, fragments and assets resolve under the GitHub Pages project path', async () => {
   const base = new URL('https://example.test/KevinLauncher/')

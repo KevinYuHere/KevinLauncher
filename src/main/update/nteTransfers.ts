@@ -1,3 +1,4 @@
+import { lstatOrNull } from '../services/directoryPath'
 /**
  * NTE pre-download/update transfer planning and execution.
  *
@@ -153,15 +154,6 @@ function assertIdentity(identity: NteContentIdentity, what: string): void {
   if (!identity || !/^[a-f0-9]{32}$/i.test(identity.md5) ||
       !Number.isSafeInteger(identity.size) || identity.size < 0) {
     fail(`NTE ${what}身份无效`)
-  }
-}
-
-async function lstatOrNull(path: string): Promise<Stats | null> {
-  try {
-    return await fs.lstat(path)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
   }
 }
 

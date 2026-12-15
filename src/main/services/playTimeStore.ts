@@ -69,18 +69,24 @@ export class PlayTimeStore {
     this.sessions = data.sessions
     this.totals.clear()
     this.weeks.clear()
-    for (const session of this.sessions) this.totals.set(session.appId,(this.totals.get(session.appId) ?? 0)+session.durationSec)
-    this.seen = new Set(this.sessions.map(sessionKey))
+    this.seen.clear()
+    for (const session of this.sessions) this.indexSession(session, sessionKey(session))
     this.saveBlocked = !writable
     this.loaded = true
   }
 
+  private indexSession(record: PlaySessionRecord, key: string): void {
+    this.seen.add(key)
+    this.totals.set(record.appId, this.totalForApp(record.appId) + record.durationSec)
+  }
+
   async addSession(record: PlaySessionRecord): Promise<void> {
     await this.load()
-    if (!Number.isFinite(record.durationSec) || record.durationSec < 1 || this.seen.has(sessionKey(record))) return
-    this.seen.add(sessionKey(record))
+    if (!Number.isFinite(record.durationSec) || record.durationSec < 1) return
+    const key = sessionKey(record)
+    if (this.seen.has(key)) return
     this.sessions.push({ ...record })
-    this.totals.set(record.appId,(this.totals.get(record.appId) ?? 0)+record.durationSec)
+    this.indexSession(record, key)
     this.weeks.delete(record.appId)
     this.revision += 1
     this.scheduleSave()
@@ -91,8 +97,6 @@ export class PlayTimeStore {
     await this.loading
     await this.flush()
     this.loaded = false
-    this.sessions = []
-    this.seen.clear()
     await this.load()
   }
 
@@ -124,7 +128,9 @@ export class PlayTimeStore {
   }
 
   totalsMap(): Record<string, number> {
-    return Object.assign(Object.create(null),Object.fromEntries(this.totals))
+    const result: Record<string, number> = Object.create(null)
+    for (const [id, total] of this.totals) result[id] = total
+    return result
   }
 
   summary(appId: string, days = 14): PlayTimeTotals {

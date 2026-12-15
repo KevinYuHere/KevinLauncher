@@ -15,6 +15,8 @@ const delay = ms => new Promise(r=>setTimeout(r,ms))
 async function fixture() {
   // Use the production registry, IPC guards, state writer and floating window factory.
   const source = await build({stdin:{contents:[
+    "export {AppStore} from './src/main/services/appStore'",
+    "export {normalizeLauncherConfig} from './src/main/services/configValidation'",
     "export {registerThemeModulesIpc} from './src/main/ipc/themeModules'",
     "export {registerThemeIpc} from './src/main/ipc/appearance'",
     "export {readThemeArchive} from './src/main/services/settingsBackupArchive'",
@@ -55,9 +57,11 @@ async function verify() {
   let chosenArchive=path.join(temporary,'work.kltheme')
   dialog.showSaveDialog=async()=>({canceled:false,filePath:chosenArchive})
   dialog.showOpenDialog=async()=>({canceled:false,filePaths:[chosenArchive]})
-  const entry={id:'demo',name:'演示',launchMethods:[],linkedLaunchIds:[],wallpapers:[],wallpaperIndex:0,
-    wallpaperSettings:{},monitorProcessNames:[],environmentVariables:{},homeModules:{}}
-  const replies={'apps:list':[entry],'addons:list':[],'ui:getPrefs':{},
+  // The renderer and the real module IPC must operate on the same temporary app.
+  const entry=api.normalizeLauncherConfig({apps:[{id:'demo',name:'演示'}]}).apps[0]
+  await api.AppStore.mutate(config=>{config.apps.push(entry)})
+  const replies={'apps:list':[entry],
+    'boot:discoveryStatus':{active:false,phase:'inactive'},'upgrade:migrationStatus':null,'addons:list':[],'ui:getPrefs':{},
     'runtime:list':[],'linked:list':[],'playtime:totals':{},'fonts:list':[],'app:version':'3.0.0','app:ready':null,
     'app:upgradeFeatures':null,'wallpaper:desktop':null,'launcher:getSettings':{themeAreas:{},themeLocks:{}},
     'dataDir:get':{},'housekeeping:usage':{},'appUpdate:status':{},'appUpdate:state':{phase:'idle'},
