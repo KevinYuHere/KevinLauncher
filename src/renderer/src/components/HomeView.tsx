@@ -259,6 +259,8 @@ export default function HomeView({
   const extracting = status?.phase === 'extracting'
   const paused = status?.phase === 'paused'
   const progress = status?.progress ?? 0
+  const stagePercent = Math.floor(progress * 100)
+  const localStep = checking || (extracting && !status?.totalBytes)
   const preActive = (active || paused) && status?.mode === 'preDownload'
   const mainActive = (active || paused) && status?.mode === 'update'
   const preDone = status?.phase === 'done' && status?.mode === 'preDownload'
@@ -614,10 +616,10 @@ export default function HomeView({
             ? (status?.message ?? '正在应用更新…')
             : `${Math.floor(progress * 100)}% · ${formatSpeed(speed)}`}
       </div>
-      {checking ? (
+      {localStep ? (
         <div className="dl-pop-row">
-          <span>本地检查</span>
-          <span>{Math.floor(progress * 100)}%</span>
+          <span>{checking ? '本地检查' : '本地安装'}</span>
+          <span>{progress ? `${stagePercent}%` : '处理中…'}</span>
         </div>
       ) : (
         <div className="dl-pop-row">
@@ -663,7 +665,9 @@ export default function HomeView({
     launchTone = 'stop'
     launchClick = onStop
   } else if (!identityV && mainActive) {
-    launchLabel = paused ? '已暂停' : checking ? '检查中…' : `${Math.floor(progress * 100)}%`
+    launchLabel = paused ? '已暂停'
+      : checking ? (status?.mainProgress === 1 && progress ? `校验 ${stagePercent}%` : '检查中…')
+        : extracting && !progress ? '安装中…' : `${stagePercent}%`
     launchTone = 'update'
     launchProgress = progress
     launchRing = 'update'

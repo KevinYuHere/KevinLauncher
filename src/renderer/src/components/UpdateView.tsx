@@ -128,7 +128,10 @@ export default function UpdateView({
     preAvailable || updateActionAvailable || preActive || mainActive || failed || done
   const idvSource = defaultLaunchMethod(entry)?.targetPath.trim() || ''
   const idvActionLabel = identityVUpdateLabel(info)
-  const percent = Math.round((status.progress || 0) * 100)
+  const percent = Math.floor(status.progress * 100)
+  const secondary = running && status.mainProgress !== undefined
+  const mainPercent = secondary ? (status.mainProgress ?? 0) * 100 : percent
+  const pending = running && status.progress === 0 && !status.totalBytes && (secondary || extracting || status.phase === 'downloading')
   const remaining =
     speed > 0 && status.totalBytes > 0 ? (status.totalBytes - status.downloadedBytes) / speed : null
   const rawInfoNotice = info?.message?.trim()
@@ -330,16 +333,18 @@ export default function UpdateView({
                   <div className="dl-row">
                     <Ring value={status.progress} />
                     <div className="dl-row-info">
-                      <div className="dl-row-percent">{running ? `${percent}%` : '已暂停'}</div>
+                      <div className="dl-row-percent">{running ? pending ? '处理中…' : `${percent}%` : '已暂停'}</div>
                       <div className="dl-row-sub">
-                        {running
+                        {secondary && (checking || extracting)
+                          ? status.mainProgress ? '游戏主体已处理完成' : '正在准备游戏资源…'
+                          : running
                           ? checking
                             ? (status.message ?? '正在检查本地游戏文件…')
                             : extracting
                               ? (status.message ?? (identityV ? '正在准备安装包…' : '正在应用更新…'))
-                              : formatSpeed(speed)
+                              : status.totalBytes > 0 ? formatSpeed(speed) : (status.message ?? '正在处理游戏资源…')
                           : '已暂停，可点上方按钮继续'}
-                        {!checking && (
+                        {!checking && status.totalBytes > 0 && (
                           <>
                             {' '}· {formatBytes(status.downloadedBytes)} / {formatBytes(status.totalBytes)}
                           </>
@@ -356,10 +361,28 @@ export default function UpdateView({
                         : ''}
                     </div>
                   </div>
+                  {secondary && (
+                    <div className="update-progress-meta">
+                      <span>{status.mode === 'preDownload' ? '预下载主体' : '游戏主体'}</span>
+                      <span>{mainPercent}%</span>
+                    </div>
+                  )}
                   <div className="progress" role="progressbar" aria-label="更新任务进度"
-                    aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-                    <div className="progress-fill" style={{ width: `${percent}%` }} />
+                    aria-valuemin={0} aria-valuemax={100} aria-valuenow={pending && !secondary ? undefined : mainPercent}>
+                    <div className={pending && !secondary ? 'progress-fill setup-bar-indeterminate' : 'progress-fill'}
+                      style={pending && !secondary ? undefined : { width: `${mainPercent}%` }} />
                   </div>
+                  {secondary && <>
+                    <div className="update-progress-meta">
+                      <span>{status.message}</span>
+                      {!pending && <span>{percent}%</span>}
+                    </div>
+                    <div className="progress" role="progressbar" aria-label={status.message}
+                      aria-valuemin={0} aria-valuemax={100} aria-valuenow={pending ? undefined : percent}>
+                      <div className={pending ? 'progress-fill setup-bar-indeterminate' : 'progress-fill'}
+                        style={pending ? undefined : { width: `${percent}%` }} />
+                    </div>
+                  </>}
                   <div className="update-progress-meta">
                     <span>
                       {checking
@@ -368,7 +391,7 @@ export default function UpdateView({
                           ? (identityV
                             ? '正在准备并打开安装程序，请勿关闭启动器。'
                             : '正在写入游戏文件，请勿关闭启动器。')
-                          : status.message}
+                          : secondary ? undefined : status.message}
                     </span>
                   </div>
                 </div>

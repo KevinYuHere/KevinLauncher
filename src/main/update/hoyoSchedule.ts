@@ -41,10 +41,25 @@ export function resourceProgress(total: number, report: (done: number, total: nu
   }
 }
 
-export interface HoYoStepContext {
+export type HoYoPhase = 'checking' | 'downloading' | 'extracting'
+export interface HoYoActivity {
+  progress(done: number, total: number, fraction?: number): void
+  phase(message: string, phase: HoYoPhase, mainProgress?: 0 | 1): void
+}
+export interface HoYoStepContext extends HoYoActivity {
   signal: AbortSignal
-  progress(done: number, total: number): void
-  phase(message: string, extracting?: boolean): void
+}
+
+/** Weight completed work by file size, independently of bytes transferred. */
+export function localWork(activity: HoYoActivity | undefined, message: string, total: number,
+  mainProgress: 0 | 1
+): (size: number) => void {
+  let done = 0
+  activity?.phase(message, 'checking', mainProgress)
+  return size => {
+    done += size
+    activity?.progress(done, total)
+  }
 }
 export type HoYoStep = (context: HoYoStepContext) => Promise<void>
 

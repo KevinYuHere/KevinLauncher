@@ -2,7 +2,7 @@ import { HardLinkService } from '../services/hardLinkService'
 import { getSophonBuild } from './sophon'
 import { getSophonPlan } from './sophonPlan'
 import { getScenario, selectionFiles } from './hoyoFiles'
-import { HoYoSteps, type HoYoStep } from './hoyoSchedule'
+import { HoYoSteps, type HoYoActivity, type HoYoStep } from './hoyoSchedule'
 import { HoYoWorker, type SophonSetup } from './hoyoWorker'
 import { audioEnumNames, detectAudioLanguages, downloadMode, GAME_IDS, getGameBranches, getGameConfig,
   getHoYoPackages, requireGameInfo, selectPackageFiles, type HoYoGame } from './hoyoplay'
@@ -16,7 +16,7 @@ import type { UpdateMode } from '@shared/types'
 
 export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMode, paths: {
   worker: string; hpatchz: string; userData: string; launcherVersion: string
-}, signal: AbortSignal): Promise<HoYoSteps> {
+}, signal: AbortSignal, activity: HoYoActivity = { phase() {}, progress() {} }): Promise<HoYoSteps> {
   const ini = await validateHoYoInstall(dir, game)
   const local = ini.get('game_version')!
   await requireGameInfo(game, signal)
@@ -61,7 +61,7 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
         const setup: SophonSetup = { dir, gameId: GAME_IDS[game], userData: paths.userData, launcherVersion: paths.launcherVersion,
           plan, version: local, predownload, hpatchz: paths.hpatchz, blacklist, work,
           cacheTarget: gameWorkKey(game, local, version, 'sophon-cache') }
-        await worker.run({ type: 'prepare', setup }, { signal, progress() {}, phase() {} })
+        await worker.run({ type: 'prepare', setup }, { signal, ...activity })
       }
       const [chunk, extra] = await Promise.allSettled([prepareChunks(), prepareExtra()])
       if (chunk.status === 'rejected') throw chunk.reason
@@ -71,7 +71,7 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
         await worker!.run({ type: 'update' }, ctx)
       })
       if (!predownload) steps.push(async ctx => {
-        ctx.phase('正在校验更新文件…')
+        ctx.phase('正在校验更新文件…', 'checking', 1)
         await moveCachedResources(dir, config, ctx.signal)
         await worker!.run({ type: 'verify' }, ctx)
       })
@@ -94,22 +94,24 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
       steps.push(async ctx => {
         const checkedFiles = await verification?.load(ctx.signal)
         if (!predownload) await moveCachedResources(dir, config, ctx.signal)
+        ctx.phase(predownload ? '正在预下载…' : '正在下载游戏更新…', 'downloading')
         await downloadPackages(dir, files, ctx.signal, ctx.progress, work)
         if (checkedFiles) {
-          ctx.phase('正在解压并应用游戏更新…', true)
+          ctx.phase('正在解压并应用游戏更新…', 'extracting', 1)
           links ??= new HardLinkService(paths.userData, GAME_IDS[game])
           await applyPackages(dir, files, paths.hpatchz, ctx.signal, links, work, checkedFiles)
         }
       })
       if (verification) steps.push(async ctx => {
         const checkedFiles = await verification.load(ctx.signal)
-        ctx.phase('正在校验更新文件…')
+        ctx.phase('正在校验更新文件…', 'checking', 1)
         await moveCachedResources(dir, config, ctx.signal)
-        await verifyUpdatedPackages(dir, checkedFiles, ctx.signal, ctx.progress, work)
+        await verifyUpdatedPackages(dir, checkedFiles, ctx.signal, ctx.progress, work, ctx)
       })
       if (extra.value) steps.push(...componentSteps(dir, ini, extra.value, work))
     }
     steps.push(async ctx => {
+      ctx.phase('正在保存游戏版本…', 'checking', 1)
       if (predownload) ini.set('predownload', [local, version, audioEnumNames(audio)].join(','))
       else { ini.set('game_version', version); ini.delete('predownload') }
       ctx.signal.throwIfAborted()

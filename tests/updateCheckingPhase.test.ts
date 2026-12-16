@@ -157,6 +157,24 @@ afterEach(() => {
 })
 
 describe('checking update phase', () => {
+  it('separates preparation, verification and component transfers from the game bar', () => {
+    installDom()
+    const preparing = renderUpdate(status('checking', { mainProgress: 0, progress: 0, message: '正在准备更新清单…' }))
+    expect(preparing.match(/role="progressbar"/g)).toHaveLength(2)
+    expect(preparing).toContain('setup-bar-indeterminate')
+    const verifying = status('checking', { mainProgress: 1, progress: 0.428, message: '正在校验更新文件…' })
+    const current = renderUpdate(verifying)
+    expect(current.match(/role="progressbar"/g)).toHaveLength(2)
+    expect(current).toContain('aria-valuenow="100"')
+    expect(current).toContain('aria-valuenow="42"')
+    expect(startButtonText(renderHome(verifying))).toContain('校验 42%')
+    expect(current).not.toContain('0 B / 0 B')
+    const extra = renderUpdate(status('downloading', { mainProgress: 1, progress: 0.12, message: '正在下载游戏附加资源…' }))
+    expect(extra).toContain('正在下载游戏附加资源…')
+    expect(extra).toContain('aria-valuenow="100"')
+    expect(extra).toContain('aria-valuenow="12"')
+  })
+
   it('is an active home phase with the same pause control and no download speed/ETA', () => {
     installDom()
     const html = renderHome(status('checking', { progress: 0.35 }))

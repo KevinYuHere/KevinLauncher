@@ -22,6 +22,30 @@ function deferred() {
 }
 
 describe('HoYo game task ownership', () => {
+  it.each(['genshin', 'starrail', 'zzz', 'petitplanet'] as const)('clears completed counters across %s stages', async game => {
+    const manager = new UpdateManager()
+    const current = () => manager.status(game)
+    const prepare = vi.spyOn(jobs, 'prepareHoYoJob').mockResolvedValue(new HoYoSteps([async ctx => {
+      expect(current()).toMatchObject({ phase: 'checking', mainProgress: 0 })
+      ctx.phase('正在应用游戏补丁…', 'extracting')
+      ctx.progress(42, 42)
+      expect(current()).toMatchObject({ phase: 'extracting', progress: 1, downloadedBytes: 0, totalBytes: 0 })
+      ctx.phase('正在校验更新文件…', 'checking', 1)
+      expect(current()).toMatchObject({ phase: 'checking', progress: 0, mainProgress: 1 })
+      ctx.progress(1, 4)
+      expect(current()).toMatchObject({ progress: 0.25, downloadedBytes: 0, totalBytes: 0 })
+      ctx.phase('正在下载游戏附加资源…', 'downloading', 1)
+      ctx.progress(3, 6)
+      expect(current()).toMatchObject({ progress: 0.5, mainProgress: 1, downloadedBytes: 3, totalBytes: 6 })
+      ctx.phase('正在安装游戏附加资源…', 'extracting', 1)
+      expect(current()).toMatchObject({ progress: 0, mainProgress: 1, downloadedBytes: 0, totalBytes: 0 })
+    }], async () => {}))
+    try {
+      await manager.start(game, 'update', game, 'D:/game')
+      expect(current()).toMatchObject({ phase: 'done', mainProgress: undefined })
+    } finally { prepare.mockRestore() }
+  })
+
   it('does not admit updates during shutdown but accepts a new task when a failed flush keeps the app open', async () => {
     const manager = new UpdateManager()
     const prepare = vi.spyOn(jobs, 'prepareHoYoJob').mockResolvedValue(new HoYoSteps([], async () => {}))
@@ -74,7 +98,7 @@ describe('HoYo game task ownership', () => {
     await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
     const second = manager.start('second', 'preDownload', 'genshin', 'd:/GAME')
     await vi.waitFor(() => expect(manager.status('second')).toMatchObject({
-      appId: 'second', phase: 'downloading', taskId: manager.status('first').taskId
+      appId: 'second', phase: 'checking', mainProgress: 0, taskId: manager.status('first').taskId
     }))
     expect(run).toHaveBeenCalledOnce()
     done.resolve()
@@ -95,7 +119,7 @@ describe('HoYo game task ownership', () => {
       }).mockResolvedValueOnce(undefined)
     const first = manager.start('first', 'update', 'genshin', 'D:/game')
     const second = manager.start('second', 'update', 'genshin', 'D:/game')
-    await vi.waitFor(() => expect(manager.status('second').phase).toBe('downloading'))
+    await vi.waitFor(() => expect(manager.status('second').phase).toBe('checking'))
     manager.cancel('second')
     hold.resolve()
     await Promise.all([first, second])

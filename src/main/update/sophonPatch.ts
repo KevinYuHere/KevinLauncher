@@ -10,7 +10,7 @@ import { cacheHoYoResource } from './hoyoResourceCache'
 import type { RecordSophonCache } from './sophonCacheOwnership'
 import { md5File } from '../services/hash'
 import { allowGameFileWrite } from '../services/writableGameFile'
-import { requireDiskSpace } from '../services/diskSpace'
+import { stagedWrites } from '../services/diskSpace'
 import { runTaskProcess } from '../services/taskProcess'
 import { temporaryGameFile } from './hoyoTemp'
 import { hpatchzArgs } from './hoyoPatchArgs'
@@ -248,7 +248,7 @@ async function fileMatches(path: string, size: number, md5: string, signal?: Abo
     const stat = await fs.stat(path)
     if (!stat.isFile() || stat.size !== size) return false
     if (!md5) return !requireMd5
-    const actual = await md5File(path, signal)
+    const actual = await md5File(path, signal, size)
     signal?.throwIfAborted()
     return actual === md5.toLowerCase()
   } catch (error) {
@@ -730,7 +730,8 @@ function rangeKey(name: string, offset: number, length: number): string {
   return resourceKey(name) + '\0' + offset + '\0' + length
 }
 
-export async function collectPatchFiles(build: PatchBuild, version: string, blacklist: string[], signal: AbortSignal) {
+export async function collectPatchFiles(build: PatchBuild, version: string, blacklist: string[], signal: AbortSignal,
+  onManifest?: () => void) {
   const tasks: PatchTask[] = []
   const deletes: string[] = []
   await forEachResource(build.categories, signal, async (category, token) => {
@@ -750,6 +751,7 @@ export async function collectPatchFiles(build: PatchBuild, version: string, blac
     }
     const removed = manifest.unusedAssets.find(item => item.versionTag === version)
     for (const file of removed?.files ?? []) deletes.push(file.fileName)
+    onManifest?.()
   }, false)
   return { tasks, deletes }
 }
@@ -787,8 +789,7 @@ async function trustedTemporaryPrefix(dir: string, work: string, group: PatchGro
 
 /**
  * Estimate the bytes this patch would transfer, without writing anything to the
- * game directory. Predownload needs whole diff files (one per blob, and only
- * when at least one target served by that blob is not locally verified).
+ * game directory. Predownload needs one whole diff file per unique blob.
  * A normal update needs just the ranges for missing targets, reusing complete
  * ldiff files and private/public resume prefixes.
  *
@@ -813,11 +814,7 @@ export async function estimatePatchTransfer(build: PatchBuild, version: string, 
   for (const group of groups) {
     signal.throwIfAborted()
     if (predownload) {
-      let needed = false
-      for (const task of group.tasks) {
-        if (await targetNeeded(verifier, task)) { needed = true; break }
-      }
-      if (needed && !await verifier.blob(group)) {
+      if (!await verifier.blob(group)) {
         bytes += group.size - (work ? await trustedTemporaryPrefix(dir, work, group, signal) : 0)
       }
       continue
@@ -938,50 +935,21 @@ export async function runSophonPatch(build: PatchBuild, version: string, dir: st
   const { groups, byTask } = groupPatchTasks(tasks)
   const workspace = createPatchWorkspace(dir, checked)
   const verifier = new PatchVerifier(dir, signal, workspace)
-  const cache = join(dir, LDIFF)
+  const withSpace = stagedWrites(dir, !!checked)
 
   try {
     if (predownload) {
-      const needed: { group: PatchGroup; complete: boolean }[] = []
-      for (const group of groups) {
-        signal.throwIfAborted()
-        let wanted = false
-        for (const task of group.tasks) {
-          if (await targetNeeded(verifier, task)) { wanted = true; break }
-        }
-        if (!wanted) continue
-        needed.push({ group, complete: await verifier.blob(group) })
-      }
-      const total = needed.reduce((sum, item) => sum + item.group.size, 0)
-      if (checked) {
-        let required = 0
-        for (const { group, complete } of needed) {
-          if (complete) continue
-          const trusted = await trustedTemporaryPrefix(dir, checked, group, signal)
-          required += group.size - trusted
-        }
-        await requireDiskSpace([{ path: cache, bytes: required }])
-      }
+      // The patch manifest selects archives, independently of the state of
+      // installed game files. Each unique archive is checked by its own job.
+      const total = groups.reduce((sum, group) => sum + group.size, 0)
       const report = resourceProgress(total, progress)
-      await forEachResource(needed, signal, async ({ group, complete }, token) => {
-        const path = blobPath(dir, group.name)
+      await forEachResource(groups, signal, async (group, token) => {
         if (!finished.has(group.name)) {
-          if (complete) {
-            void links?.insert(path, group.size, group.md5)
-            await recordCache?.(path, false)
-          } else {
-            // A digest-less cache entry can only be matched by size. That is not
-            // evidence of reuse, so force a fresh verified download instead.
-            if (!group.md5) {
-              await requirePlainGamePath(dir, path)
-              await allowGameFileWrite(path)
-              await fs.rm(path, { force: true })
-            }
-            const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
-            const published = await cacheHoYoResource(dir, path, url, group.size, group.md5,
-              links, token, n => report(group.name, n), checked)
-            await recordCache?.(path, published)
-          }
+          const path = blobPath(dir, group.name)
+          const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
+          const published = await cacheHoYoResource(dir, path, url, group.size, group.md5,
+            links, token, n => report(group.name, n), checked, undefined, withSpace)
+          await recordCache?.(path, published)
           finished.add(group.name)
         }
         report(group.name, group.size)
@@ -1010,13 +978,9 @@ export async function runSophonPatch(build: PatchBuild, version: string, dir: st
       sourceCandidates.delete(key)
     }
 
-    const writers = new Set<string>()
-    for (const task of tasks) {
-      signal.throwIfAborted()
-      if (finished.has(task.asset.assetName)) continue
-      if (!await targetNeeded(verifier, task)) continue
-      writers.add(targetKey(task))
-    }
+    // Plan dependencies from the manifest. Content checks belong to each
+    // parallel patch task, after its hard-link attempt, never to a full scan.
+    const writers = new Set(tasks.filter(task => !finished.has(task.asset.assetName)).map(targetKey))
 
     const donorTasks = new Map<string, PatchTask[]>()
     for (const task of tasks) {
@@ -1025,32 +989,6 @@ export async function runSophonPatch(build: PatchBuild, version: string, dir: st
       const list = donorTasks.get(key) ?? []
       list.push(task)
       donorTasks.set(key, list)
-    }
-
-    if (checked) {
-      let targetBytes = 0
-      let sliceBytes = 0
-      let donorBytes = 0
-      const countedRanges = new Set<string>()
-      const countedDonors = new Set<string>()
-      for (const task of tasks) {
-        signal.throwIfAborted()
-        if (finished.has(task.asset.assetName)) continue
-        if (!await targetNeeded(verifier, task)) continue
-        if (!await sourceReady(verifier, task)) continue
-        targetBytes += task.asset.size
-        const range = rangeKey(task.chunk.patchName, task.chunk.patchOffset, task.chunk.patchLength)
-        if (!countedRanges.has(range)) {
-          countedRanges.add(range)
-          sliceBytes += task.chunk.patchLength
-        }
-        const key = sourceKey(task)
-        if (key && donorTasks.has(key) && !countedDonors.has(key)) {
-          countedDonors.add(key)
-          donorBytes += task.chunk.originalFileLength
-        }
-      }
-      await requireDiskSpace([{ path: dir, bytes: targetBytes + donorBytes }, { path: cache, bytes: sliceBytes }])
     }
 
     // If a target overwrites a file that another task still needs as its patch
@@ -1071,11 +1009,12 @@ export async function runSophonPatch(build: PatchBuild, version: string, dir: st
         }
         const sourcePath = gamePath(dir, resourcePath(task.chunk.originalFileName))
         const path = workspace.donor(key)
+        const donorBytes = task.chunk.originalFileLength
         try {
           await requirePlainGamePath(dir, sourcePath)
           await fs.mkdir(dirname(path), { recursive: true })
           await fs.rm(path, { force: true })
-          await fs.copyFile(sourcePath, path)
+          await withSpace(donorBytes, () => fs.copyFile(sourcePath, path))
           if (!await fileMatches(path, task.chunk.originalFileLength, task.chunk.originalFileMd5, signal)) {
             await fs.rm(path, { force: true })
             unsafeDonors.add(key)
@@ -1122,10 +1061,10 @@ export async function runSophonPatch(build: PatchBuild, version: string, dir: st
             if (!base.ready) {
               markFailed(task)
             } else {
-              done = await applyPatchTask({
+              done = await withSpace(asset.size + chunk.patchLength, () => applyPatchTask({
                 dir, workspace, slices, hpatchz, group, task, source: base.path, signal: token,
                 count: bytes => count(asset.assetName, bytes)
-              })
+              }))
             }
           }
           if (done) {

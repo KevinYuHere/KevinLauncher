@@ -60,7 +60,8 @@ const STABLE_LIGHT_UPDATES = Object.freeze({
   '3.1.2': Object.freeze({ fromVersion: '3.1.1', critical: true }),
   '3.1.3': Object.freeze({ fromVersion: '3.1.2', critical: true }),
   '3.1.4': Object.freeze({ fromVersion: '3.1.3', critical: true }),
-  '3.1.5': Object.freeze({ fromVersion: '3.1.4', critical: true })
+  '3.1.5': Object.freeze({ fromVersion: '3.1.4', critical: true }),
+  '3.1.6': Object.freeze({ fromVersion: '3.1.5', critical: true })
 })
 // The published 3.1.x host chain. The canonical release checkout hashes Windows
 // text as CRLF (0885); the measured LF equivalent is the only alternate 3.1.2+

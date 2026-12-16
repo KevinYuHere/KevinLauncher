@@ -713,6 +713,8 @@ export interface UpdateStatus {
   taskId?: string
   phase: UpdatePhase
   progress: number
+  /** Keep the main bar at its boundary while a separate step reports its own progress. */
+  mainProgress?: 0 | 1
   downloadedBytes: number
   totalBytes: number
   /** Which kind of job this is, so the home UI can pick the right control. */

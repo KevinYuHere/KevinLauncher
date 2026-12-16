@@ -14,7 +14,7 @@ import { requireDiskSpace } from '../services/diskSpace'
 import type { HoYoGame } from './hoyoplay'
 import { prepareHoYoJob } from './hoyoJob'
 import { HoYoWorkerStopped } from './hoyoWorker'
-import type { HoYoSteps } from './hoyoSchedule'
+import type { HoYoPhase, HoYoSteps } from './hoyoSchedule'
 import { withHoYoNetwork } from './hoyoNetwork'
 import { currentAppVersion } from '../services/appVersion'
 import { trialBuild } from '@shared/buildIdentity'
@@ -200,15 +200,17 @@ export class UpdateManager {
     }
 
     const controller = new AbortController()
+    const preparing = isHoYoUpdateAddon(game)
     const status: UpdateStatus = {
       appId,
       taskId: randomUUID(),
-      phase: 'downloading',
+      phase: preparing ? 'checking' : 'downloading',
+      mainProgress: preparing ? 0 : undefined,
       progress: 0,
       downloadedBytes: 0,
       totalBytes: 0,
       mode,
-      message: mode === 'preDownload' ? '正在预下载…' : '正在下载更新…'
+      message: preparing ? '正在准备更新清单…' : mode === 'preDownload' ? '正在预下载…' : '正在下载更新…'
     }
     const job: Job = { controller, status, lastProgressEmit: 0, installation: { game, directory } }
     for (const [otherId, previous] of this.jobs) {
@@ -238,6 +240,7 @@ export class UpdateManager {
       }
       this.clearProgressTimer(job)
       status.phase = 'done'
+      status.mainProgress = undefined
       status.progress = 1
       this.emit(status)
     } catch (error) {
@@ -425,14 +428,18 @@ export class UpdateManager {
     const userData = app.getPath('userData')
     const launcherVersion = currentAppVersion()
     const { signal } = controller
-    const progress = (done: number, total: number): void => {
-      status.downloadedBytes = done
-      status.totalBytes = total
-      status.progress = total > 0 ? Math.min(1, done / total) : 0
+    const progress = (done: number, total: number, fraction?: number): void => {
+      if (status.phase === 'downloading') {
+        status.downloadedBytes = done
+        status.totalBytes = total
+      }
+      status.progress = fraction ?? (total > 0 ? Math.min(1, done / total) : 0)
       this.emitProgress(status)
     }
-    const phase = (message: string, extracting = false): void => {
-      status.phase = extracting ? 'extracting' : 'downloading'
+    const phase = (message: string, next: HoYoPhase, mainProgress?: 0 | 1): void => {
+      status.phase = next
+      status.mainProgress = mainProgress
+      status.progress = status.downloadedBytes = status.totalBytes = 0
       status.message = message
       this.emit(status)
     }
@@ -446,7 +453,8 @@ export class UpdateManager {
       }
       if (!context) {
         const hpatchz = app.isPackaged ? join(process.resourcesPath, 'hpatchz.exe') : join(app.getAppPath(), 'resources', 'hpatchz.exe')
-        const steps = await prepareHoYoJob(game, gameDir, mode, { userData, launcherVersion, hpatchz, worker: sophonWorkerPath }, signal)
+        const steps = await prepareHoYoJob(game, gameDir, mode,
+          { userData, launcherVersion, hpatchz, worker: sophonWorkerPath }, signal, { phase, progress })
         context = { directory, mode, steps }
         this.hoyoContexts.set(game, context)
       }

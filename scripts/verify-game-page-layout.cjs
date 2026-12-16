@@ -383,6 +383,31 @@ async function verify() {
   await click('.gacha-url .inline-edit-btn')
   await until('document.querySelector(".gacha-url .inline-edit-text")?.textContent.length > 1200')
   await checkGachaLayout()
+  await nav('更新')
+  for (const width of [900, 470]) {
+    win.setContentSize(width, 650)
+    await until('innerWidth === ' + width)
+    for (const [mainProgress, progress, message] of [[0, 0, '正在准备更新清单…'], [1, 0.42, '正在校验更新文件…']]) {
+      win.webContents.send('update:progress', { appId: 'genshin', mode: 'update', phase: 'checking',
+        progress, mainProgress, message, downloadedBytes: 0, totalBytes: 0 })
+      await until('document.querySelectorAll(".update-page .update-progress [role=progressbar]").length === 2 && ' +
+        'document.querySelector(".update-progress").textContent.includes(' + JSON.stringify(message) + ')')
+      await delay(250)
+      const geometry = await run(`(() => {
+        const panel = document.querySelector('.update-page .update-progress')
+        const bars = [...panel.querySelectorAll('[role=progressbar]')]
+        const [a,b] = bars.map(el => el.getBoundingClientRect())
+        return { contained: panel.scrollWidth <= panel.clientWidth && a.left === b.left && a.right === b.right &&
+          a.bottom < b.top && a.left >= 0 && b.right <= innerWidth,
+          values: bars.map(el => el.ariaValueNow) }
+      })()`)
+      assert.deepEqual(geometry, { contained: true, values: [String(mainProgress * 100), progress ? '42' : null] })
+    }
+  }
+  console.log('Verified separate game and local progress bars in the data hacker theme at 900 and 470px.')
+  win.webContents.send('update:progress', { appId: 'genshin', mode: 'update', phase: 'idle', progress: 0,
+    downloadedBytes: 0, totalBytes: 0 })
+  await nav('抽卡记录')
   answers['themes:list'].choice.global = null
   win.webContents.send('themes:changed')
   await until('!document.querySelector(".gacha-page .panel[data-kl-optical]")')

@@ -10,7 +10,7 @@ export async function matchesPackageFile(file: string, size: number, md5: string
   try {
     const entry = await fs.lstat(file)
     if (!entry.isFile() || entry.isSymbolicLink() || entry.size !== size) return false
-    return (await md5File(file, signal)) === md5.toLowerCase()
+    return (await md5File(file, signal, size)) === md5.toLowerCase()
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw error

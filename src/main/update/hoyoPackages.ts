@@ -1,7 +1,7 @@
 // Independently implemented FILE and component stages. Behavior reference: Starward acb272df (0.19.2).
 import { promises as fs } from 'fs'
 import { extractHoYoArchive, gameArchiveBytes } from './hoyoArchive'
-import { forEachResource, type HoYoStep } from './hoyoSchedule'
+import { forEachResource, localWork, type HoYoActivity, type HoYoStep } from './hoyoSchedule'
 import type { HardLinkService } from '../services/hardLinkService'
 import { dirname, join } from 'path'
 
@@ -413,14 +413,18 @@ export async function preparePackageVerification(dir: string, prefix: string, la
 }
 
 export async function verifyUpdatedPackages(dir: string, files: PackageFile[], signal: AbortSignal, progress: (done: number, total: number) => void,
-  work: string
+  work: string, activity?: HoYoActivity
 ): Promise<void> {
   const missing: PackageFile[] = []
-  await forEachResource(files, signal, async file => {
+  const advance = localWork(activity, '正在校验更新文件…', files.reduce((sum, file) => sum + file.size, 0), 1)
+  await forEachResource(files, signal, async (file, token) => {
     const path = gamePath(dir, file.name)
     await requirePlainGamePath(dir, path)
-    if (!await matchesPackageFile(path, file.size, file.md5!)) missing.push(file)
+    if (!await matchesPackageFile(path, file.size, file.md5!, token)) missing.push(file)
+    advance(file.size)
   })
+  if (!missing.length) return
+  activity?.phase('正在补齐游戏文件…', 'downloading', 1)
   // Final loose-file verification is scoped to this job; it must never borrow
   // an archive staged by an unrelated task.
   await transferFiles(missing, dir, signal, progress, work, false)
@@ -509,11 +513,14 @@ export function componentSteps(dir: string, ini: Map<string, string>, components
   const steps: HoYoStep[] = []
   function install(pkg: ComponentPackage | null, key: string) {
     if (!pkg) return
-    steps.push(async ({ signal, progress }) => {
+    steps.push(async ({ signal, progress, phase }) => {
+      const name = key === 'wpf_version' ? '游戏附加资源' : '渠道组件'
       const archive = gamePath(dir, pkg.name)
       // WPF and channel SDK archives are optional components, not the public
       // game packages, so they stay in this job's private work directory.
+      phase('正在下载' + name + '…', 'downloading', 1)
       await transferFiles([pkg], dir, signal, progress, work, false)
+      phase('正在安装' + name + '…', 'extracting', 1)
       await requireDiskSpace([{ path: dir, bytes: await gameArchiveBytes([archive], dir, signal) }])
       await extractHoYoArchive([archive], dir, signal, 'component')
       await fs.rm(archive)
@@ -522,13 +529,16 @@ export function componentSteps(dir: string, ini: Map<string, string>, components
   }
   install(components.wpf, 'wpf_version')
   install(components.sdk, 'sdk_version')
-  if (components.plugins.length) steps.push(async ({ signal, progress }) => {
+  if (components.plugins.length) steps.push(async ({ signal, progress, phase }) => {
     for (const plugin of components.plugins) {
       const key = 'plugin_' + plugin.pluginId + '_version'
       try {
+        phase('正在检查游戏插件…', 'checking', 1)
         if (!await pluginReady(dir, plugin)) {
           const archive = gamePath(dir, plugin.name)
+          phase('正在下载游戏插件…', 'downloading', 1)
           await transferFiles([plugin], dir, signal, progress, work, false)
+          phase('正在安装游戏插件…', 'extracting', 1)
           await requireDiskSpace([{ path: dir, bytes: await gameArchiveBytes([archive], dir, signal) }])
           await extractHoYoArchive([archive], dir, signal, 'plugin')
           await runPluginCommand(dir, plugin.command, signal)

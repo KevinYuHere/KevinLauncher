@@ -238,6 +238,19 @@ const signal = new AbortController().signal
 const noop = (): void => {}
 
 describe('LDIFF reconvergence plan', () => {
+  it('preloads a listed archive once without checking installed target contents', async () => {
+    const blob = Buffer.from('AAAABBBB')
+    const dir = await tmpDir()
+    const asset = { patchName: 'shared', blob, target: 'a.bin', content: blob.subarray(0, 4), offset: 0, length: 4 }
+    const { build, prepared } = setup([asset, { ...asset, target: 'b.bin' }])
+    await fs.writeFile(join(dir, 'a.bin'), asset.content)
+    await fs.writeFile(join(dir, 'b.bin'), asset.content)
+    expect(await estimatePatchTransfer(build, '1.0', dir, [], true, signal)).toBe(blob.length)
+    await runSophonPatch(build, '1.0', dir, true, '', [], noop, signal, undefined, prepared)
+    expect(requests).toEqual([{ name: 'shared', range: undefined }])
+    expect(await fs.readFile(join(dir, 'ldiff', 'shared'))).toEqual(blob)
+  })
+
   it('estimates one shared blob and only the needed update range', async () => {
     const blob = Buffer.from('AAAABBBBCCCC')
     const a: PatchSpec = { patchName: 'shared', blob, target: 'a.bin', content: blob.subarray(0, 4), offset: 0, length: 4 }

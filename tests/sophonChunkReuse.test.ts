@@ -179,7 +179,7 @@ async function writeCache(dir: string, chunk: SophonChunk): Promise<void> {
 }
 
 describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
-  it('reuses a newer target file even when the old manifest disagrees', async () => {
+  it('preloads new manifest IDs even when the update can reuse a newer target file', async () => {
     const targetAsset = makeAsset('game.bin', ['a', 'b'])
     const localAsset = makeAsset('game.bin', ['x', 'y'])
     const target = registerBuild('target', [targetAsset])
@@ -188,12 +188,14 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     await fs.writeFile(join(dir, 'game.bin'), contentOf(targetAsset))
 
     expect(await estimateChunkTransfer(target, local, dir, [], false, new AbortController().signal)).toBe(0)
-    expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal)).toBe(0)
+    expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal))
+      .toBe(targetAsset.chunks.reduce((sum, chunk) => sum + chunk.size, 0))
 
     await downloadSophonBuild(target, dir, () => {}, undefined, {
       localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), cacheOnly: true, skipUnchanged: true
     })
-    expect(chunkRequests).toEqual([])
+    expect([...chunkRequests].sort()).toEqual(['a', 'b'])
+    chunkRequests.length = 0
     await downloadSophonBuild(target, dir, () => {}, undefined, {
       localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), skipUnchanged: true
     })
@@ -211,7 +213,7 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     await writeCache(dir, targetAsset.chunks[1])
 
     expect(await estimateChunkTransfer(target, local, dir, [], false, new AbortController().signal)).toBe(0)
-    expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal)).toBe(0)
+    expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal)).toBe(targetAsset.chunks[0].size)
 
     await downloadSophonBuild(target, dir, () => {}, undefined, {
       localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), skipUnchanged: true
@@ -222,7 +224,7 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
   })
 
   it.each(['missing', 'corrupt'] as const)(
-    'downloads an old-manifest chunk whose local slice is %s', async state => {
+    'defers an old-manifest chunk whose local slice is %s to the update', async state => {
       const targetAsset = makeAsset('game.bin', ['a', 'b'])
       const localAsset = makeAsset('old.bin', ['a', 'b'])
       const target = registerBuild('target', [targetAsset])
@@ -235,21 +237,20 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
       const expected = state === 'corrupt'
         ? targetAsset.chunks[0].size
         : targetAsset.chunks.reduce((sum, chunk) => sum + chunk.size, 0)
-      expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal)).toBe(expected)
+      expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal)).toBe(0)
+      expect(await estimateChunkTransfer(target, local, dir, [], false, new AbortController().signal)).toBe(expected)
 
       await downloadSophonBuild(target, dir, () => {}, undefined, {
         localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), cacheOnly: true, skipUnchanged: true
       })
-      const downloaded = [...chunkRequests].sort()
-      expect(downloaded).toEqual(state === 'corrupt' ? ['a'] : ['a', 'b'])
-      expect((await fs.readdir(join(dir, 'chunk'))).sort()).toEqual(downloaded)
+      expect(chunkRequests).toEqual([])
+      await expect(fs.stat(join(dir, 'chunk'))).rejects.toMatchObject({ code: 'ENOENT' })
 
       chunkRequests.length = 0
       await downloadSophonBuild(target, dir, () => {}, undefined, {
         localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), skipUnchanged: true
       })
-      // Every missing/corrupt old slice was filled by the pre-download cache.
-      expect(chunkRequests).toEqual([])
+      expect([...chunkRequests].sort()).toEqual(state === 'corrupt' ? ['a'] : ['a', 'b'])
       expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(targetAsset))
     }
   )
@@ -370,16 +371,26 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
       await downloadSophonBuild(target, dir, () => {}, undefined, {
         localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), cacheOnly: true, skipUnchanged: true
       })
-      const downloaded = [...chunkRequests].sort()
-      expect(downloaded).toEqual(state === 'corrupt' ? ['b'] : ['a', 'b'])
-      expect((await fs.readdir(join(dir, 'chunk'))).sort()).toEqual(downloaded)
+      expect(chunkRequests).toEqual([])
+      await expect(fs.stat(join(dir, 'chunk'))).rejects.toMatchObject({ code: 'ENOENT' })
 
       chunkRequests.length = 0
       expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal)).toBe(0)
       await downloadSophonBuild(target, dir, () => {}, undefined, {
-        localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), skipUnchanged: true
+        localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), skipUnchanged: true, verifyAfterUpdate: true
       })
       expect(chunkRequests).toEqual([])
+      const stages: string[] = []
+      const checks: number[] = []
+      await downloadSophonBuild(target, dir, () => {}, undefined, {
+        repair: true, activity: {
+          phase(message, phase, main) { stages.push(phase + '/' + main + '/' + message) },
+          progress(done, total) { checks.push(done / total) }
+        }
+      })
+      expect(stages).toEqual(['checking/1/正在校验更新文件…', 'downloading/1/正在补齐游戏文件…', 'extracting/1/正在写入游戏文件…'])
+      expect(checks).toEqual([1, 1])
+      expect([...chunkRequests].sort()).toEqual(state === 'corrupt' ? ['b'] : ['a', 'b'])
       expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(targetAsset))
     }
   )

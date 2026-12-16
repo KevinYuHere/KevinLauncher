@@ -133,8 +133,11 @@ it.skipIf(process.platform !== 'win32' || typeof zlib.zstdCompressSync !== 'func
     await nextCache.save()
     worker = new HoYoWorker(script)
     await worker.run({ type: 'prepare', setup: { ...setup, predownload: false, work: gameWorkKey('test', '1.0', '2.0', 'update') } }, ctx)
-    await worker.run({ type: 'update' }, ctx)
-    await worker.run({ type: 'verify' }, ctx)
+    const stages: string[] = []
+    const receiver = { ...ctx, phase(message: string, phase: string) { stages.push(phase + '/' + message) } }
+    await worker.run({ type: 'update' }, receiver)
+    await worker.run({ type: 'verify' }, receiver)
+    expect(stages).toEqual(['extracting/正在应用游戏补丁…', 'checking/正在校验更新文件…'])
     expect(await fs.readFile(join(game, 'patched.bin'))).toEqual(output)
     expect(await fs.readFile(donor, 'utf8')).toBe('unrelated')
     const cache = await openSophonCacheOwnership(game, cacheTarget)

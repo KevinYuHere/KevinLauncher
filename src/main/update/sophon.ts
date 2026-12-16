@@ -7,9 +7,9 @@ import { createHash, randomUUID } from 'crypto'
 import { fields } from './sophonProto'
 import { dirname, join } from 'path'
 import { allowGameFileWrite, openWritableGameFile } from '../services/writableGameFile'
-import { requireDiskSpace } from '../services/diskSpace'
+import { stagedWrites } from '../services/diskSpace'
 import type { HardLinkService } from '../services/hardLinkService'
-import { forEachResource } from './hoyoSchedule'
+import { forEachResource, localWork, type HoYoActivity } from './hoyoSchedule'
 import { cacheHoYoResource } from './hoyoResourceCache'
 import type { RecordSophonCache } from './sophonCacheOwnership'
 import { gamePath, requirePlainGamePath, retryHoYo } from './hoyoFiles'
@@ -205,7 +205,7 @@ async function fileMatches(path: string, size: number, md5: string | undefined, 
     const stat = await fs.stat(path)
     if (!stat.isFile() || stat.size !== size) return false
     if (!md5) return true
-    return (await md5File(path, signal)) === md5.toLowerCase()
+    return (await md5File(path, signal, size)) === md5.toLowerCase()
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw error
@@ -266,6 +266,8 @@ export interface SophonProgress {
   downloaded: number
   total: number
   currentFile: string
+  /** Includes local reuse without counting it as downloaded bytes. */
+  fraction: number
 }
 
 /** Starward filters language-like fields (e.g., `zh-cn`, `mini-zh-cn`). */
@@ -275,11 +277,14 @@ export function isLanguageField(field: string): boolean {
 
 /** Resource categories the game config marks as deleted (`is_delete`). */
 export interface SophonDownloadOptions {
+  activity?: HoYoActivity
   links?: HardLinkService
   finished?: Set<string>
   prepared?: PreparedChunkFiles
   work?: string
   repair?: boolean
+  /** Only the two-step update pipeline may defer unchanged files to verification. */
+  verifyAfterUpdate?: boolean
   /** Skip files that already match in `originDir` (delta: never stage unchanged). */
   skipUnchanged?: boolean
   /** Installed game dir: delta comparison + partial-file resume source. */
@@ -458,7 +463,8 @@ export interface PreparedChunkFiles {
 
 interface MapEntry { file: string; offset: number }
 
-export async function prepareChunkFiles(build: SophonBuild, options: SophonDownloadOptions, signal: AbortSignal): Promise<PreparedChunkFiles> {
+export async function prepareChunkFiles(build: SophonBuild, options: SophonDownloadOptions, signal: AbortSignal,
+  onManifest?: () => void): Promise<PreparedChunkFiles> {
   const { audioLanguages = [], ignoreFields = [], localBuild, blacklist = [] } = options
   const installedAudio = new Set(audioLanguages)
   const ignored = new Set(ignoreFields)
@@ -479,6 +485,7 @@ export async function prepareChunkFiles(build: SophonBuild, options: SophonDownl
           if (!oldChunks.has(chunk.name)) oldChunks.set(chunk.name, { file: asset.name, offset: chunk.offset })
         }
       }
+      onManifest?.()
     }, false)
   }
 
@@ -487,120 +494,68 @@ export async function prepareChunkFiles(build: SophonBuild, options: SophonDownl
     for (const asset of await fetchManifest(category, token)) {
       if (!asset.directory && !blacklist.includes(asset.name)) files.push({ category, asset })
     }
+    onManifest?.()
   }, false)
   return { oldChunks, oldFiles, files }
 }
 
-interface TransferPlan {
-  /** Unique compressed bytes that must still come from the network. */
-  total: number
-  network: Map<string, { category: SophonCategory; chunk: SophonChunk }>
-  /** How many target chunks need each network chunk (shared downloads are fetched once). */
-  references: Map<string, number>
-  /** Whole target files already proven correct. */
-  present: Set<string>
-  /** Network chunk names planned for each target file. */
-  networkByAsset: Map<string, string[]>
-  /** Raw cache entries proven reusable, including their paths for ownership records. */
-  cacheHits: Map<string, string>
-}
+type ChunkFile = PreparedChunkFiles['files'][number]
+type ChunkPlan = Map<string, { category: SophonCategory; chunk: SophonChunk; references: number }>
 
-interface TransferOptions {
-  destDir: string
-  originDir?: string
-  cacheDir?: string
-  skipUnchanged?: boolean
-  repair?: boolean
-  /** Resume from a previous temp file before planning network traffic. */
-  tempFor?: (file: string) => string
-}
-
-function unchangedAsset(asset: SophonAsset, oldFiles: Map<string, string>, repair: boolean | undefined): boolean {
-  return !repair && !asset.directory && isMd5(asset.md5) &&
-    oldFiles.get(asset.name)?.toLowerCase() === asset.md5.toLowerCase()
-}
-
-/**
- * One planning pass shared by the downloader and the size estimator.
- * Manifest equality is only a hint: a file claimed unchanged is hashed before
- * it is accepted, because `predownload=` and previous manifests do not prove
- * the bytes currently on disk. Changed files are checked one chunk at a time,
- * so a corrupt slice can be repaired without re-reading the whole file per
- * chunk. Reads are cancellable; estimate mode never writes.
- */
-async function planChunkTransfer(prepared: PreparedChunkFiles, options: TransferOptions,
-  signal: AbortSignal): Promise<TransferPlan> {
-  const { files, oldChunks, oldFiles } = prepared
-  const plan: TransferPlan = {
-    total: 0, network: new Map(), references: new Map(), present: new Set(),
-    networkByAsset: new Map(), cacheHits: new Map()
-  }
-  const reusable = new Set<string>()
-  const work = files.filter(({ asset }) => !asset.directory)
-
-  await forEachResource(work.filter(({ asset }) =>
-    options.skipUnchanged || options.repair || unchangedAsset(asset, oldFiles, options.repair)), signal,
-  async ({ asset }, token) => {
-    if (await verifiedFile(gamePath(options.destDir, asset.name), asset.size, asset.md5, token)) {
-      plan.present.add(asset.name)
+/** Pre-download covers new IDs only. The update checks installed file contents. */
+function chunkPlan(files: ChunkFile[], exclude?: ReadonlyMap<string, MapEntry>): ChunkPlan {
+  const chunks: ChunkPlan = new Map()
+  for (const { category, asset } of files) {
+    if (asset.directory) continue
+    for (const chunk of asset.chunks) {
+      if (exclude?.has(chunk.name)) continue
+      const existing = chunks.get(chunk.name)
+      if (!existing) chunks.set(chunk.name, { category, chunk, references: 1 })
+      else if (!exclude) existing.references++
     }
-  }, false)
+  }
+  return chunks
+}
 
-  for (const { category, asset } of work) {
+/** Detailed estimates are read-only. Actual updates must not wait for this scan. */
+export async function estimateChunkTransfer(build: SophonBuild, localBuild: SophonBuild | undefined, dir: string,
+  blacklist: string[], predownload: boolean, signal: AbortSignal): Promise<number> {
+  const { files, oldChunks } = await prepareChunkFiles(build, { localBuild, blacklist, categoriesSelected: true }, signal)
+  const cacheDir = join(dir, 'chunk')
+  let total = 0
+  if (predownload) {
+    await forEachResource([...chunkPlan(files, oldChunks).values()], signal, async ({ category, chunk }, token) => {
+      if (!await cachedChunkPath(cacheDir, category, chunk, token)) total += chunk.size
+    }, false)
+    return total
+  }
+  const present = new Set<string>()
+  await forEachResource(files, signal, async ({ asset }, token) => {
+    if (await verifiedFile(gamePath(dir, asset.name), asset.size, asset.md5, token)) present.add(asset.name)
+  }, false)
+  const counted = new Set<string>()
+  for (const { category, asset } of files) {
     signal.throwIfAborted()
-    if (plan.present.has(asset.name)) continue
-    const targetPath = gamePath(options.destDir, asset.name)
-    const tempPath = options.tempFor?.(targetPath)
-    let target: FileHandle | null | undefined
-    let temp: FileHandle | null | undefined
-    const networkChunks: string[] = []
+    if (present.has(asset.name)) continue
+    const targetPath = gamePath(dir, asset.name)
+    const target = await openRead(targetPath)
     try {
       for (const chunk of asset.chunks) {
         signal.throwIfAborted()
-        if (reusable.has(chunk.name)) continue
-        if (tempPath) {
-          if (temp === undefined) temp = await openRead(tempPath)
-          if (temp && await sliceMatches(temp, chunk.offset, chunk, signal)) continue
-        }
-        if (target === undefined) target = await openRead(targetPath)
+        if (counted.has(chunk.name)) continue
         if (target && await sliceMatches(target, chunk.offset, chunk, signal)) continue
-        const cached = await cachedChunkPath(options.cacheDir, category, chunk, signal)
-        if (cached) {
-          reusable.add(chunk.name)
-          plan.cacheHits.set(chunk.name, cached)
-          continue
-        }
-        const previous = oldChunkSource(options.originDir, oldChunks, chunk)
+        const previous = oldChunkSource(dir, oldChunks, chunk)
         if (previous && previous.path !== targetPath &&
-            await pathSliceMatches(previous.path, previous.offset, chunk, signal)) {
-          reusable.add(chunk.name)
-          continue
-        }
-        if (!plan.network.has(chunk.name)) {
-          plan.network.set(chunk.name, { category, chunk })
-          plan.total += chunk.size
-        }
-        plan.references.set(chunk.name, (plan.references.get(chunk.name) ?? 0) + 1)
-        networkChunks.push(chunk.name)
+            await pathSliceMatches(previous.path, previous.offset, chunk, signal)) continue
+        if (await cachedChunkPath(cacheDir, category, chunk, signal)) continue
+        counted.add(chunk.name)
+        total += chunk.size
       }
     } finally {
       await target?.close().catch(() => undefined)
-      await temp?.close().catch(() => undefined)
     }
-    if (networkChunks.length) plan.networkByAsset.set(asset.name, networkChunks)
   }
-  return plan
-}
-
-/** Network bytes the CHUNK task would still download, without modifying the install directory. */
-export async function estimateChunkTransfer(build: SophonBuild, localBuild: SophonBuild | undefined, dir: string,
-  blacklist: string[], _predownload: boolean, signal: AbortSignal): Promise<number> {
-  const prepared = await prepareChunkFiles(build, {
-    localBuild, blacklist, categoriesSelected: true, skipUnchanged: true
-  }, signal)
-  return (await planChunkTransfer(prepared, {
-    destDir: dir, originDir: dir, cacheDir: join(dir, 'chunk'), skipUnchanged: true
-  }, signal)).total
+  return total
 }
 
 /**
@@ -613,17 +568,19 @@ class TransferProgress {
   private readonly entries = new Map<string, { size: number; references: number; contribution: number; released: boolean }>()
   private done = 0
   private total = 0
+  private planned = 0
   private file = ''
 
   constructor(private readonly report: (progress: SophonProgress) => void) {}
 
-  plan(plan: TransferPlan): void {
-    for (const [name, { chunk }] of plan.network) {
+  plan(plan: ChunkPlan): void {
+    for (const [name, { chunk, references }] of plan) {
       this.entries.set(name, {
-        size: chunk.size, references: plan.references.get(name) ?? 1, contribution: 0, released: false
+        size: chunk.size, references, contribution: 0, released: false
       })
       this.total += chunk.size
     }
+    this.planned = this.total
   }
 
   start(): void {
@@ -700,19 +657,30 @@ class TransferProgress {
   }
 
   private emit(): void {
-    this.report({ downloaded: this.done, total: this.total, currentFile: this.file })
+    const remaining = this.total - this.done
+    const fraction = this.planned ? Math.max(0, 1 - remaining / this.planned) : 0
+    this.report({ downloaded: this.done, total: this.total, currentFile: this.file, fraction })
   }
 }
 
-function uniqueTargetBytes(files: readonly { asset: SophonAsset }[]): number {
-  const chunks = new Map<string, number>()
-  for (const { asset } of files) {
-    if (asset.directory) continue
-    for (const chunk of asset.chunks) if (!chunks.has(chunk.name)) chunks.set(chunk.name, chunk.size)
-  }
-  let total = 0
-  for (const size of chunks.values()) total += size
-  return total
+/** A separate, full verification pass follows both update modes. */
+async function filesToRepair(files: ChunkFile[], dir: string, options: SophonDownloadOptions,
+  signal: AbortSignal, finished: Set<string>): Promise<ChunkFile[]> {
+  const advance = localWork(options.activity, '正在校验更新文件…',
+    files.reduce((sum, file) => sum + file.asset.size, 0), 1)
+  await forEachResource(files, signal, async ({ asset }, token) => {
+    if (!finished.has(asset.name)) {
+      const path = gamePath(dir, asset.name)
+      await requirePlainGamePath(dir, path)
+      const linked = isMd5(asset.md5) && await options.links?.tryLink(path, asset.size, asset.md5, token)
+      if (linked || await verifiedFile(path, asset.size, asset.md5, token)) {
+        if (!linked) void options.links?.insert(path, asset.size, asset.md5)
+        finished.add(asset.name)
+      }
+    }
+    advance(asset.size)
+  })
+  return files.filter(({ asset }) => !finished.has(asset.name))
 }
 
 export async function downloadSophonBuild(build: SophonBuild, destDir: string, onProgress: (progress: SophonProgress) => void,
@@ -722,27 +690,31 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
   const tempFor = (file: string): string => options.work
     ? temporaryGameFile(destDir, options.work, 'chunks', file)
     : file + '.tmp'
-  const plan = await planChunkTransfer({ files, oldFiles, oldChunks }, {
-    destDir, originDir, cacheDir, skipUnchanged: options.skipUnchanged, repair: options.repair,
-    tempFor: cacheOnly ? undefined : tempFor
-  }, signal)
-  const doneBytes = uniqueTargetBytes(files)
+  signal.throwIfAborted()
+  let work = files.filter(({ asset }) => !asset.directory)
+  if (options.repair) {
+    work = await filesToRepair(work, destDir, options, signal, finished)
+    if (!work.length) return
+    options.activity?.phase('正在补齐游戏文件…', 'downloading', 1)
+  } else if (!cacheOnly) {
+    work = work.filter(({ asset }) => !finished.has(asset.name) &&
+      !(options.verifyAfterUpdate && isMd5(asset.md5) && oldFiles.get(asset.name)?.toLowerCase() === asset.md5.toLowerCase()))
+  }
+  const plan = chunkPlan(work, cacheOnly ? oldChunks : undefined)
+  let doneBytes = 0
+  for (const { chunk } of plan.values()) doneBytes += chunk.size
   const progress = new TransferProgress(onProgress)
   progress.plan(plan)
-  progress.start()
+  const withSpace = stagedWrites(destDir, !!options.work)
 
   if (cacheOnly) {
     if (!cacheDir) throw new Error('缺少预下载缓存目录')
-    for (const [name, path] of plan.cacheHits) {
-      signal.throwIfAborted()
-      // A verified cache entry can be reused by several targets; record a
-      // reference even though this task did not create the file.
-      await options.recordCache?.(path, false)
-      finished.add(name)
-    }
-    if (options.work) await requireDiskSpace([{ path: cacheDir, bytes: plan.total }])
-    const network = [...plan.network.values()]
-    await forEachResource(network, signal, async ({ category, chunk }, token) => {
+    progress.start()
+    await forEachResource([...plan.values()], signal, async ({ category, chunk }, token) => {
+      if (finished.has(chunk.name)) {
+        progress.release(chunk.name)
+        return
+      }
       progress.setFile(chunk.name)
       const path = gamePath(cacheDir, chunk.name)
       const url = category.chunkUrlPrefix + '/' + chunk.name + category.chunkSuffix
@@ -756,7 +728,7 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
       try {
         const published = await cacheHoYoResource(options.work ? destDir : cacheDir, path, url,
           chunk.size, compressedMd5, links, token, n => progress.count(chunk.name, n), options.work,
-          verify)
+          verify, withSpace)
         await options.recordCache?.(path, published)
         if (!published && !progress.counted(chunk.name)) progress.release(chunk.name)
         finished.add(chunk.name)
@@ -769,45 +741,12 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
     return
   }
 
-  const work = files.filter(({ asset }) => !asset.directory)
-  const present = async (asset: SophonAsset, path: string, token: AbortSignal): Promise<boolean> => {
-    if (asset.directory) return true
-    if (finished.has(asset.name)) {
-      if (await verifiedFile(path, asset.size, asset.md5, token)) return true
-      finished.delete(asset.name)
-    }
-    if (plan.present.has(asset.name)) {
-      finished.add(asset.name)
-      if (isMd5(asset.md5)) void links?.insert(path, asset.size, asset.md5)
-      return true
-    }
-    if ((options.skipUnchanged || options.repair) && await verifiedFile(path, asset.size, asset.md5, token)) {
-      if (isMd5(asset.md5)) void links?.insert(path, asset.size, asset.md5)
-      progress.releaseAll(plan.networkByAsset.get(asset.name) ?? [])
-      finished.add(asset.name)
-      return true
-    }
-    return false
-  }
-  if (options.work) {
-    let required = 0
-    for (const { asset } of work) {
-      signal.throwIfAborted()
-      if (finished.has(asset.name) || plan.present.has(asset.name)) continue
-      const target = gamePath(destDir, asset.name)
-      const partial = (await fs.stat(tempFor(target)).catch(() => undefined))?.size ?? 0
-      required += Math.max(0, asset.size - Math.min(asset.size, partial))
-    }
-    for (const { chunk } of plan.network.values()) required += chunk.size
-    await requireDiskSpace([{ path: destDir, bytes: required }])
-  }
-
   const rawChunks = new Map<string, Promise<RawChunk>>()
   const takeChunk = (category: SophonCategory, chunk: SophonChunk, token: AbortSignal): Promise<RawChunk> => {
     const existing = rawChunks.get(chunk.name)
     if (existing) return existing
-    const task = downloadRawChunk(category, chunk, destDir, options.work, token,
-      n => progress.count(chunk.name, n)).catch(error => {
+    const task = withSpace(chunk.size, () => downloadRawChunk(category, chunk, destDir, options.work, token,
+      n => progress.count(chunk.name, n))).catch(error => {
       rawChunks.delete(chunk.name)
       progress.reset(chunk.name)
       throw error
@@ -836,28 +775,12 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
     }
   }
   const staged: { tmp: string; path: string; asset: SophonAsset }[] = []
-  await forEachResource(work, signal, async ({ category, asset }, token) => {
-    const path = gamePath(destDir, asset.name)
-    if (await present(asset, path, token)) return
-    progress.setFile(asset.name)
-    const tmp = tempFor(path)
-    await requirePlainGamePath(destDir, path)
-    await requirePlainGamePath(destDir, tmp)
-    await fs.mkdir(dirname(path), { recursive: true })
-    await fs.mkdir(dirname(tmp), { recursive: true })
-    if (links && isMd5(asset.md5) && await links.tryLink(tmp, asset.size, asset.md5, token)) {
-      // The target itself is not replaced until every file is assembled, so a
-      // parallel update cannot destroy an old slice another file still needs.
-      progress.releaseAll(plan.networkByAsset.get(asset.name) ?? [])
-      staged.push({ tmp, path, asset })
-      return
-    }
+  const assemble = async ({ category, asset }: ChunkFile, path: string, tmp: string, token: AbortSignal) => {
     const handle = await openWritableGameFile(tmp)
     let target: FileHandle | null = null
     const assetConsumed = new Set<string>()
-    const planned = new Set(plan.networkByAsset.get(asset.name) ?? [])
     const useLocal = (chunk: SophonChunk): void => {
-      if (!planned.has(chunk.name) || assetConsumed.has(chunk.name)) return
+      if (assetConsumed.has(chunk.name)) return
       assetConsumed.add(chunk.name)
       progress.release(chunk.name)
     }
@@ -903,11 +826,36 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
       throw new Error('文件校验失败：' + asset.name)
     }
     staged.push({ tmp, path, asset })
+  }
+  await forEachResource(work, signal, async (item, token) => {
+    const { asset } = item
+    const path = gamePath(destDir, asset.name)
+    progress.setFile(asset.name)
+    const tmp = tempFor(path)
+    await requirePlainGamePath(destDir, path)
+    await requirePlainGamePath(destDir, tmp)
+    if (!options.repair && links && isMd5(asset.md5) && await links.tryLink(tmp, asset.size, asset.md5, token)) {
+      progress.releaseAll(asset.chunks.map(chunk => chunk.name))
+      staged.push({ tmp, path, asset })
+      return
+    }
+    if (!options.repair && options.skipUnchanged && await verifiedFile(path, asset.size, asset.md5, token)) {
+      void links?.insert(path, asset.size, asset.md5)
+      progress.releaseAll(asset.chunks.map(chunk => chunk.name))
+      finished.add(asset.name)
+      return
+    }
+    await fs.mkdir(dirname(path), { recursive: true })
+    await fs.mkdir(dirname(tmp), { recursive: true })
+    const partial = options.work ? (await fs.stat(tmp).catch(() => undefined))?.size ?? 0 : 0
+    await withSpace(Math.max(0, asset.size - partial), () => assemble(item, path, tmp, token))
   })
 
   // Commit only after every file was assembled. Until this point all old
   // donor files are untouched, which is what makes parallel changed sources
   // safe even when one target would otherwise overwrite another's old slice.
+  if (staged.length) options.activity?.phase('正在写入游戏文件…', 'extracting', 1)
+  let committed = 0
   for (const { tmp, path, asset } of staged) {
     signal.throwIfAborted()
     await requirePlainGamePath(destDir, path)
@@ -916,6 +864,7 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
     await fs.rename(tmp, path)
     if (isMd5(asset.md5)) void links?.insert(path, asset.size, asset.md5)
     finished.add(asset.name)
+    options.activity?.progress(++committed, staged.length)
   }
 
   if (localBuild) {

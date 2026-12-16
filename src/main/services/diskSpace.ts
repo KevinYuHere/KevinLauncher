@@ -37,6 +37,33 @@ export async function availableSpace(path: string): Promise<number | null> {
   }
 }
 
+/** One staging volume, with the set of writers discovered during the update.
+ * Count concurrent work together. Once the initial bound is spent, remeasure
+ * before admitting more writes, since replaced files may have freed space. */
+export function stagedWrites(path: string, enabled: boolean, measure = availableSpace) {
+  let capacity: Promise<number | null> | undefined
+  let budgeted = 0
+  let active = 0
+  return async <T>(bytes: number, write: () => Promise<T>): Promise<T> => {
+    if (!enabled || bytes === 0) return write()
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error('无法计算更新需要的磁盘空间')
+    const available = await (capacity ??= measure(path))
+    if (available === null) throw new Error('无法确认目录所在磁盘的可用空间：' + path)
+    active += bytes
+    budgeted += bytes
+    try {
+      if (budgeted > available) {
+        const free = await measure(path)
+        if (free === null) throw new Error('无法确认目录所在磁盘的可用空间：' + path)
+        if (active > free) throw new Error(`磁盘空间不足：${path}，需 ${active} 字节，可用 ${free} 字节`)
+      }
+      return await write()
+    } finally {
+      active -= bytes
+    }
+  }
+}
+
 /** Combine simultaneously needed bytes only when targets resolve to the same volume. */
 export async function requireDiskSpace(
   needs: readonly SpaceNeed[],

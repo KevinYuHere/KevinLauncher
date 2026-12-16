@@ -30,7 +30,8 @@ afterEach(async () => {
 
 it.each([
   ['3.1.4', '3.1.4-beta.3'],
-  ['3.1.5', '3.1.5-beta.5']
+  ['3.1.5', '3.1.5-beta.5'],
+  ['3.1.6', '3.1.6-beta.1']
 ])('marks %s itself critical without a new intro, theme change or Beta policy', async (version, beta) => {
   const selected = await selectReleasePolicy(root, version)
   expect(selected).toMatchObject({ kind: 'exact', critical: true })

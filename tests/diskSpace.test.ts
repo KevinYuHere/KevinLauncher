@@ -1,5 +1,18 @@
 import { expect, it } from 'vitest'
-import { requireDiskSpace } from '../src/main/services/diskSpace'
+import { requireDiskSpace, stagedWrites } from '../src/main/services/diskSpace'
+
+it('budgets only active writes, then allows reuse of the released space', async () => {
+  let measured = 0
+  const write = stagedWrites('stage', true, async () => { measured++; return 10 })
+  await write(0, async () => {})
+  expect(measured).toBe(0)
+  await write(7, async () => {
+    await expect(write(5, async () => {})).rejects.toThrow(/磁盘空间不足.*12 字节/)
+  })
+  expect(await write(5, async () => 'done')).toBe('done')
+  await expect(stagedWrites('stage', true, async () => null)(1, async () => {})).rejects.toThrow('无法确认')
+  await expect(write(Number.NaN, async () => {})).rejects.toThrow('无法计算')
+})
 
 it('adds simultaneous requirements on one volume and checks other volumes independently', async () => {
   const plan = [{ path: 'stage', bytes: 8 }, { path: 'merge', bytes: 6 }]

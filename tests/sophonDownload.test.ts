@@ -218,7 +218,8 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     await fs.writeFile(join(dest, 'old'), chunkBody('keep'))
     const build = makeBuild()
     const seen: [number, number][] = []
-    await downloadSophonBuild(build, dest, p => seen.push([p.downloaded, p.total]), undefined, {
+    const fractions: number[] = []
+    await downloadSophonBuild(build, dest, p => { seen.push([p.downloaded, p.total]); fractions.push(p.fraction) }, undefined, {
       originDir: dest, prepared: {
         files: [{ category: build.categories[0], asset }],
         oldChunks: new Map([['keep', { file: 'old', offset: 0 }]]), oldFiles: new Map()
@@ -226,6 +227,7 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     })
     const bytes = asset.chunks[1].size
     expect(seen[0]).toEqual([0, bytes])
+    expect(fractions[0]).toBe(0.5)
     expect(seen.at(-1)).toEqual([bytes * 2, bytes * 2])
     expect([...chunkReqs.keys()]).toEqual(['next'])
     expect(await fs.readFile(join(dest, 'new'))).toEqual(expectedContent(['keep', 'next']))

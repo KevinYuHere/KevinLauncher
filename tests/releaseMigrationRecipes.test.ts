@@ -41,7 +41,7 @@ beforeEach(async () => {
   await fs.mkdir(directory, { recursive: true })
   for (const name of [
     '3.1.0.json', '3.1.0-beta.4.json', '3.1.1-beta.2.json',
-    '3.1.1.json', '3.1.2.json', '3.1.3.json', '3.1.4.json', '3.1.5.json'
+    '3.1.1.json', '3.1.2.json', '3.1.3.json', '3.1.4.json', '3.1.5.json', '3.1.6.json'
   ]) {
     await fs.copyFile(join(recipeDir, name), join(directory, name))
   }
@@ -61,7 +61,7 @@ describe('build recipe selection', () => {
         operations: ['discover-games', 'wallpapers']
       }
     })
-    for (const version of ['3.1.1-beta.2', '3.1.1', '3.1.2', '3.1.3', '3.1.4', '3.1.5']) {
+    for (const version of ['3.1.1-beta.2', '3.1.1', '3.1.2', '3.1.3', '3.1.4', '3.1.5', '3.1.6']) {
       const selected = selectMigrationRecipe(root, version)
       expect(selected, version).toMatchObject({
         kind: 'exact',
@@ -77,7 +77,7 @@ describe('build recipe selection', () => {
     }
     // Only named targets are packaged; a neighbouring Beta never inherits a
     // stable patch recipe.
-    for (const version of ['3.1.1-beta.1', '3.1.2-beta.1', '3.1.3-beta.1', '3.1.4-beta.3', '3.1.5-beta.5']) {
+    for (const version of ['3.1.1-beta.1', '3.1.2-beta.1', '3.1.3-beta.1', '3.1.4-beta.3', '3.1.5-beta.5', '3.1.6-beta.1']) {
       expect(selectMigrationRecipe(root, version), version).toBeNull()
     }
   })

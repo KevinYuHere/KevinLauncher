@@ -1,7 +1,7 @@
 import type { Worker } from 'worker_threads'
 import { createHoYoDownloadWorker } from './hoyoTransportBridge'
 import { hoyoPortBudget } from './hoyoNetwork'
-import type { HoYoStepContext } from './hoyoSchedule'
+import type { HoYoPhase, HoYoStepContext } from './hoyoSchedule'
 import type { getSophonPlan } from './sophonPlan'
 
 export interface SophonSetup {
@@ -18,7 +18,9 @@ export interface SophonSetup {
   cacheTarget?: string
 }
 export type SophonCommand = { type: 'prepare'; setup: SophonSetup } | { type: 'update' | 'verify' | 'park' | 'dispose' }
-type Reply = { type: 'done' } | { type: 'error'; message: string } | { type: 'progress'; done: number; total: number }
+type Reply = { type: 'done' } | { type: 'error'; message: string }
+  | { type: 'progress'; done: number; total: number; fraction?: number }
+  | { type: 'phase'; message: string; phase: HoYoPhase; mainProgress?: 0 | 1 }
 
 export class HoYoWorkerStopped extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -59,7 +61,8 @@ export class HoYoWorker {
       }
       const cancel = () => send({ type: 'cancel' })
       const receive = (reply: Reply) => {
-        if (reply.type === 'progress') context.progress(reply.done, reply.total)
+        if (reply.type === 'phase') context.phase(reply.message, reply.phase, reply.mainProgress)
+        if (reply.type === 'progress') context.progress(reply.done, reply.total, reply.fraction)
         if (reply.type === 'done') finish()
         if (reply.type === 'error') finish(new Error(reply.message))
       }
