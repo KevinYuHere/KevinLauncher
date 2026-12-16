@@ -192,6 +192,7 @@ export default function App(): ReactElement {
     name: string
     bannerName: string
     page: number
+    retryAfterSeconds?: number
   } | null>(null)
   const animRef = useRef<HTMLDivElement>(null)
   const texturePageRef = useRef<HTMLElement>(null)
@@ -319,7 +320,8 @@ export default function App(): ReactElement {
       setGachaNotice({
         name: app?.name ?? '',
         bannerName: progress.bannerName ?? '',
-        page: progress.page ?? 1
+        page: progress.page ?? 1,
+        retryAfterSeconds: progress.retryAfterSeconds
       })
     })
   }, [apps])
@@ -1377,7 +1379,9 @@ export default function App(): ReactElement {
       {gachaNotice && (
         <div className="gacha-toast">
           <span className="gacha-toast-spinner" />
-          {`正在获取${gachaNotice.name ? `「${gachaNotice.name}」` : ''} ${gachaNotice.bannerName} 第 ${gachaNotice.page} 页…`}
+          {gachaNotice.retryAfterSeconds
+            ? `请求过快，等待 ${gachaNotice.retryAfterSeconds} 秒后自动重试${gachaNotice.bannerName}第 ${gachaNotice.page} 页…`
+            : `正在获取${gachaNotice.name ? `「${gachaNotice.name}」` : ''} ${gachaNotice.bannerName} 第 ${gachaNotice.page} 页…`}
         </div>
       )}
 

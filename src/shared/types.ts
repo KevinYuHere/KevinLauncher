@@ -647,6 +647,8 @@ export interface GachaProgress {
   bannerName?: string
   /** Page number within that banner. */
   page?: number
+  /** Server cooldown before retrying the same page. */
+  retryAfterSeconds?: number
 }
 
 /**

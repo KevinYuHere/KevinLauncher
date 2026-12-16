@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchMiHoYoGacha, syncMiHoYoGacha, toApiPrefix } from '../src/main/gacha/mihoyo'
 import { scanWebCache } from '../src/main/gacha/urlSource'
 import type { GachaRecord } from '../src/shared/types'
@@ -9,8 +9,22 @@ import type { GachaRecord } from '../src/shared/types'
 const rawAuth = 'demonstration%2btoken%3D%25~'
 const genshin = 'https://webstatic.mihoyo.com/hk4e/event/e20190909gacha-v3/index.html'
 const tempDirs = new Set<string>()
+const clock = vi.hoisted(() => ({ now: 0 }))
+vi.mock('node:timers/promises', async importOriginal => ({
+  ...await importOriginal<typeof import('node:timers/promises')>(),
+  setTimeout: async (delay: number, _value: unknown, options: { signal?: AbortSignal }) => {
+    options.signal?.throwIfAborted()
+    clock.now += delay
+  }
+}))
+
+beforeEach(() => {
+  clock.now += 300_000
+  vi.spyOn(performance, 'now').mockImplementation(() => clock.now)
+})
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   await Promise.all([...tempDirs].map(path => fs.rm(path, { recursive: true, force: true })))
   tempDirs.clear()
@@ -214,6 +228,74 @@ function merged(previous: GachaRecord[], incoming: GachaRecord[]): GachaRecord[]
 const source = `${genshin}?authkey=${rawAuth}`
 
 describe('MiHoYo incremental history sync', () => {
+  it.each([
+    ['genshin', genshin], ['starrail', 'https://gs.hoyoverse.com/hkrpg/event/e20211215gacha-v2/index.html'],
+    ['zzz', 'https://gs.hoyoverse.com/nap/event/e20230424gacha/index.html']
+  ] as const)('paces %s requests across pools and retries the same limited request', async (game, base) => {
+    const calls: { url: string; at: number }[] = []
+    const waits: number[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      calls.push({ url, at: clock.now })
+      if (calls.length === 1) return reply(history(20, 100))
+      if (calls.length === 3) return Response.json({ retcode: -110 })
+      if (calls.length === 4) return new Response(null, { status: 429, headers: { 'Retry-After': '7' } })
+      return reply(calls.length === 5 ? [draw('42')] : [])
+    })
+    const result = await syncMiHoYoGacha(game, `${base}?authkey=${rawAuth}`, 'fixture', {
+      onProgress: info => { if (info.retryAfterSeconds) waits.push(info.retryAfterSeconds) }
+    })
+    expect(calls[1].at - calls[0].at).toBeGreaterThanOrEqual(600)
+    expect(calls[2].at - calls[1].at).toBeGreaterThanOrEqual(600)
+    expect(calls[3].at - calls[2].at).toBe(2000)
+    expect(calls[4].at - calls[3].at).toBe(7000)
+    expect(calls[5].at - calls[4].at).toBeGreaterThan(600)
+    expect(calls[2].url).toBe(calls[3].url)
+    expect(calls[3].url).toBe(calls[4].url)
+    expect(waits).toEqual([2, 7])
+    expect(result.pages).toBe(calls.length - 2)
+    expect(result.records).toHaveLength(21)
+    expect(result.checkpoints).toHaveLength(2)
+  })
+
+  it('retries an interrupted later page without advancing the cursor or duplicating records', async () => {
+    let limited = true
+    const log = stubGenshinApi(history(24, 124), {
+      fail(type, page) {
+        if (type === '301' && page === 2 && limited) {
+          limited = false
+          return Response.json({ retcode: -110 })
+        }
+        return undefined
+      }
+    })
+    const result = await syncMiHoYoGacha('genshin', source, 'fixture', { mode: 'full' })
+    expect(log.filter(item => item.type === '301').map(row => row.endId)).toEqual(['0', '105', '105'])
+    expect(checkpointFor(result)).toMatchObject({ boundaryId: '124', pages: 2 })
+    expect(result.records).toHaveLength(24)
+  })
+
+  it('honors a long server cooldown across manual retries without holding the sync open', async () => {
+    const request = vi.fn(async () => new Response(null, { status: 429, headers: { 'Retry-After': '120' } }))
+    vi.stubGlobal('fetch', request)
+    const started = clock.now
+    await expect(syncMiHoYoGacha('genshin', source, 'fixture')).rejects.toThrow('请求过快')
+    clock.now += 30_000
+    await expect(syncMiHoYoGacha('genshin', source, 'fixture')).rejects.toThrow('请求过快')
+    expect(request).toHaveBeenCalledOnce()
+    expect(clock.now - started).toBe(30_000)
+  })
+
+  it('stops on cancellation during cooldown without another request', async () => {
+    const controller = new AbortController()
+    const request = vi.fn(async () => Response.json({ retcode: -110 }))
+    vi.stubGlobal('fetch', request)
+    await expect(syncMiHoYoGacha('genshin', source, 'fixture', {
+      cancellation: controller.signal,
+      onProgress(info) { if (info.retryAfterSeconds) controller.abort() }
+    })).rejects.toThrow('已取消')
+    expect(request).toHaveBeenCalledOnce()
+  })
+
   it('accepts named Genshin wishes with an empty item_id and uses the pull ID for paging and sync', async () => {
     const wishes = history(21, 1021).map(row => ({ ...row, item_id: '' }))
     const log = stubGenshinApi(wishes)
@@ -321,8 +403,9 @@ describe('MiHoYo incremental history sync', () => {
     })
     await expect(syncMiHoYoGacha('genshin', source, 'fixture', {
       checkpoints: initial.checkpoints
-    })).rejects.toThrow('请求过快')
-    expect(pagesFor(log)).toBe(2)
+    })).rejects.toThrow(/请求过快.*已获取 20 条但尚未保存，原有记录已保留/)
+    expect(pagesFor(log)).toBe(5)
+    expect(log.at(-1)?.page).toBe(2)
   })
 
   it('ignores incremental boundaries in full mode and traverses to the oldest page', async () => {

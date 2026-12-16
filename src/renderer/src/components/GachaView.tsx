@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
 import type { AddonDescriptor, AppEntry, GachaPoolStat, GachaRecordPage, GachaStats } from '@shared/types'
-import { failureText, rankClass } from '../format'
+import { errorReason, failureText, rankClass } from '../format'
 import { confirm } from './confirm'
 import NewGameHistoryActions from './NewGameHistoryActions'
 import NteHistoryNotes from './NteHistoryNotes'
@@ -272,6 +272,11 @@ export default function GachaView({
         const result = await window.api.gachaUpdateMiHoYo(entry.id, source.trim(), mode)
         onToast(result.message ?? `更新完成：新增 ${result.added} 条，共 ${result.total} 条`)
       } catch (error) {
+        const reason = errorReason(error)
+        if (reason.startsWith('抽卡接口请求过快')) {
+          onToast(reason)
+          return
+        }
         onToast(failureText(
           error,
           mode === 'full'

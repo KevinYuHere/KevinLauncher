@@ -13,8 +13,13 @@ import {
 } from './gachaSync'
 
 const PAGE_SIZE = 20
-const PAGE_DELAY = 250
+const PAGE_DELAY = 600
+const RETRY_DELAYS = [2000, 4000, 8000]
+const MAX_RETRY_WAIT = 60_000
 const REQUEST_TIMEOUT = 20_000
+// Also pace duplicate app bindings and a manual retry after a failed sync.
+// No URL or account data is retained.
+const nextRequest = new Map<MiHoYoGame, number>()
 
 export function toApiPrefix(game: MiHoYoGame, input: string): string {
   const { endpoint, query } = parseMiHoYoLink(game, input)
@@ -65,7 +70,14 @@ function readDraw(input: unknown, pageTimezone: unknown): ParsedDraw {
   }
 }
 
-async function requestPage(url: string, signal: AbortSignal): Promise<ParsedDraw[]> {
+function rateLimit(response: Response): { retryAfter: number } {
+  const value = response.headers.get('retry-after')?.trim()
+  if (!value) return { retryAfter: 0 }
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now()
+  return { retryAfter: Number.isSafeInteger(ms) && ms > 0 ? ms : 0 }
+}
+
+async function requestPage(url: string, signal: AbortSignal): Promise<ParsedDraw[] | { retryAfter: number }> {
   let response: Response
   try {
     response = await fetch(url, {
@@ -78,6 +90,7 @@ async function requestPage(url: string, signal: AbortSignal): Promise<ParsedDraw
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
+    if (response.status === 429) return rateLimit(response)
     throw new Error(`抽卡接口暂不可用（HTTP ${response.status}）`)
   }
   let envelope: { retcode?: unknown; data?: { list?: unknown; region_time_zone?: unknown } } | null
@@ -87,7 +100,7 @@ async function requestPage(url: string, signal: AbortSignal): Promise<ParsedDraw
     throw new Error('抽卡接口返回了无法读取的数据')
   }
   if (!envelope || typeof envelope.retcode !== 'number') throw new Error('抽卡接口返回了无效数据')
-  if (envelope.retcode === -110) throw new Error('抽卡接口请求过快，请稍后重试')
+  if (envelope.retcode === -110) return rateLimit(response)
   if (envelope.retcode !== 0) {
     throw new Error(`抽卡接口拒绝请求（${envelope.retcode}），请在游戏内重新打开记录后获取链接`)
   }
@@ -99,6 +112,35 @@ async function requestPage(url: string, signal: AbortSignal): Promise<ParsedDraw
 export interface PageProgress {
   bannerName: string
   page: number
+  retryAfterSeconds?: number
+}
+
+function pageReader(game: MiHoYoGame, signal: AbortSignal, progress?: (info: PageProgress) => void) {
+  let interval = PAGE_DELAY
+  return async (url: string, info: PageProgress): Promise<ParsedDraw[]> => {
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted()
+      while (true) {
+        const pause = Math.ceil((nextRequest.get(game) ?? 0) - performance.now())
+        if (pause <= 0) break
+        if (pause > MAX_RETRY_WAIT) throw new Error('抽卡接口请求过快，请稍后再更新')
+        await wait(pause, undefined, { signal })
+      }
+      nextRequest.set(game, performance.now() + interval)
+      progress?.(info)
+      const result = await requestPage(url, signal)
+      if (Array.isArray(result)) return result
+
+      // Keep the cursor fixed. A throttled response never counts as a page.
+      interval = Math.min(interval * 2, 2400)
+      const delay = Math.max(RETRY_DELAYS[attempt] ?? interval, result.retryAfter)
+      nextRequest.set(game, Math.max(nextRequest.get(game) ?? 0, performance.now() + delay))
+      if (attempt >= RETRY_DELAYS.length || delay > MAX_RETRY_WAIT) {
+        throw new Error('抽卡接口请求过快，请稍后再更新')
+      }
+      progress?.({ ...info, retryAfterSeconds: Math.ceil(delay / 1000) })
+    }
+  }
 }
 
 export interface MiHoYoSyncOptions {
@@ -121,8 +163,6 @@ export interface MiHoYoSyncResult {
 }
 
 interface BannerSyncResult {
-  uid?: string
-  records: ParsedDraw[]
   checkpoint?: MiHoYoSyncCheckpoint
   earlyStopped: boolean
   pages: number
@@ -141,11 +181,10 @@ async function syncBanner(
   banner: GachaTypeDef,
   mode: MiHoYoSyncMode,
   checkpoints: readonly MiHoYoSyncCheckpoint[],
-  progress: ((info: PageProgress) => void) | undefined,
-  signal: AbortSignal
+  readPage: ReturnType<typeof pageReader>,
+  collect: (draw: ParsedDraw) => void
 ): Promise<BannerSyncResult> {
   const pool = poolGroup(game, banner.type)
-  const records: ParsedDraw[] = []
   const seen = new Set<string>()
   let uid: string | undefined
   let trusted: MiHoYoSyncCheckpoint | undefined
@@ -159,14 +198,13 @@ async function syncBanner(
   let cursor = '0'
 
   for (let page = 1; ; page++) {
-    progress?.({ bannerName: banner.name, page })
     const pagination = new URLSearchParams({
       [queryName]: banner.type,
       page: String(page),
       size: String(PAGE_SIZE),
       end_id: cursor
     })
-    const rows = await requestPage(`${prefix}&${pagination}`, signal)
+    const rows = await readPage(`${prefix}&${pagination}`, { bannerName: banner.name, page })
     pages++
     if (page > 1 && rows.length) {
       // A later page must start strictly below the previous cursor. A repeated
@@ -193,7 +231,7 @@ async function syncBanner(
       if (priorId !== undefined && compareSourceIds(id, priorId) >= 0) pageAnomaly = true
       priorId = id
       if (newest === undefined || compareSourceIds(id, newest) > 0) newest = id
-      records.push(draw)
+      collect(draw)
     }
 
     if (watermark !== undefined && !boundaryExamined) {
@@ -221,7 +259,6 @@ async function syncBanner(
     }
     cursor = next ?? '0'
     if (cursor === '0') throw new Error('抽卡接口返回了无效分页游标')
-    await wait(PAGE_DELAY, undefined, { signal })
   }
 
   let checkpoint: MiHoYoSyncCheckpoint | undefined
@@ -233,7 +270,7 @@ async function syncBanner(
       game, uid, pool, boundaryId: newest, completedAt: Date.now(), pages
     }
   }
-  return { uid, records, checkpoint, earlyStopped, pages }
+  return { checkpoint, earlyStopped, pages }
 }
 
 export async function syncMiHoYoGacha(
@@ -254,6 +291,7 @@ export async function syncMiHoYoGacha(
   const unique = new Map<string, GachaRecord>()
   const checkpoints = new Map<string, MiHoYoSyncCheckpoint>()
   const known = mode === 'incremental' ? options.checkpoints ?? [] : []
+  const readPage = pageReader(game, signal, options.onProgress)
   let uid: string | undefined
   let pages = 0
   let earlyStopped = false
@@ -261,32 +299,23 @@ export async function syncMiHoYoGacha(
   try {
     for (const banner of config.gachaTypes) {
       if (banner.displayOnly) continue
-      const result = await syncBanner(
-        game, prefix, queryName, banner, mode, known, options.onProgress, signal
-      )
-      pages += result.pages
-      earlyStopped ||= result.earlyStopped
-      if (result.uid !== undefined) {
-        if (uid !== undefined && uid !== result.uid) {
-          throw new Error('抽卡接口在同一次查询中返回了不同账号')
-        }
-        uid = result.uid
-      }
-      const account = result.uid
-      if (result.records.length && account === undefined) throw new Error('抽卡接口返回了无效记录')
-      for (const draw of result.records) {
-        const id = `${game}:${account}:${draw.id}`
-        if (unique.has(id)) continue
+      const result = await syncBanner(game, prefix, queryName, banner, mode, known, readPage, draw => {
+        uid ??= draw.uid
+        if (uid !== draw.uid) throw new Error('抽卡接口在同一次查询中返回了不同账号')
+        const id = `${game}:${draw.uid}:${draw.id}`
+        if (unique.has(id)) return
         const gachaType = game === 'genshin' && banner.type === '301' && draw.gachaType === '400'
           ? '400'
           : banner.type
         unique.set(id, {
-          id, appId, game, uid: account!, gachaType, bannerName: banner.name,
+          id, appId, game, uid: draw.uid, gachaType, bannerName: banner.name,
           itemId: draw.item, itemName: draw.name, rankType: draw.rank, time: draw.time,
           timezone: draw.timezone, lang: draw.lang, gachaId: draw.gachaId,
           timestampMs: gachaTimeWithOffset(draw.time, draw.timezone)
         })
-      }
+      })
+      pages += result.pages
+      earlyStopped ||= result.earlyStopped
       if (result.checkpoint) {
         checkpoints.set(
           syncKey(game, result.checkpoint.uid, result.checkpoint.pool),
@@ -295,9 +324,10 @@ export async function syncMiHoYoGacha(
       }
     }
   } catch (error) {
-    if (unique.size === 0) throw error
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`${message}。已获取 ${unique.size} 条但尚未保存，原有记录已保留`, { cause: error })
+    const failure = signal.aborted ? new Error(options.cancellation?.aborted ? '抽卡同步已取消' : '抽卡同步超时，请稍后重试') : error
+    if (unique.size === 0) throw failure
+    const message = failure instanceof Error ? failure.message : String(failure)
+    throw new Error(`${message}。已获取 ${unique.size} 条但尚未保存，原有记录已保留`, { cause: failure })
   }
   return {
     records: [...unique.values()],
