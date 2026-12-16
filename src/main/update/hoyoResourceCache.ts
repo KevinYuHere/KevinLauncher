@@ -5,7 +5,7 @@ import { stagedWrites } from '../services/diskSpace'
 import type { HardLinkService } from '../services/hardLinkService'
 import { downloadGameFile } from './hoyoNetwork'
 import { requirePlainGamePath } from './hoyoFiles'
-import { temporaryGameFile } from './hoyoTemp'
+import { sophonTemporaryFile } from './hoyoTemp'
 
 export type CacheFileVerifier = (file: string, signal: AbortSignal) => Promise<boolean>
 
@@ -30,10 +30,10 @@ export async function cacheHoYoResource(root: string, path: string, url: string,
   if (links && md5 && await links.tryLink(path, size, md5, signal)) return true
   const published = !await matches(path, true)
   if (published) {
-    const tmp = work ? temporaryGameFile(root, work, 'cache-downloads', path) : path + '.tmp'
+    const tmp = await sophonTemporaryFile(root, work, 'cache-downloads', path)
     await requirePlainGamePath(root, tmp)
     // With neither a digest nor a verifier, a stale temporary file of the right
-    // size would pass as this download. Discard only this task's temp file; the
+    // size would pass as this download. Discard the temp file first. The
     // published target stays untouched until the new file is ready.
     if (!md5 && !verify) await fs.rm(tmp, { force: true })
     const have = work ? (await fs.stat(tmp).catch(() => undefined))?.size ?? 0 : 0

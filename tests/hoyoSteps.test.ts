@@ -9,8 +9,7 @@ import { forEachResource, HoYoSteps, storageConcurrency } from '../src/main/upda
 import { HoYoWorker, HoYoWorkerStopped, type SophonSetup } from '../src/main/update/hoyoWorker'
 import { fields } from '../src/main/update/sophonProto'
 import { hoyoPortBudget } from '../src/main/update/hoyoNetwork'
-import { gameWorkKey, temporaryGameFile } from '../src/main/update/hoyoTemp'
-import { openSophonCacheOwnership } from '../src/main/update/sophonCacheOwnership'
+import { gameWorkKey } from '../src/main/update/hoyoTemp'
 import { startHoyoHttpFixture } from './fixtures/hoyoHttpFixture'
 
 const md5 = (bytes: Buffer) => createHash('md5').update(bytes).digest('hex')
@@ -117,11 +116,10 @@ it.skipIf(process.platform !== 'win32' || typeof zlib.zstdCompressSync !== 'func
     const manifest = Buffer.concat([data(1, item), num(3, 2)])
     fixture.route('/manifest', { body: manifest })
     fixture.route('/blob', { body: blob, interrupt: { after: 9, mode: 'wait' } }, { body: blob })
-    const cacheTarget = gameWorkKey('test', '1.0', '2.0', 'sophon-cache')
     const work = gameWorkKey('test', '1.0', '2.0', 'preDownload')
     const setup: SophonSetup = {
       launcherVersion: '2.0.5', gameId: 'test', userData: join(root, 'user'), dir: game, version: '1.0', predownload: true,
-      hpatchz: resolve('resources/hpatchz.exe'), blacklist: [], work, cacheTarget, plan: {
+      hpatchz: resolve('resources/hpatchz.exe'), blacklist: [], work, plan: {
         kind: 'patch', mainBuild: { buildId: 'm', tag: '2.0', categories: [] },
         patch: { patchId: 'p', tag: '2.0', categories: [{ categoryId: 'game', matchingField: 'game', manifestId: 'manifest',
           manifestMd5: md5(manifest), manifestSize: manifest.length, manifestCompression: 0, manifestSuffix: '', manifestUrlPrefix: fixture.url,
@@ -133,7 +131,7 @@ it.skipIf(process.platform !== 'win32' || typeof zlib.zstdCompressSync !== 'func
     await worker.run({ type: 'prepare', setup }, ctx)
     const controller = new AbortController()
     await expect(worker.run({ type: 'update' }, { ...silent, signal: controller.signal, progress(n) { if (n >= 9) controller.abort() } })).rejects.toThrow()
-    expect((await fs.stat(temporaryGameFile(game, work, 'cache-downloads', join(game, 'ldiff', 'blob')))).size).toBe(9)
+    expect((await fs.stat(join(game, 'ldiff', 'blob.tmp'))).size).toBe(9)
     await worker.run({ type: 'update' }, ctx)
     await worker.close()
     await fs.writeFile(join(game, 'previous.bin'), source)
@@ -145,25 +143,30 @@ it.skipIf(process.platform !== 'win32' || typeof zlib.zstdCompressSync !== 'func
     const next = join(game, 'ldiff', 'next-version-blob')
     await fs.writeFile(foreign, 'third-party data')
     await fs.writeFile(next, 'next version')
-    const nextCache = await openSophonCacheOwnership(game, gameWorkKey('test', '2.0', '3.0', 'sophon-cache'))
-    await nextCache.record(next, true)
-    await nextCache.save()
+    await fs.mkdir(join(game, 'chunk'), { recursive: true })
+    await fs.writeFile(join(game, 'chunk', 'extra'), 'older chunk')
+    expect(await fs.readFile(join(game, 'ldiff', 'blob'))).toEqual(blob)
     worker = new HoYoWorker(script)
-    await worker.run({ type: 'prepare', setup: { ...setup, predownload: false, work: gameWorkKey('test', '1.0', '2.0', 'update') } }, ctx)
+    const update = { ...setup, predownload: false, work: gameWorkKey('test', '1.0', '2.0', 'update') }
+    if (!noBase) {
+      await worker.run({ type: 'prepare', setup: { ...update, hpatchz: join(root, 'missing.exe') } }, ctx)
+      await expect(worker.run({ type: 'update' }, ctx)).rejects.toThrow()
+      await worker.close()
+      expect(await fs.readFile(join(game, 'ldiff', 'blob'))).toEqual(blob)
+      expect(await fs.readFile(join(game, 'chunk', 'extra'), 'utf8')).toBe('older chunk')
+      expect(await fs.readFile(join(game, 'previous.bin'))).toEqual(source)
+      worker = new HoYoWorker(script)
+    }
+    await worker.run({ type: 'prepare', setup: update }, ctx)
     const stages: string[] = []
     const receiver = { ...ctx, phase(message: string, phase: string) { stages.push(phase + '/' + message) } }
     await worker.run({ type: 'update' }, receiver)
+    // Both entire cache trees are cleared on update completion, before verification.
+    for (const name of ['chunk', 'ldiff']) await expect(fs.stat(join(game, name))).rejects.toMatchObject({ code: 'ENOENT' })
     await worker.run({ type: 'verify' }, receiver)
-    expect(stages).toEqual(['extracting/正在应用游戏补丁…', 'checking/正在校验更新文件…'])
+    expect(stages).toEqual(['extracting/正在应用游戏补丁…', 'checking/正在清理旧版本文件…', 'checking/正在校验更新文件…'])
     expect(await fs.readFile(join(game, 'patched.bin'))).toEqual(output)
     expect(await fs.readFile(donor, 'utf8')).toBe('unrelated')
-    const cache = await openSophonCacheOwnership(game, cacheTarget)
-    await cache.release()
-    await cache.save()
-    await expect(fs.stat(join(game, 'ldiff', 'blob'))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await fs.readFile(foreign, 'utf8')).toBe('third-party data')
-    expect(await fs.readFile(next, 'utf8')).toBe('next version')
-    expect(await fs.readFile(join(game, 'ldiff', 'blob_2'), 'utf8')).toBe('unrelated')
     if (noBase) expect(await fs.readFile(join(game, 'previous.bin'))).toEqual(source)
     else await expect(fs.stat(join(game, 'previous.bin'))).rejects.toThrow()
     expect(fixture.requests.filter(r => r.path === '/blob').map(r => r.range)).toEqual([null, 'bytes=9-'])

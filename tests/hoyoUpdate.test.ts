@@ -11,7 +11,7 @@ import { UpdateManager } from '../src/main/update/updateManager'
 import { hoyoPortBudget, withHoYoNetwork } from '../src/main/update/hoyoNetwork'
 import { moveCachedResources, preparePackageVerification } from '../src/main/update/hoyoPackages'
 import { gameWorkKey } from '../src/main/update/hoyoTemp'
-import { openSophonCacheOwnership } from '../src/main/update/sophonCacheOwnership'
+import { clearSophonCaches, cleanHoYoTempFiles } from '../src/main/update/hoyoCleanup'
 
 let userData: string
 vi.mock('electron', () => ({
@@ -82,33 +82,31 @@ it('does not move a cached asset through a redirected game subdirectory', async 
   expect(await fs.readdir(outside)).toEqual([])
 })
 
-it('retains shared cache files and replacements with a different file identity', async () => {
-  const root = await fs.mkdtemp(join(tmpdir(), 'kl-cache-ownership-'))
+it('cleans cache trees and temp files only inside the game, skipping redirected folders', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'kl-cleanup-')))
   clean.push(() => fs.rm(root, { recursive: true, force: true }))
-  const dir = await fs.realpath(root)
-  await fs.mkdir(join(dir, 'chunk'))
-  const shared = join(dir, 'chunk', 'shared'), changed = join(dir, 'chunk', 'replaced')
-  await Promise.all([fs.writeFile(shared, 'shared bytes'), fs.writeFile(changed, 'original bytes')])
-  const oldTarget = gameWorkKey('genshin', '1.0', '2.0', 'sophon-cache')
-  const newTarget = gameWorkKey('genshin', '1.0', '3.0', 'sophon-cache')
-  const original = await openSophonCacheOwnership(dir, oldTarget)
-  await original.record(shared, true)
-  await original.record(changed, true)
-  await original.save()
-  const second = await openSophonCacheOwnership(dir, newTarget)
-  await second.record(shared, false)
-  await second.save()
-  await fs.rename(changed, changed + '.old')
-  await fs.writeFile(changed, 'new file at the same path')
-  const cleanup = await openSophonCacheOwnership(dir, oldTarget)
-  await cleanup.release()
-  await cleanup.save()
-  expect(await fs.readFile(shared, 'utf8')).toBe('shared bytes')
-  expect(await fs.readFile(changed, 'utf8')).toBe('new file at the same path')
-  const nextCleanup = await openSophonCacheOwnership(dir, newTarget)
-  await nextCleanup.release()
-  await expect(fs.stat(shared)).rejects.toMatchObject({ code: 'ENOENT' })
+  const dir = join(root, 'game')
+  const outside = join(root, 'elsewhere')
+  await fs.mkdir(outside)
+  await fs.mkdir(join(dir, 'ldiff', 'sub'), { recursive: true })
+  await fs.writeFile(join(outside, 'keep.tmp'), 'outside')
+  await fs.symlink(outside, join(dir, 'chunk'), 'junction')
+  await fs.symlink(outside, join(dir, 'ldiff', 'sub', 'escape'), 'junction')
+  await fs.writeFile(join(dir, 'ldiff', 'file'), 'archive')
+  await fs.writeFile(join(dir, 'extra.tmp'), 'temporary')
+  await fs.writeFile(join(dir, 'keep.tmp.bak'), 'backup')
+  const deleteFolder = vi.fn()
+  await clearSophonCaches(dir, { deleteFolder })
+  expect(deleteFolder).toHaveBeenCalledOnce()
+  expect(deleteFolder).toHaveBeenCalledWith(join(dir, 'ldiff'))
+  await expect(fs.stat(join(dir, 'ldiff'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await fs.readFile(join(dir, 'extra.tmp'), 'utf8')).toBe('temporary')
+  await cleanHoYoTempFiles(dir, signal)
+  await expect(fs.stat(join(dir, 'extra.tmp'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await fs.readFile(join(outside, 'keep.tmp'), 'utf8')).toBe('outside')
+  expect(await fs.readFile(join(dir, 'keep.tmp.bak'), 'utf8')).toBe('backup')
 })
+
 
 describe('Starward 0.19.0 update preparation', () => {
   it.each([true, false])('selects patch solely by DiffTags; advertised=%s', async hit => {
@@ -122,6 +120,22 @@ describe('Starward 0.19.0 update preparation', () => {
     const plan = await getSophonPlan(main, { ...pre, diffTags: hit ? ['1.0'] : [] }, '1.0', signal)
     expect(plan.kind).toBe(hit ? 'patch' : 'chunk')
     expect(calls).toEqual(hit ? ['getBuild/main', 'getPatchBuild/pre'] : ['getBuild/main', 'getBuild/main/1.0', 'getBuild/pre'])
+  })
+  it('can prepare without historical metadata but still requires the target build', async () => {
+    vi.stubGlobal('fetch', async (input: string) => {
+      const url = new URL(input)
+      if (url.searchParams.has('tag')) throw new Error('historical endpoint offline')
+      return envelope({ build_id: 'current', tag: '3.0', manifests: [] })
+    })
+    const target = { ...pre, diffTags: [] }
+    await expect(getSophonPlan(main, target, '1.0', signal)).resolves.toMatchObject({
+      kind: 'chunk', localBuild: undefined, build: { buildId: 'current' }
+    })
+    vi.stubGlobal('fetch', async (input: string) => {
+      if (new URL(input).searchParams.get('branch') === pre.branch) throw new Error('target offline')
+      return envelope({ build_id: 'current', tag: '3.0', manifests: [] })
+    })
+    await expect(getSophonPlan(main, target, '1.0', signal)).rejects.toThrow('target offline')
   })
   it('stops a missing advertised patch without fetching the target chunk', async () => {
     const calls: string[] = []
@@ -286,8 +300,8 @@ it.skipIf(process.platform !== 'win32').each(['ok', 'current', 'bad-sdk', 'resum
       expect(await fs.readFile(join(dir, 'wpf.bin'), 'utf8')).toBe('wpf')
       for (const name of ['base', 'new']) expect(await fs.readFile(join(dir, name), 'utf8')).toBe('changed')
       const names = await fs.readdir(dir)
-      expect(await fs.readFile(join(dir, 'unrelated.tmp'), 'utf8')).toBe('keep this file')
-      expect(await fs.readFile(join(dir, 'nested', 'unrelated_tmp'), 'utf8')).toBe('keep this file too')
+      await expect(fs.stat(join(dir, 'unrelated.tmp'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(fs.stat(join(dir, 'nested', 'unrelated_tmp'))).rejects.toMatchObject({ code: 'ENOENT' })
       for (const name of ['old', 'base.hdiff', 'lost.hdiff', 'map.diff', 'hdifffiles.txt', 'hdiffmap.json']) expect(names).not.toContain(name)
       if (process.platform === 'win32') {
         const flags = execFileSync('attrib.exe', [join(dir, 'nested', 'flags.bin')], { encoding: 'utf8', windowsHide: true })
@@ -319,7 +333,7 @@ it('rejects a known wrong game, wrong region or channel before contacting HoYoPl
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it('keeps the original Sophon file when an applied patch fails target validation', async () => {
+it('removes the Sophon base after generation and leaves an invalid output to repair', async () => {
   const { runSophonPatch } = await import('../src/main/update/sophonPatch')
   const dir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'kl-ldiff-bad-output-')))
   clean.push(() => fs.rm(dir, { recursive: true, force: true }))
@@ -346,7 +360,7 @@ it('keeps the original Sophon file when an applied patch fails target validation
     patcher, [], () => {}, signal, undefined,
     { tasks: [{ category, chunk, asset, mode: 0 }], deletes: [] })
   if (!native) expect(await fs.readFile(join(dir, 'base.bin.fixture'), 'utf8')).toBe('ran')
-  expect(await fs.readFile(join(dir, 'base.bin'), 'utf8')).toBe('old')
+  await expect(fs.stat(join(dir, 'base.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(fs.access(join(dir, 'target.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 

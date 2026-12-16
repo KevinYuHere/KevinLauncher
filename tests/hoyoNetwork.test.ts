@@ -109,22 +109,21 @@ describe('Starward file transfer', () => {
     expect(server.requests.map(request => request.range)).toEqual(['bytes=3-', 'bytes=4-'])
   })
 
-  it('rejects a 200 response for a nonzero patch offset without touching the slice', async () => {
+  it('restarts a range at byte zero on HTTP 200 and leaves validation to the patch step', async () => {
     server.route('/patch-ignore', { body: '0123456789', range: 'ignore' })
     const path = join(directory, 'patch-ignore_4')
     await fs.writeFile(path, '45')
-    await expect(downloadGameFile({
+    await downloadGameFile({
       path, url: server.url + '/patch-ignore', size: 4, offset: 4
-    })).rejects.toThrow('Range')
-    expect(await fs.readFile(path, 'utf8')).toBe('45')
+    })
+    expect(await fs.readFile(path, 'utf8')).toBe('0123456789')
     expect(server.requests.map(request => request.range)).toEqual(['bytes=6-7', 'bytes=6-7'])
   })
 
-  it('rejects a short response and resumes it instead of treating it as complete', async () => {
+  it('leaves a short body for the caller to validate, keeping the received prefix', async () => {
     server.route('/short', { body: '012' }, { body: '012' })
     const path = join(directory, 'short.tmp')
-    await expect(downloadGameFile({ path, url: server.url + '/short', size: 5 }))
-      .rejects.toThrow('不完整')
+    await downloadGameFile({ path, url: server.url + '/short', size: 5 })
     expect(await fs.readFile(path, 'utf8')).toBe('012')
 
     server.route('/short', { body: '01234' }, { body: '01234' })

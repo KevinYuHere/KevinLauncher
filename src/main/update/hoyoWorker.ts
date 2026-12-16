@@ -15,7 +15,6 @@ export interface SophonSetup {
   hpatchz: string
   blacklist: string[]
   work?: string
-  cacheTarget?: string
 }
 export type SophonCommand = { type: 'prepare'; setup: SophonSetup } | { type: 'update' | 'verify' | 'park' | 'dispose' }
 type Reply = { type: 'done' } | { type: 'error'; message: string }

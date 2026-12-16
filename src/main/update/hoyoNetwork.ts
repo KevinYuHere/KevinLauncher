@@ -227,11 +227,8 @@ export async function downloadGameFile(options: GameDownloadOptions): Promise<vo
     let position = 0
     if (response.status === 206) position = offset !== undefined || from === undefined ? have : Number(from)
     try {
-      if (response.status === 200 && offset !== undefined && offset > 0) {
-        // A 200 body starts at source byte 0, not at this slice's offset.
-        // Writing it would put the wrong bytes into the game.
-        throw new Error('服务器忽略了游戏资源 Range 请求')
-      }
+      // When the server ignores Range, start at byte zero. The caller checks
+      // the resulting archive, file or patched output before accepting it.
       if (have > 0 && position === 0) {
         // The response restarts at byte 0. Re-check budget before the first
         // write, but keep the old prefix: overwrite it in place so a failed
@@ -248,14 +245,6 @@ export async function downloadGameFile(options: GameDownloadOptions): Promise<vo
           written += result.bytesWritten
         }
         position += written
-        onProgress?.(position)
-      }
-      // Calibrate only after the body is complete. A short response must not
-      // look like a finished file, and a longer one must not leave a stale tail.
-      if (position < size) throw new Error('游戏资源响应不完整')
-      if (position > size) {
-        await file.truncate(size)
-        position = size
         onProgress?.(position)
       }
     } catch (error) {

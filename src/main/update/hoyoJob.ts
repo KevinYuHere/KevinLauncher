@@ -11,8 +11,7 @@ import { applyPackages, componentSteps, downloadPackages, moveCachedResources, p
   prepareGameDirectory, preparePackageVerification, verifyUpdatedPackages, writeIni } from './hoyoPackages'
 import { validateHoYoInstall } from './hoyoInstall'
 import { cleanGameWork, gameWorkKey, validateGameWork } from './hoyoTemp'
-import { openSophonCacheOwnership } from './sophonCacheOwnership'
-import { log } from '../services/logger'
+import { cleanHoYoTempFiles } from './hoyoCleanup'
 import type { UpdateMode } from '@shared/types'
 
 export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMode, paths: {
@@ -62,8 +61,7 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
         const plan = await getSophonPlan(main, target, local, signal, audio, ignoreFields, warm, scenario)
         worker = new HoYoWorker(paths.worker)
         const setup: SophonSetup = { dir, gameId: GAME_IDS[game], userData: paths.userData, launcherVersion: paths.launcherVersion,
-          plan, version: local, predownload, hpatchz: paths.hpatchz, blacklist, work,
-          cacheTarget: gameWorkKey(game, local, version, 'sophon-cache') }
+          plan, version: local, predownload, hpatchz: paths.hpatchz, blacklist, work }
         await worker.run({ type: 'prepare', setup }, { signal, ...activity })
       }
       const [chunk, extra] = await Promise.allSettled([prepareChunks(), prepareExtra()])
@@ -72,9 +70,9 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
       steps.push(async ctx => {
         if (!predownload) await moveCachedResources(dir, config, ctx.signal)
         await worker!.run({ type: 'update' }, ctx)
+        if (!predownload) ini.delete('predownload')
       })
       if (!predownload) steps.push(async ctx => {
-        ctx.phase('正在校验更新文件…', 'checking', 1)
         await moveCachedResources(dir, config, ctx.signal)
         await worker!.run({ type: 'verify' }, ctx)
       })
@@ -104,7 +102,8 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
         if (checkedFiles) {
           ctx.phase('正在解压并应用游戏更新…', 'extracting', 1)
           links ??= new HardLinkService(paths.userData, GAME_IDS[game], platform)
-          await applyPackages(dir, files, paths.hpatchz, ctx.signal, links, work, checkedFiles, concurrency.patch)
+          await applyPackages(dir, files, paths.hpatchz, ctx.signal, links, checkedFiles, concurrency.patch)
+          ini.delete('predownload')
         }
       })
       if (verification) steps.push(async ctx => {
@@ -118,17 +117,11 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
     steps.push(async ctx => {
       ctx.phase('正在保存游戏版本…', 'checking', 1)
       if (predownload) ini.set('predownload', [local, version, audioEnumNames(audio)].join(','))
-      else { ini.set('game_version', version); ini.delete('predownload') }
+      else ini.set('game_version', version)
       ctx.signal.throwIfAborted()
       await cleanGameWork(dir, work)
+      await cleanHoYoTempFiles(dir, ctx.signal)
       await writeIni(dir, game, ini)
-      if (flow === 'chunk' && !predownload) {
-        try {
-          const cache = await openSophonCacheOwnership(dir, gameWorkKey(game, local, version, 'sophon-cache'))
-          await cache.release()
-          await cache.save()
-        } catch (error) { log('游戏已更新，暂时无法回收归档缓存', error) }
-      }
     })
     return new HoYoSteps(steps, close, async () => {
       try {

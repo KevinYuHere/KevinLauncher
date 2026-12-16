@@ -42,11 +42,7 @@ function packageIdentity(file: PackageFile): { size: number; md5: string } {
   return { size: file.size, md5: file.md5.toLowerCase() }
 }
 
-/**
- * The public package archives are addressed by the official name, size and
- * MD5. This private staging path is therefore already a content identity and
- * needs no sidecar. Different archives with the same name never collide.
- */
+/** Public packages interrupted in 3.1.5 used a content-addressed staging directory. */
 function sharedTemporary(dir: string, file: PackageFile, destination: string): string {
   const { size, md5 } = packageIdentity(file)
   const key = sha256Bytes(Buffer.from(JSON.stringify(['file-archive-v1', relative(dir, destination), size, md5])))
@@ -62,29 +58,24 @@ async function inspectSource(dir: string, path: string, size: number, md5: strin
     if (error.code === 'ENOENT') return null
     throw error
   })
-  if (!entry?.isFile() || entry.isSymbolicLink() || entry.size > size) return null
-  if (entry.size === size) {
-    return (await md5File(path, signal)) === md5 ? { path, size, complete: true, shared } : null
-  }
-  return entry.size > 0 ? { path, size: entry.size, complete: false, shared } : null
+  if (!entry?.isFile() || entry.isSymbolicLink()) return null
+  if (entry.size < size) return { path, size: entry.size, complete: false, shared }
+  const complete = entry.size === size && (await md5File(path, signal)) === md5
+  return { path, size: complete ? size : 0, complete, shared }
 }
 
-/**
- * Look only at this job's own work directory plus the content-addressed
- * staging path shared by public package archives. Enumerating unrelated work
- * directories would let one task rename or delete another task's breakpoint.
- */
+/** Prefer a complete archive, then the longest available prefix. Include 3.1.5 breakpoints. */
 async function findSource(dir: string, file: PackageFile, work: string, shared: boolean,
   signal?: AbortSignal
 ): Promise<ArchiveSource | undefined> {
   const { size, md5 } = packageIdentity(file)
   const destination = gamePath(dir, file.name)
   const candidates: { path: string; shared: boolean }[] = [
+    { path: destination + '.tmp', shared: false },
     { path: temporaryGameFile(dir, work, 'downloads', destination), shared: false }
   ]
   if (shared) {
-    const path = sharedTemporary(dir, file, destination)
-    if (path.toLowerCase() !== candidates[0].path.toLowerCase()) candidates.push({ path, shared: true })
+    candidates.push({ path: sharedTemporary(dir, file, destination), shared: true })
   }
   let partial: ArchiveSource | undefined
   for (const candidate of candidates) {
@@ -115,19 +106,9 @@ export async function planTransfers(dir: string, files: PackageFile[], work: str
       continue
     }
     const source = await findSource(dir, file, work, shared, signal)
-    if (source?.complete) {
-      plans.push({ file, destination, temporary: source.path, action: 'transfer', size, md5, remaining: 0, start: size, reported: 0, shared: source.shared })
-      continue
-    }
-    if (source) {
-      plans.push({ file, destination, temporary: source.path, action: 'transfer', size, md5,
-        remaining: size - source.size, start: source.size, reported: 0, shared: source.shared })
-      continue
-    }
-    const temporary = shared
-      ? sharedTemporary(dir, file, destination)
-      : temporaryGameFile(dir, work, 'downloads', destination)
-    plans.push({ file, destination, temporary, action: 'transfer', size, md5, remaining: size, start: 0, reported: 0, shared })
+    const start = source?.size ?? 0
+    plans.push({ file, destination, temporary: source?.path ?? destination + '.tmp', action: 'transfer', size, md5,
+      remaining: size - start, start, reported: 0, shared: source?.shared ?? false })
   }
   return plans
 }

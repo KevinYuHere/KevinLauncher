@@ -320,7 +320,7 @@ describe('LDIFF reconvergence plan', () => {
     expect(requests).toEqual([{ name: 'shared', range: undefined }])
   })
 
-  it('counts a same-length target without MD5 as missing and replaces it', async () => {
+  it('does not commit a same-length patch result without a target MD5', async () => {
     const blob = Buffer.from('AAAABBBB')
     const target: PatchSpec = {
       patchName: 'shared', blob, target: 'b.bin', content: blob.subarray(0, 4), offset: 0, length: 4, targetMd5: ''
@@ -331,7 +331,7 @@ describe('LDIFF reconvergence plan', () => {
 
     expect(await estimatePatchTransfer(build, '1.0', dir, [], false, signal)).toBe(4)
     await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared)
-    expect(await fs.readFile(join(dir, 'b.bin'))).toEqual(target.content)
+    expect(await fs.readFile(join(dir, 'b.bin'))).toEqual(Buffer.alloc(4, 0x58))
     expect(requests).toEqual([{ name: 'shared', range: 'bytes=0-3' }])
   })
 
@@ -347,67 +347,27 @@ describe('LDIFF reconvergence plan', () => {
     await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared)
     expect(await fs.readFile(join(dir, 'b.bin'))).toEqual(b.content)
     expect(requests).toEqual([{ name: 'shared', range: 'bytes=6-7' }])
-    // The old public slice is a read-only donor; only a private copy may grow.
-    expect(await fs.readFile(join(dir, 'ldiff', 'shared_4'))).toEqual(blob.subarray(4, 6))
+    expect(await fs.readFile(join(dir, 'ldiff', 'shared_4'))).toEqual(blob.subarray(4, 8))
   })
 
-  it('protects normalized Windows target paths from deletion and base cleanup', async () => {
-    const blob = Buffer.from('AAAABBBBCCCC')
-    const hot: PatchSpec = {
-      patchName: 'shared', blob,
-      target: 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets/new_hot.wem',
-      content: blob.subarray(0, 4), offset: 0, length: 4,
-      source: { name: 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets/old_hot.wem', content: Buffer.from('old!') }
-    }
-    const kept: PatchSpec = {
-      patchName: 'shared', blob,
-      target: 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets/kept.wem',
-      content: blob.subarray(4, 8), offset: 4, length: 4,
-      source: { name: 'zenlesszonezero_data/STREAMINGASSETS/AudioAssets/shared_base.wem', content: Buffer.from('base') }
+  it('keeps the base on a target MD5 hit, then removes only listed obsolete files', async () => {
+    const blob = Buffer.from('AAAABBBB')
+    const asset: PatchSpec = {
+      patchName: 'shared', blob, target: 'ready.bin', content: blob.subarray(0, 4), offset: 0, length: 4,
+      source: { name: 'old.bin', content: Buffer.from('base') }
     }
     const dir = await tmpDir()
-    await fs.mkdir(join(dir, 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets'), { recursive: true })
-    await writeGameFixture(dir, hot.target, hot.content)
-    await writeGameFixture(dir, kept.target, kept.content)
-    await writeGameFixture(dir, hot.source!.name, hot.source!.content)
-    await writeGameFixture(dir, kept.source!.name, kept.source!.content)
-    const oldCategory = 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets/old_category.wem'
-    const officialOnly = 'ZenlessZoneZero_Data/StreamingAssets/AudioAssets/old_category_keep.wem'
-    await writeGameFixture(dir, oldCategory, 'stale')
-    await writeGameFixture(dir, officialOnly, 'still referenced')
-    // A case-insensitive host maps these mixed-case markers onto the files
-    // above. Keep a same-spelling alias on case-sensitive hosts as well, so a
-    // broken normalization is observed there instead of deleting nothing.
-    const hotDelete = 'zenlesszonezero_data/streamingassets/audioassets/new_hot.wem'
-    const officialDelete = officialOnly.toLowerCase()
-    await writeGameFixture(dir, hotDelete, hot.content)
-    await writeGameFixture(dir, officialDelete, 'still referenced')
-    const deletes = [
-      hotDelete,
-      oldCategory,
-      officialDelete
-    ]
-    const { build, prepared } = setup([hot, kept], deletes)
-    const targetPaths = [
-      hot.target.toLowerCase(),
-      kept.target.toLowerCase(),
-      kept.source!.name.replaceAll('/', '\\'),
-      officialOnly.replaceAll('/', '\\')
-    ]
-
-    await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared, new Set(),
-      undefined, undefined, targetPaths)
-
-    expect(await fs.readFile(join(dir, hot.target))).toEqual(hot.content)
-    expect(await fs.readFile(join(dir, kept.target))).toEqual(kept.content)
-    expect(await fs.readFile(join(dir, kept.source!.name))).toEqual(kept.source!.content)
-    expect(await fs.readFile(join(dir, officialOnly))).toEqual(Buffer.from('still referenced'))
-    expect(await fs.readFile(join(dir, hotDelete))).toEqual(hot.content)
-    expect(await fs.readFile(join(dir, officialDelete))).toEqual(Buffer.from('still referenced'))
-    await expect(fs.stat(join(dir, hot.source!.name))).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(fs.stat(join(dir, oldCategory))).rejects.toMatchObject({ code: 'ENOENT' })
+    await writeGameFixture(dir, asset.target, asset.content)
+    await writeGameFixture(dir, 'old.bin', 'base')
+    await writeGameFixture(dir, 'obsolete.bin', 'old')
+    const { build, prepared } = setup([asset], ['obsolete.bin'])
+    await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared)
+    expect(await fs.readFile(join(dir, asset.target))).toEqual(asset.content)
+    expect(await fs.readFile(join(dir, 'old.bin'), 'utf8')).toBe('base')
+    await expect(fs.stat(join(dir, 'obsolete.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(requests).toEqual([])
   })
+
 
   it('estimates without creating game files and observes cancellation', async () => {
     const blob = Buffer.from('AAAABBBB')
@@ -434,7 +394,7 @@ describe('LDIFF reconvergence plan', () => {
     expect(requests.map(request => request.range)).toEqual(Array(4).fill('bytes=0-3'))
   }, 25_000)
 
-  it('keeps public slices and target temporary hard links untouched', async () => {
+  it('leaves a corrupt complete slice to final repair without changing hard-link donors', async () => {
     const blob = Buffer.from('AAAABBBBCCCC')
     const b: PatchSpec = { patchName: 'shared', blob, target: 'b.bin', content: blob.subarray(4, 8), offset: 4, length: 4 }
     const dir = await tmpDir()
@@ -452,11 +412,11 @@ describe('LDIFF reconvergence plan', () => {
     expect(await estimatePatchTransfer(build, '1.0', dir, [], false, signal, { work })).toBe(4)
     await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared, new Set(), work)
 
-    expect(await fs.readFile(join(dir, 'b.bin'))).toEqual(b.content)
-    expect(requests).toEqual([{ name: 'shared', range: 'bytes=4-7' }])
+    await expect(fs.stat(join(dir, 'b.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(requests).toEqual([])
     expect(await fs.readFile(join(dir, 'ldiff', 'shared_4'), 'utf8')).toBe('ZZZZ')
     expect(await fs.readFile(donor, 'utf8')).toBe('ZZZZ')
-    expect(await fs.readFile(join(dir, 'b.bin.tmp'), 'utf8')).toBe('tmp!')
+    await expect(fs.stat(join(dir, 'b.bin.tmp'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await fs.readFile(tempDonor, 'utf8')).toBe('tmp!')
   })
 
@@ -499,7 +459,7 @@ describe('LDIFF reconvergence plan', () => {
     })).toBe(3)
   })
 
-  it('keeps a failed target source even when a delete marker names it', async () => {
+  it('removes a bad different-path base without requesting the patch and continues cleanup', async () => {
     const blob = Buffer.from('AAAABBBB')
     const b: PatchSpec = {
       patchName: 'shared', blob, target: 'b.bin', content: blob.subarray(0, 4), offset: 0, length: 4,
@@ -508,13 +468,26 @@ describe('LDIFF reconvergence plan', () => {
     const dir = await tmpDir()
     await fs.writeFile(join(dir, 'old.bin'), Buffer.from('bad!'))
     await fs.writeFile(join(dir, 'stale.bin'), 'stale')
-    const { build, prepared } = setup([b], ['old.bin', 'stale.bin'])
+    const { build, prepared } = setup([b], ['stale.bin'])
 
     await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared)
 
     await expect(fs.stat(join(dir, 'b.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await fs.readFile(join(dir, 'old.bin'), 'utf8')).toBe('bad!')
+    await expect(fs.stat(join(dir, 'old.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(fs.stat(join(dir, 'stale.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(requests).toEqual([])
+  })
+
+  it('keeps a bad same-path base until final repair', async () => {
+    const blob = Buffer.from('AAAABBBB')
+    const dir = await tmpDir()
+    const { build, prepared } = setup([{
+      patchName: 'shared', blob, target: 'same.bin', content: blob.subarray(0, 4), offset: 0, length: 4,
+      source: { name: 'same.bin', content: Buffer.from('good') }
+    }])
+    await fs.writeFile(join(dir, 'same.bin'), 'bad!')
+    await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared)
+    expect(await fs.readFile(join(dir, 'same.bin'), 'utf8')).toBe('bad!')
     expect(requests).toEqual([])
   })
 
@@ -537,14 +510,14 @@ describe('LDIFF reconvergence plan', () => {
       .rejects.toThrow('补丁目标元数据不一致')
   })
 
-  it('shares one private same-range slice between targets', async () => {
+  it('reuses a complete on-disk range when the next target starts', async () => {
     const blob = Buffer.from('AAAABBBB')
     const a: PatchSpec = { patchName: 'shared', blob, target: 'a.bin', content: blob.subarray(0, 4), offset: 0, length: 4 }
     const b: PatchSpec = { ...a, target: 'b.bin' }
     const dir = await tmpDir()
     const { build, prepared } = setup([a, b])
 
-    await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared, new Set())
+    await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared, new Set(), undefined, 1)
 
     expect(requests).toEqual([{ name: 'shared', range: 'bytes=0-3' }])
     expect(await fs.readFile(join(dir, 'a.bin'))).toEqual(a.content)

@@ -2,11 +2,10 @@ import { parentPort } from 'worker_threads'
 import { join } from 'path'
 import { HardLinkService } from '../services/hardLinkService'
 import { WindowsFileIdentity } from '../services/windowsFileIdentity'
-import { log } from '../services/logger'
 import { withHoYoNetwork } from '../update/hoyoNetwork'
 import { prepareChunkFiles, downloadSophonBuild, type PreparedChunkFiles, type SophonProgress } from '../update/sophon'
 import { collectPatchFiles, runSophonPatch } from '../update/sophonPatch'
-import { openSophonCacheOwnership } from '../update/sophonCacheOwnership'
+import { clearSophonCaches } from '../update/hoyoCleanup'
 import type { SophonCommand, SophonSetup } from '../update/hoyoWorker'
 import { localWork, storageConcurrency, type HoYoActivity } from '../update/hoyoSchedule'
 
@@ -15,7 +14,7 @@ let links: HardLinkService | undefined
 let concurrency: ReturnType<typeof storageConcurrency> | undefined
 let prepared: PreparedChunkFiles | undefined, verification: PreparedChunkFiles | undefined
 let patch: Awaited<ReturnType<typeof collectPatchFiles>> | undefined
-const applied = new Set<string>(), verified = new Set<string>()
+const applied = new Set<string>(), verified = new Set<string>(), pendingRepair = new Set<string>()
 let controller: AbortController | undefined
 
 async function execute(message: SophonCommand, signal: AbortSignal): Promise<void> {
@@ -35,7 +34,7 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
     concurrency ??= storageConcurrency(await platform.seekPenalty(task.dir))
     signal.throwIfAborted()
   }
-  const { dir, plan, version, predownload, hpatchz, blacklist, work, cacheTarget } = task
+  const { dir, plan, version, predownload, hpatchz, blacklist, work } = task
   let last = 0
   const activity: HoYoActivity = {
     phase(message, phase, mainProgress) {
@@ -59,7 +58,7 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
   if (!prepared && !patch) {
     // Build every list this command needs first, then publish them together.
     // If either fetch fails, a retry starts from scratch instead of skipping
-    // the target-manifest protection that the patch cleanup requires.
+    // the verification manifest required by the next step.
     let nextPatch: Awaited<ReturnType<typeof collectPatchFiles>> | undefined
     let nextPrepared: PreparedChunkFiles | undefined
     let nextVerification: PreparedChunkFiles | undefined
@@ -91,28 +90,25 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
     throw new Error('游戏更新目标清单缺失')
   }
   if (message.type === 'verify') {
-    await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared: verification, repair: true, finished: verified })
+    await downloadSophonBuild(target, dir, notify, signal, {
+      ...opts, prepared: verification, repair: true, finished: verified, pendingRepair
+    })
     return
   }
-  const cache = predownload && cacheTarget ? await openSophonCacheOwnership(dir, cacheTarget) : undefined
-  try {
-    if (plan.kind === 'patch') {
-      if (predownload) activity.phase('正在预下载差量包…', 'downloading')
-      else activity.phase('正在应用游戏补丁…', 'extracting')
-      // The prepared target build is the authoritative list of paths that must
-      // survive patch cleanup, including files still shared after a category
-      // migration. Never infer it from the patch manifest alone.
-      const targetPaths = verification?.files.map(({ asset }) => asset.name)
-      await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, predownload ? report : activity.progress, signal,
-        links, patch, applied, work, cache?.record, targetPaths, predownload ? concurrency?.download : concurrency?.patch)
-    } else {
-      activity.phase(predownload ? '正在预下载游戏资源…' : '正在更新游戏资源…', 'downloading')
-      await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared, originDir: dir, localBuild: plan.localBuild,
-        cacheDir: join(dir, 'chunk'), cacheOnly: predownload, verifyAfterUpdate: !predownload,
-        finished: applied, recordCache: cache?.record })
-    }
-  } finally {
-    await cache?.save().catch(error => log('无法登记游戏预下载缓存文件', error))
+  if (plan.kind === 'patch') {
+    if (predownload) activity.phase('正在预下载差量包…', 'downloading')
+    else activity.phase('正在应用游戏补丁…', 'extracting')
+    await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, predownload ? report : activity.progress, signal,
+      links, patch, applied, work, predownload ? concurrency?.download : concurrency?.patch)
+  } else {
+    activity.phase(predownload ? '正在预下载游戏资源…' : '正在更新游戏资源…', 'downloading')
+    await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared, originDir: dir, localBuild: plan.localBuild,
+      cacheDir: join(dir, 'chunk'), cacheOnly: predownload, verifyAfterUpdate: !predownload, finished: applied })
+  }
+  if (!predownload) {
+    signal.throwIfAborted()
+    activity.phase('正在清理旧版本文件…', 'checking', 1)
+    await clearSophonCaches(dir, links)
   }
 }
 

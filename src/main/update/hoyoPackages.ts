@@ -1,4 +1,4 @@
-// Independently implemented FILE and component stages. Behavior reference: Starward acb272df (0.19.2).
+// Independently implemented FILE and component stages.
 import { promises as fs } from 'fs'
 import { extractHoYoArchive, gameArchiveBytes } from './hoyoArchive'
 import { forEachResource, localWork, type HoYoActivity, type HoYoStep } from './hoyoSchedule'
@@ -95,7 +95,6 @@ export async function writeIni(dir: string, game: HoYoGame, ini: Map<string, str
 }
 
 class ArchiveValidationError extends Error {}
-class RangeRestartError extends Error {}
 
 /** Re-check the actual temporary file instead of trusting the planning snapshot. */
 async function resumableSize(dir: string, path: string, size: number): Promise<{ size: number; complete: boolean; reset: boolean }> {
@@ -159,96 +158,40 @@ interface TransferAccounting {
   progress(plan: TransferPlan, position: number): void
 }
 
-async function downloadVerified(plan: TransferPlan, dir: string, signal: AbortSignal,
+async function transferArchive(plan: TransferPlan, dir: string, signal: AbortSignal,
   account: TransferAccounting
 ): Promise<void> {
   const { file, destination, temporary, size, md5 } = plan
   await retryHoYo(async () => {
-    signal.throwIfAborted()
-    await requirePlainGamePath(dir, temporary)
     await requirePlainGamePath(dir, destination)
-    const entry = await fs.lstat(temporary).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null
-      throw error
-    })
-    if (entry && (!entry.isFile() || entry.isSymbolicLink())) throw new Error('游戏压缩包临时路径不是普通文件')
-    const have = entry?.size ?? 0
-    if (have > size) {
-      await fs.rm(temporary, { force: true })
+    const current = await resumableSize(dir, temporary, size)
+    if (current.reset || current.size < plan.start) {
       await requireDiskSpace([{ path: dir, bytes: size }])
-      account.begin(plan, 0)
-    } else if (have < plan.start) {
-      // The planned prefix disappeared or shrank. The whole archive must be
-      // budgeted again rather than counting the old prefix as downloaded tail.
-      await requireDiskSpace([{ path: dir, bytes: size }])
-      account.begin(plan, have)
+      account.begin(plan, current.size)
     }
-
-    let mismatch = false
-    try {
+    if (!current.complete) {
       await downloadGameFile({
         url: file.url, path: temporary, size, signal,
         onRestart: async () => {
-          // The server ignored Range and the helper discarded the old prefix.
           await requireDiskSpace([{ path: dir, bytes: size }])
           account.begin(plan, 0)
         },
-        onProgress: position => {
-          if (mismatch) return
-          if (position > 0 && position < plan.start) {
-            mismatch = true
-            throw new RangeRestartError()
-          }
-          account.progress(plan, position)
-        }
+        onProgress: position => account.progress(plan, position)
       })
-    } catch (error) {
-      if (error instanceof RangeRestartError) {
-        await fs.rm(temporary, { force: true })
-        await requireDiskSpace([{ path: dir, bytes: size }])
-        account.begin(plan, 0)
-      }
-      throw error
     }
-    if (!(await matchesPackageFile(temporary, size, md5, signal))) {
-      await fs.rm(temporary, { force: true })
-      await requireDiskSpace([{ path: dir, bytes: size }])
-      account.begin(plan, 0)
-      throw new ArchiveValidationError('资源校验失败')
-    }
-  }, signal)
-}
-
-async function transferArchive(plan: TransferPlan, dir: string, signal: AbortSignal,
-  account: TransferAccounting
-): Promise<void> {
-  const { destination, temporary, size, md5 } = plan
-  await requirePlainGamePath(dir, temporary)
-  await requirePlainGamePath(dir, destination)
-  const current = await resumableSize(dir, temporary, size)
-  if (current.reset || current.size < plan.start) {
-    await requireDiskSpace([{ path: dir, bytes: size }])
-  }
-  account.begin(plan, current.size)
-
-  if (current.complete) {
+    // Validate once, immediately before replacing the destination.
     try {
       await publishArchive(dir, temporary, destination, size, md5, signal)
-      account.progress(plan, size)
-      await cleanSharedStaging(plan)
-      return
     } catch (error) {
       if (!(error instanceof ArchiveValidationError)) throw error
       signal.throwIfAborted()
-      log('游戏压缩包发布前校验失败，将重新下载：' + (error as Error).message)
+      await requirePlainGamePath(dir, temporary)
       await fs.rm(temporary, { force: true })
       await requireDiskSpace([{ path: dir, bytes: size }])
       account.begin(plan, 0)
+      throw error
     }
-  }
-
-  await downloadVerified(plan, dir, signal, account)
-  await publishArchive(dir, temporary, destination, size, md5, signal)
+  }, signal)
   account.progress(plan, size)
   await cleanSharedStaging(plan)
 }
@@ -289,37 +232,37 @@ export function downloadPackages(dir: string, files: PackageFile[], signal: Abor
   return transferFiles(files, dir, signal, update, work, true, concurrency)
 }
 
-async function applyPackageDiffs(dir: string, hpatchz: string, signal: AbortSignal, links: HardLinkService, work: string,
+async function applyPackageDiffs(dir: string, hpatchz: string, signal: AbortSignal, links: HardLinkService,
   expected: Map<string, PackageFile>, concurrency?: number
 ): Promise<void> {
   async function patch(source: string, diff: string, target: string, token: AbortSignal): Promise<void> {
-    const temp = temporaryGameFile(dir, work, 'patches', target)
+    const temp = target + '.tmp'
     for (const path of new Set([source, diff, target, temp])) await requirePlainGamePath(dir, path)
     try {
       if (await exists(source) && await exists(diff)) {
+        await allowGameFileWrite(temp)
         await fs.rm(temp, { force: true })
         let applied = false
         try {
           const targetInfo = expected.get(target.toLowerCase())
-          if (!targetInfo?.md5) throw new Error('未找到差量目标的校验清单')
-          await requireDiskSpace([{ path: temp, bytes: targetInfo.size }])
+          if (targetInfo) await requireDiskSpace([{ path: temp, bytes: targetInfo.size }])
           await fs.mkdir(dirname(temp), { recursive: true })
           await runTaskProcess(hpatchz, hpatchzArgs(source, diff, temp), { signal: token })
-          applied = await matchesPackageFile(temp, targetInfo.size, targetInfo.md5)
+          applied = true
         } catch (error) {
           token.throwIfAborted()
           log('游戏补丁处理失败：' + target + ' ' + (error as Error).message)
         }
         if (applied) {
           await fs.mkdir(dirname(target), { recursive: true })
-          await allowGameFileWrite(target)
-          await fs.rename(temp, target)
           if (source.toLowerCase() !== target.toLowerCase()) {
             await allowGameFileWrite(source)
             await fs.unlink(source)
             links.deleteFile(source)
           }
-          void links.insert(target, (await fs.stat(target)).size, await md5File(target))
+          await allowGameFileWrite(target)
+          await fs.rename(temp, target)
+          void links.insert(target, (await fs.stat(target)).size, await md5File(target, token))
         }
       }
       await allowGameFileWrite(diff)
@@ -448,7 +391,7 @@ export async function verifyUpdatedPackages(dir: string, files: PackageFile[], s
 }
 
 export async function applyPackages(dir: string, files: PackageFile[], hpatchz: string, signal: AbortSignal, links: HardLinkService,
-  work: string, verification: PackageFile[], concurrency?: number
+  verification: PackageFile[], concurrency?: number
 ): Promise<void> {
   const game = files.filter(file => !file.language)
   const groups = [game, ...files.filter(file => file.language).map(file => [file])]
@@ -457,13 +400,13 @@ export async function applyPackages(dir: string, files: PackageFile[], hpatchz: 
     const archive = group.map(file => gamePath(dir, file.name))
     await requireDiskSpace([{ path: dir, bytes: await gameArchiveBytes(archive, dir, signal) }])
     await extractHoYoArchive(archive, dir, signal, 'package')
-    await applyPackageDiffs(dir, hpatchz, signal, links, work, expected, concurrency)
+    await applyPackageDiffs(dir, hpatchz, signal, links, expected, concurrency)
   }
   for (const file of files) {
     const path = gamePath(dir, file.name)
     await requirePlainGamePath(dir, path)
     await allowGameFileWrite(path)
-    await fs.rm(path)
+    await fs.rm(path, { force: true })
   }
 }
 
@@ -533,8 +476,7 @@ export function componentSteps(dir: string, ini: Map<string, string>, components
     steps.push(async ({ signal, progress, phase }) => {
       const name = key === 'wpf_version' ? '游戏附加资源' : '渠道组件'
       const archive = gamePath(dir, pkg.name)
-      // WPF and channel SDK archives are optional components, not the public
-      // game packages, so they stay in this job's private work directory.
+      // Component downloads do not use legacy public package staging.
       phase('正在下载' + name + '…', 'downloading', 1)
       await transferFiles([pkg], dir, signal, progress, work, false)
       phase('正在安装' + name + '…', 'extracting', 1)

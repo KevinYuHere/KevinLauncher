@@ -15,6 +15,21 @@ export function temporaryGameFile(dir: string, work: string, purpose: string, de
   return gamePath(dir, `${ROOT}/${work}/${purpose}/${name}`)
 }
 
+/** New transfers use the adjacent .tmp file. Finish a 3.1.5 prefix in place if one exists. */
+export async function sophonTemporaryFile(dir: string, work: string | undefined,
+  purpose: 'cache-downloads' | 'chunks', destination: string
+): Promise<string> {
+  if (work) {
+    const legacy = temporaryGameFile(dir, work, purpose, destination)
+    try {
+      if ((await fs.lstat(legacy)).isFile()) return legacy
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  return destination + '.tmp'
+}
+
 export async function validateGameWork(dir: string, work: string): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(work)) throw new Error('游戏更新工作目录无效')
   for (const name of [ROOT, `${ROOT}/${work}`]) {

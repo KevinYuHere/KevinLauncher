@@ -228,7 +228,7 @@ describe('FILE archive reuse', () => {
     await expect(fs.stat(temporary)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('carries an interrupted shared predownload prefix into the formal update', async () => {
+  it('carries an interrupted .tmp predownload prefix into the formal update', async () => {
     const dir = await makeGame()
     const content = Buffer.from('0123456789abcdef'.repeat(512))
     const split = 4096
@@ -236,7 +236,7 @@ describe('FILE archive reuse', () => {
     const file = packageFile(server, 'game.zip', content)
     const preWork = gameWorkKey('starrail', '1.0', '2.0', 'preDownload')
     const updateWork = gameWorkKey('starrail', '1.0', '2.0', 'update')
-    const temporary = sharedTemporary(dir, 'game.zip', content)
+    const temporary = join(dir, 'game.zip.tmp')
 
     const controller = new AbortController()
     await expect(downloadPackages(dir, [file], controller.signal, done => {
@@ -258,7 +258,21 @@ describe('FILE archive reuse', () => {
     expect(progress.at(-1)).toEqual([content.length - partial, content.length - partial])
     expect(await fs.readFile(join(dir, 'game.zip'))).toEqual(content)
     await expect(fs.stat(temporary)).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(fs.stat(dirname(temporary))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await fs.readdir(dir)).toContain('game.zip')
+  })
+
+  it('resumes a 3.1.5 public archive prefix without requesting the first bytes again', async () => {
+    const dir = await makeGame()
+    const content = Buffer.from('legacy public archive')
+    const server = await startServer(new Map([['/game.zip', content]]))
+    const file = packageFile(server, 'game.zip', content)
+    const work = gameWorkKey('starrail', '1.0', '2.0', 'update')
+    const legacy = sharedTemporary(dir, file.name, content)
+    await writeTemporary(legacy, content.subarray(0, 5))
+    await downloadPackages(dir, [file], new AbortController().signal, () => {}, work)
+    expect(server.requests).toEqual([{ path: '/game.zip', range: 'bytes=5-' }])
+    expect(await fs.readFile(join(dir, file.name))).toEqual(content)
+    await expect(fs.stat(dirname(legacy))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('does not consume or delete a private breakpoint owned by another operation', async () => {

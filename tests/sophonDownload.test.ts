@@ -245,7 +245,7 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1])
   })
 
-  it('retries the asset when a chunk fails its md5 check', async () => {
+  it('drops the temporary file and retries the asset on a final MD5 mismatch', async () => {
     const asset = makeAsset('retry.bin', ['r1', 'r2', 'r3'])
     manifestZstd = zstd(encodeManifest([asset]))
     corruptOnce.add('r2')
@@ -254,11 +254,9 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     await downloadSophonBuild(makeBuild(), dest, () => {})
 
     expect(md5(await read(join(dest, 'retry.bin')))).toBe(asset.md5)
-    // Only the failed chunk is fetched again; the verified prefix is resumed
-    // from the partial target instead of being downloaded a second time.
-    expect(chunkReqs.get('r1')).toBe(1)
+    expect(chunkReqs.get('r1')).toBe(2)
     expect(chunkReqs.get('r2')).toBe(2)
-    expect(chunkReqs.get('r3')).toBe(1)
+    expect(chunkReqs.get('r3')).toBe(2)
   })
 
   it('throws after exhausting retries on a permanently bad chunk', async () => {

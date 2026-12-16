@@ -1,25 +1,22 @@
 import { promises as fs, createReadStream, createWriteStream } from 'fs'
 import { pipeline } from 'stream/promises'
-import { createHash, randomUUID } from 'crypto'
 import { gamePath, requirePlainGamePath, retryHoYo } from './hoyoFiles'
 import { join, dirname } from 'path'
 import { fields } from './sophonProto'
 import type { HardLinkService } from '../services/hardLinkService'
 import { forEachResource, resourceProgress } from './hoyoSchedule'
 import { cacheHoYoResource } from './hoyoResourceCache'
-import type { RecordSophonCache } from './sophonCacheOwnership'
+import { removeGameFile, removeOutdatedFiles } from './hoyoCleanup'
 import { md5File } from '../services/hash'
 import { allowGameFileWrite } from '../services/writableGameFile'
 import { stagedWrites } from '../services/diskSpace'
 import { runTaskProcess } from '../services/taskProcess'
-import { temporaryGameFile } from './hoyoTemp'
+import { sophonTemporaryFile, temporaryGameFile } from './hoyoTemp'
 import { hpatchzArgs } from './hoyoPatchArgs'
 import { downloadGameFile, downloadManifest, getHoYoMetadata, hoyoFetch } from './hoyoNetwork'
 
 const CHUNK_API = 'https://downloader-api.mihoyo.com/downloader/sophon_chunk/api'
 const LDIFF = 'ldiff'
-const CACHE_DOWNLOADS = 'cache-downloads'
-const PATCHES = 'patches'
 
 export class PatchBuildNotFound extends Error {}
 
@@ -242,12 +239,12 @@ function slicePath(dir: string, name: string, offset: number): string {
   return gamePath(join(dir, LDIFF), resourcePath(name + '_' + offset))
 }
 
-async function fileMatches(path: string, size: number, md5: string, signal?: AbortSignal, requireMd5 = true): Promise<boolean> {
+async function fileMatches(path: string, size: number, md5: string, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted()
   try {
     const stat = await fs.stat(path)
     if (!stat.isFile() || stat.size !== size) return false
-    if (!md5) return !requireMd5
+    if (!md5) return false
     const actual = await md5File(path, signal, size)
     signal?.throwIfAborted()
     return actual === md5.toLowerCase()
@@ -257,15 +254,6 @@ async function fileMatches(path: string, size: number, md5: string, signal?: Abo
   }
 }
 
-async function fileLength(path: string): Promise<number> {
-  try {
-    const stat = await fs.stat(path)
-    return stat.isFile() ? stat.size : -1
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return -1
-    throw error
-  }
-}
 
 interface PatchTask { category: PatchCategory; asset: PatchAsset; chunk: PatchChunk; mode: number }
 
@@ -346,96 +334,12 @@ function uniquePatchTasks(tasks: readonly PatchTask[]): PatchTask[] {
   return result
 }
 
-const WORK_ROOT = '.kevin-launcher-update'
 
 function checkedWork(work: string | undefined): string | undefined {
   if (work !== undefined && !/^[a-f0-9]{64}$/.test(work)) throw new Error('游戏更新工作目录无效')
   return work
 }
 
-interface PatchWorkspace {
-  readonly dir: string
-  readonly key: string
-  slice(group: PatchGroup, chunk: PatchChunk, generation: string): string
-  sliceDirectory(group: PatchGroup, chunk: PatchChunk): string
-  donor(key: string): string
-  close(): Promise<void>
-}
-
-function createPatchWorkspace(dir: string, work?: string): PatchWorkspace {
-  const key = checkedWork(work) ?? createHash('sha256').update(randomUUID()).digest('hex')
-  const root = gamePath(dir, `${WORK_ROOT}/${key}`)
-  const range = (group: PatchGroup, chunk: PatchChunk): string =>
-    createHash('sha256').update(rangeKey(group.name, chunk.patchOffset, chunk.patchLength)).digest('hex')
-  return {
-    dir,
-    key,
-    slice(group, chunk, generation) {
-      const destination = gamePath(dir, `slices/${range(group, chunk)}/${generation}`)
-      return temporaryGameFile(dir, key, 'patch-slices', destination)
-    },
-    sliceDirectory(group, chunk) {
-      const destination = gamePath(dir, `slices/${range(group, chunk)}`)
-      return temporaryGameFile(dir, key, 'patch-slices', destination)
-    },
-    donor(sourceKey) {
-      const destination = gamePath(dir, `donors/${createHash('sha256').update(sourceKey).digest('hex')}`)
-      return temporaryGameFile(dir, key, 'patch-donors', destination)
-    },
-    async close() {
-      if (work !== undefined) return
-      try {
-        await requirePlainGamePath(dir, root)
-        await fs.rm(root, { recursive: true, force: true })
-      } catch {
-        // A reparse point appears after creation. Leave it alone rather than
-        // deleting anything outside this task's private workspace.
-      }
-    }
-  }
-}
-
-const sliceSidecar = (path: string): string => path + '.json'
-
-async function isTrustedSlice(path: string, size: number, signal: AbortSignal): Promise<boolean> {
-  signal.throwIfAborted()
-  try {
-    const value = JSON.parse(await fs.readFile(sliceSidecar(path), 'utf8')) as { size?: unknown; md5?: unknown }
-    return value.size === size && typeof value.md5 === 'string' && /^[a-f0-9]{32}$/i.test(value.md5) &&
-      (await md5File(path, signal)).toLowerCase() === value.md5.toLowerCase()
-  } catch {
-    signal.throwIfAborted()
-    return false
-  }
-}
-
-async function removeSliceFile(path: string): Promise<void> {
-  await fs.rm(path, { force: true }).catch(() => undefined)
-  await fs.rm(sliceSidecar(path), { force: true }).catch(() => undefined)
-}
-
-/** Record a slice digest only after the produced target has been authenticated. */
-async function rememberSlice(path: string, size: number, signal: AbortSignal): Promise<void> {
-  const digest = await md5File(path, signal)
-  const sidecar = sliceSidecar(path)
-  const temporary = `${sidecar}.${randomUUID()}.tmp`
-  await fs.writeFile(temporary, JSON.stringify({ size, md5: digest }))
-  await fs.rm(sidecar, { force: true })
-  await fs.rename(temporary, sidecar)
-}
-
-async function slicePrefixLength(dir: string, path: string, length: number, signal: AbortSignal): Promise<number> {
-  signal.throwIfAborted()
-  const info = await fs.lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null
-    throw error
-  })
-  if (!info?.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > length) return 0
-  await requirePlainGamePath(dir, path)
-  // Both the estimate and the transfer must reject unverified complete slices.
-  if (info.size === length && !await isTrustedSlice(path, length, signal)) return 0
-  return info.size
-}
 
 async function legacyPrefixLength(dir: string, group: PatchGroup, chunk: PatchChunk,
   signal: AbortSignal
@@ -452,15 +356,6 @@ async function legacyPrefixLength(dir: string, group: PatchGroup, chunk: PatchCh
   return info.size
 }
 
-async function listSliceFiles(directory: string): Promise<string[]> {
-  const entries = await fs.readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return []
-    throw error
-  })
-  return entries
-    .filter(entry => entry.isFile() && !entry.name.endsWith('.json') && !entry.name.includes('.'))
-    .map(entry => join(directory, entry.name))
-}
 
 /** Hash each relevant file at most once per plan, but never cache cancellations or failures. */
 class PatchVerifier {
@@ -468,9 +363,7 @@ class PatchVerifier {
   private readonly sources = new Map<string, Promise<boolean>>()
   private readonly blobs = new Map<string, Promise<boolean>>()
 
-  constructor(private readonly dir: string, private readonly signal: AbortSignal,
-    private readonly workspace: PatchWorkspace
-  ) {}
+  constructor(private readonly dir: string, private readonly signal: AbortSignal) {}
 
   private once<T>(values: Map<string, Promise<T>>, key: string, work: () => Promise<T>): Promise<T> {
     const existing = values.get(key)
@@ -518,167 +411,6 @@ class PatchVerifier {
     })
   }
 
-  async bestSlice(group: PatchGroup, chunk: PatchChunk, signal: AbortSignal, invalid?: ReadonlySet<string>) {
-    const current = this.workspace.slice(group, chunk, 'current')
-    const files = await listSliceFiles(this.workspace.sliceDirectory(group, chunk))
-    let best: { path: string; size: number } | undefined
-    for (const path of files) {
-      if (invalid?.has(path)) continue
-      const size = await slicePrefixLength(this.dir, path, chunk.patchLength, signal)
-      if (size === chunk.patchLength && size > 0) return { path, size }
-      if (size && (!best || size > best.size || (size === best.size && path === current))) best = { path, size }
-    }
-    // Never append to an unverified complete slice, or unlink a slice still in use.
-    const path = files.includes(current) || invalid?.has(current)
-      ? this.workspace.slice(group, chunk, `retry-${randomUUID()}`) : current
-    return best ?? { path, size: 0 }
-  }
-
-  /** Private slices and old read-only public slices are local reads; only the suffix is traffic. */
-  async sliceRemaining(group: PatchGroup, chunk: PatchChunk): Promise<number> {
-    this.signal.throwIfAborted()
-    if (await this.blob(group)) return 0
-    const best = await this.bestSlice(group, chunk, this.signal)
-    if (best.size === chunk.patchLength) return 0
-    const legacy = await legacyPrefixLength(this.dir, group, chunk, this.signal)
-    return chunk.patchLength - Math.max(best.size, legacy)
-  }
-}
-
-interface SliceLease {
-  key: string
-  path: string
-  refs: number
-  invalid: boolean
-}
-
-/**
- * One verified private file per patch range, shared by all targets that use the
- * range. Invalidation never touches the public ldiff tree; only this task's
- * private candidate is discarded.
- */
-class PatchSlicePool {
-  private readonly leases = new Map<string, Promise<SliceLease>>()
-  private readonly invalidPaths = new Set<string>()
-  private readonly legacyBad = new Set<string>()
-
-  constructor(private readonly dir: string, private readonly workspace: PatchWorkspace,
-    private readonly verifier: PatchVerifier
-  ) {}
-
-  private key(group: PatchGroup, chunk: PatchChunk): string {
-    return rangeKey(group.name, chunk.patchOffset, chunk.patchLength) + '\0' + group.md5.toLowerCase()
-  }
-
-
-  async acquire(group: PatchGroup, task: PatchTask, signal: AbortSignal,
-    progress: (bytes: number) => void
-  ): Promise<SliceLease> {
-    const chunk = task.chunk
-    const key = this.key(group, chunk)
-    for (let attempt = 0; attempt < 3; attempt++) {
-      signal.throwIfAborted()
-      let pending = this.leases.get(key)
-      if (!pending) {
-        pending = this.create(key, group, chunk, signal, progress, attempt > 0)
-        this.leases.set(key, pending)
-        void pending.catch(() => {
-          if (this.leases.get(key) === pending) this.leases.delete(key)
-        })
-      }
-      const lease = await pending
-      if (!lease.invalid && !this.invalidPaths.has(lease.path)) {
-        lease.refs++
-        return lease
-      }
-      if (this.leases.get(key) === pending) this.leases.delete(key)
-    }
-    throw new Error('补丁片段重试次数过多')
-  }
-
-  invalidate(lease: SliceLease): void {
-    if (lease.invalid) return
-    lease.invalid = true
-    this.invalidPaths.add(lease.path)
-    this.legacyBad.add(lease.key)
-    this.leases.delete(lease.key)
-  }
-
-  async release(lease: SliceLease): Promise<void> {
-    lease.refs--
-    if (lease.refs <= 0 && lease.invalid) await removeSliceFile(lease.path)
-  }
-
-  private async create(key: string, group: PatchGroup, chunk: PatchChunk, signal: AbortSignal,
-    progress: (bytes: number) => void, fresh: boolean
-  ): Promise<SliceLease> {
-    const length = chunk.patchLength
-    const { path, size } = fresh
-      ? { path: this.workspace.slice(group, chunk, `retry-${randomUUID()}`), size: 0 }
-      : await this.verifier.bestSlice(group, chunk, signal, this.invalidPaths)
-    if (size === length && size > 0) return { key, path, refs: 0, invalid: false }
-    await requirePlainGamePath(this.dir, path)
-    await fs.mkdir(dirname(path), { recursive: true })
-    if (await this.verifier.blob(group)) {
-      await this.copyBlob(group, chunk, path, signal)
-      return { key, path, refs: 0, invalid: false }
-    }
-    if (!fresh && !this.legacyBad.has(key)) {
-      await this.seedFromLegacy(group, chunk, path, signal)
-    }
-    // A range transfer has its own retry budget inside the per-target job.
-    await retryHoYo(() => downloadGameFile({
-      url: group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix,
-      path, size: length, offset: chunk.patchOffset, signal, onProgress: progress
-    }), signal)
-    if (await fileLength(path) !== length) {
-      await removeSliceFile(path)
-      throw new Error('补丁片段不完整')
-    }
-    return { key, path, refs: 0, invalid: false }
-  }
-
-  /** Copy the verified full blob range. The public blob is opened read-only. */
-  private async copyBlob(group: PatchGroup, chunk: PatchChunk, path: string, signal: AbortSignal): Promise<void> {
-    const blob = blobPath(this.dir, group.name)
-    await requirePlainGamePath(this.dir, blob)
-    const temporary = `${path}.${randomUUID()}.copy`
-    try {
-      if (chunk.patchLength === 0) await fs.writeFile(temporary, '')
-      else await pipeline(
-        createReadStream(blob, { start: chunk.patchOffset, end: chunk.patchOffset + chunk.patchLength - 1 }),
-        createWriteStream(temporary),
-        { signal }
-      )
-      if (await fileLength(temporary) !== chunk.patchLength) throw new Error('补丁片段复制不完整')
-      await fs.rm(path, { force: true })
-      await fs.rename(temporary, path)
-    } finally {
-      await fs.rm(temporary, { force: true }).catch(() => undefined)
-    }
-  }
-
-  /** Old public slices are read-only donors. They seed a private copy, never replace one. */
-  private async seedFromLegacy(group: PatchGroup, chunk: PatchChunk, path: string, signal: AbortSignal): Promise<void> {
-    const legacy = slicePath(this.dir, group.name, chunk.patchOffset)
-    try {
-      const size = await legacyPrefixLength(this.dir, group, chunk, signal)
-      if (!size || await fileLength(path) >= size) return
-      const temporary = `${path}.${randomUUID()}.seed`
-      try {
-        await fs.copyFile(legacy, temporary)
-        if (await fileLength(temporary) !== size) throw new Error('旧补丁片段复制不完整')
-        await fs.rm(path, { force: true })
-        await fs.rename(temporary, path)
-      } finally {
-        await fs.rm(temporary, { force: true }).catch(() => undefined)
-      }
-    } catch (error) {
-      signal.throwIfAborted()
-      // A third-party slice may be missing, locked or a reparse point. That
-      // only means there is no seed; it never authorizes modifying it.
-    }
-  }
 }
 
 async function targetNeeded(verifier: PatchVerifier, task: PatchTask): Promise<boolean> {
@@ -721,7 +453,7 @@ export async function collectPatchFiles(build: PatchBuild, version: string, blac
 }
 
 export interface PatchEstimateOptions {
-  /** Same job workspace used by predownload; only its temporary prefixes are trusted. */
+  /** Also look for resumable files created by 3.1.5 in this job's workspace. */
   work?: string
   /** Exact remaining bytes from the target CHUNK manifest for targets whose base cannot be patched. */
   repair?: (targets: readonly string[], signal: AbortSignal) => Promise<number>
@@ -733,7 +465,7 @@ async function trustedTemporaryPrefix(dir: string, work: string, group: PatchGro
   signal: AbortSignal
 ): Promise<number> {
   try {
-    const path = temporaryGameFile(dir, work, CACHE_DOWNLOADS, blobPath(dir, group.name))
+    const path = await sophonTemporaryFile(dir, work, 'cache-downloads', blobPath(dir, group.name))
     signal.throwIfAborted()
     const info = await fs.lstat(path)
     if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > group.size) return 0
@@ -755,7 +487,7 @@ async function trustedTemporaryPrefix(dir: string, work: string, group: PatchGro
  * Estimate the bytes this patch would transfer, without writing anything to the
  * game directory. Predownload needs one whole diff file per unique blob.
  * A normal update needs just the ranges for missing targets, reusing complete
- * ldiff files and private/public resume prefixes.
+ * ldiff files and the corresponding range prefixes.
  *
  * A target whose base no longer verifies cannot be produced by its patch. It is
  * reported for final CHUNK verification instead of being counted as free: the
@@ -771,8 +503,7 @@ export async function estimatePatchTransfer(build: PatchBuild, version: string, 
   const { tasks: collected } = await collectPatchFiles(build, version, blacklist, signal)
   const tasks = uniquePatchTasks(collected)
   const { groups } = groupPatchTasks(tasks)
-  const workspace = createPatchWorkspace(dir, work)
-  const verifier = new PatchVerifier(dir, signal, workspace)
+  const verifier = new PatchVerifier(dir, signal)
   let bytes = 0
   const repairs = new Map<string, PatchTask>()
   for (const group of groups) {
@@ -797,7 +528,7 @@ export async function estimatePatchTransfer(build: PatchBuild, version: string, 
     if (!ranges.size || await verifier.blob(group)) continue
     for (const chunk of ranges.values()) {
       signal.throwIfAborted()
-      bytes += await verifier.sliceRemaining(group, chunk)
+      bytes += chunk.patchLength - await legacyPrefixLength(dir, group, chunk, signal)
     }
   }
   if (repairs.size) {
@@ -817,240 +548,134 @@ export async function estimatePatchTransfer(build: PatchBuild, version: string, 
   return bytes
 }
 
-interface DonorSnapshot {
-  path: string
-  size: number
-  md5: string
-}
-
 interface PatchApplyContext {
   dir: string
-  workspace: PatchWorkspace
-  slices: PatchSlicePool
+  work?: string
+  withSpace: ReturnType<typeof stagedWrites>
+  links?: HardLinkService
   hpatchz: string
   group: PatchGroup
   task: PatchTask
-  source: string | null
   signal: AbortSignal
   count: (bytes: number) => void
 }
 
-/** Invalid output goes to final repair. I/O and process exceptions reach the per-item retry policy. */
-async function applyPatchTask(context: PatchApplyContext): Promise<boolean> {
-  const { dir, workspace, slices, hpatchz, group, task, source, signal, count } = context
+/** A complete archive supplies just the range consumed by the native patcher. */
+async function extractRange(blob: string, output: string, chunk: PatchChunk, signal: AbortSignal): Promise<void> {
+  if (!chunk.patchLength) {
+    await fs.writeFile(output, '', { flag: 'wx' })
+    return
+  }
+  await pipeline(
+    createReadStream(blob, { start: chunk.patchOffset, end: chunk.patchOffset + chunk.patchLength - 1 }),
+    createWriteStream(output, { flags: 'wx' }), { signal })
+}
+
+async function applyPatchTask({ dir, work, links, hpatchz, group, task, signal, count, withSpace }: PatchApplyContext): Promise<void> {
   const { asset, chunk } = task
   const target = gamePath(dir, resourcePath(asset.assetName))
-  const temporary = temporaryGameFile(dir, workspace.key, PATCHES, target)
-  const lease = await slices.acquire(group, task, signal, count)
-  try {
-    signal.throwIfAborted()
-    await requirePlainGamePath(dir, temporary)
-    await fs.mkdir(dirname(target), { recursive: true })
-    await fs.mkdir(dirname(temporary), { recursive: true })
-    await fs.rm(temporary, { force: true })
-    if (!source && (task.mode === 0 || task.mode === 1)) await fs.copyFile(lease.path, temporary)
-    else await runTaskProcess(hpatchz, hpatchzArgs(source ?? '', lease.path, temporary), { signal })
-    if (!await fileMatches(temporary, asset.size, asset.md5, signal, false)) {
-      slices.invalidate(lease)
-      return false
-    }
-    await rememberSlice(lease.path, chunk.patchLength, signal).catch(() => {
-      signal.throwIfAborted()
-    })
-    await allowGameFileWrite(target)
-    await fs.rename(temporary, target)
-    return true
-  } finally {
-    await slices.release(lease)
-    await fs.rm(temporary, { force: true }).catch(() => undefined)
+  const source = chunk.originalFileName ? gamePath(dir, resourcePath(chunk.originalFileName)) : undefined
+  const separate = source && source.toLowerCase() !== target.toLowerCase()
+  await requirePlainGamePath(dir, target)
+  if (links && await links.tryLink(target, asset.size, asset.md5, signal)) {
+    if (separate) await removeGameFile(dir, source, links)
+    return
   }
+  if (await fileMatches(target, asset.size, asset.md5, signal)) {
+    void links?.insert(target, asset.size, asset.md5)
+    return
+  }
+  if (source) {
+    await requirePlainGamePath(dir, source)
+    if (!await fileMatches(source, chunk.originalFileLength, chunk.originalFileMd5, signal)) {
+      if (separate) await removeGameFile(dir, source, links)
+      return
+    }
+  }
+
+  const blob = blobPath(dir, group.name)
+  await requirePlainGamePath(dir, blob)
+  const cached = await fileMatches(blob, group.size, group.md5, signal)
+  const tmp = target + '.tmp'
+  const raw = !source && (task.mode === 0 || task.mode === 1)
+  const range = cached
+    ? work ? temporaryGameFile(dir, work, 'patch-slices', target) : tmp + '.slice'
+    : slicePath(dir, group.name, chunk.patchOffset)
+  await requirePlainGamePath(dir, tmp)
+  await requirePlainGamePath(dir, range)
+  await withSpace(asset.size + (cached && raw ? 0 : chunk.patchLength), async () => {
+    if (!cached) {
+      const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
+      await retryHoYo(() => downloadGameFile({
+        url, path: range, size: chunk.patchLength, offset: chunk.patchOffset, signal, onProgress: count
+      }), signal)
+    }
+    signal.throwIfAborted()
+    await fs.mkdir(dirname(target), { recursive: true })
+    await allowGameFileWrite(tmp)
+    await fs.rm(tmp, { force: true })
+    try {
+      if (cached) {
+        if (!raw) {
+          await fs.mkdir(dirname(range), { recursive: true })
+          await fs.rm(range, { force: true })
+        }
+        await extractRange(blob, raw ? tmp : range, chunk, signal)
+      } else if (raw) {
+        await fs.copyFile(range, tmp)
+      }
+      if (!raw) await runTaskProcess(hpatchz, hpatchzArgs(source ?? '', range, tmp), { signal })
+      signal.throwIfAborted()
+      // A patch exception above leaves the base intact. After successful
+      // generation, even an invalid result is handled by the repair step.
+      if (source) await removeGameFile(dir, source, links)
+      if (!await fileMatches(tmp, asset.size, asset.md5, signal)) return
+      await allowGameFileWrite(target)
+      await fs.rename(tmp, target)
+      void links?.insert(target, asset.size, asset.md5)
+    } finally {
+      await fs.rm(tmp, { force: true }).catch(() => undefined)
+      if (cached && !raw) await fs.rm(range, { force: true }).catch(() => undefined)
+    }
+  })
 }
 
 export async function runSophonPatch(build: PatchBuild, version: string, dir: string, predownload: boolean,
   hpatchz: string, blacklist: string[], progress: (done: number, total: number) => void, signal: AbortSignal,
   links?: HardLinkService, prepared?: Awaited<ReturnType<typeof collectPatchFiles>>, finished = new Set<string>(),
-  work?: string, recordCache?: RecordSophonCache, targetPaths?: Iterable<string>, concurrency?: number
+  work?: string, concurrency?: number
 ): Promise<void> {
   const checked = checkedWork(work)
   const { tasks: collected, deletes } = prepared ?? await collectPatchFiles(build, version, blacklist, signal)
   const tasks = uniquePatchTasks(collected)
   const { groups, byTask } = groupPatchTasks(tasks)
-  const workspace = createPatchWorkspace(dir, checked)
-  const verifier = new PatchVerifier(dir, signal, workspace)
   const withSpace = stagedWrites(dir, !!checked)
-
-  try {
-    if (predownload) {
-      // The patch manifest selects archives, independently of the state of
-      // installed game files. Each unique archive is checked by its own job.
-      const total = groups.reduce((sum, group) => sum + group.size, 0)
-      const report = resourceProgress(total, progress)
-      await forEachResource(groups, signal, async (group, token) => {
-        if (!finished.has(group.name)) {
-          const path = blobPath(dir, group.name)
-          const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
-          const published = await cacheHoYoResource(dir, path, url, group.size, group.md5,
-            links, token, n => report(group.name, n), checked, undefined, withSpace)
-          await recordCache?.(path, published)
-          finished.add(group.name)
-        }
-        report(group.name, group.size)
-      }, true, concurrency)
-      return
-    }
-
-    const total = tasks.reduce((sum, task) => sum + task.chunk.patchLength, 0)
-    const targetKeys = new Set<string>()
-    for (const name of targetPaths ?? []) targetKeys.add(resourceKey(name))
-    for (const task of tasks) targetKeys.add(resourceKey(task.asset.assetName))
-    const sourceCandidates = new Map<string, string>()
-    const failedSources = new Set<string>()
-    const sourceKey = (task: PatchTask): string | undefined =>
-      task.chunk.originalFileName ? resourceKey(task.chunk.originalFileName) : undefined
-    const targetKey = (task: PatchTask): string => resourceKey(task.asset.assetName)
-    const queueSource = (task: PatchTask): void => {
-      const key = sourceKey(task)
-      if (!key || key === targetKey(task) || targetKeys.has(key) || failedSources.has(key)) return
-      sourceCandidates.set(key, task.chunk.originalFileName)
-    }
-    const markFailed = (task: PatchTask): void => {
-      const key = sourceKey(task)
-      if (!key) return
-      failedSources.add(key)
-      sourceCandidates.delete(key)
-    }
-
-    // Plan dependencies from the manifest. Content checks belong to each
-    // parallel patch task, after its hard-link attempt, never to a full scan.
-    const writers = new Set(tasks.filter(task => !finished.has(task.asset.assetName)).map(targetKey))
-
-    const donorTasks = new Map<string, PatchTask[]>()
-    for (const task of tasks) {
-      const key = sourceKey(task)
-      if (!key || key === targetKey(task) || !writers.has(key)) continue
-      const list = donorTasks.get(key) ?? []
-      list.push(task)
-      donorTasks.set(key, list)
-    }
-
-    // If a target overwrites a file that another task still needs as its patch
-    // base, snapshot that specific old donor before any worker starts writing.
-    // Everything else keeps reading the live file, exactly as before.
-    const donors = new Map<string, DonorSnapshot>()
-    const unsafeDonors = new Set<string>()
-    try {
-      for (const [key, list] of donorTasks) {
-        signal.throwIfAborted()
-        let task: PatchTask | undefined
-        for (const candidate of list) {
-          if (await verifier.source(candidate)) { task = candidate; break }
-        }
-        if (!task) {
-          unsafeDonors.add(key)
-          continue
-        }
-        const sourcePath = gamePath(dir, resourcePath(task.chunk.originalFileName))
-        const path = workspace.donor(key)
-        const donorBytes = task.chunk.originalFileLength
-        try {
-          await requirePlainGamePath(dir, sourcePath)
-          await fs.mkdir(dirname(path), { recursive: true })
-          await fs.rm(path, { force: true })
-          await withSpace(donorBytes, () => fs.copyFile(sourcePath, path))
-          if (!await fileMatches(path, task.chunk.originalFileLength, task.chunk.originalFileMd5, signal)) {
-            await fs.rm(path, { force: true })
-            unsafeDonors.add(key)
-            continue
-          }
-          donors.set(key, { path, size: task.chunk.originalFileLength, md5: task.chunk.originalFileMd5.toLowerCase() })
-        } catch (error) {
-          signal.throwIfAborted()
-          await fs.rm(path, { force: true }).catch(() => undefined)
-          unsafeDonors.add(key)
-        }
+  if (predownload) {
+    const total = groups.reduce((sum, group) => sum + group.size, 0)
+    const report = resourceProgress(total, progress)
+    await forEachResource(groups, signal, async (group, token) => {
+      if (!finished.has(group.name)) {
+        const path = blobPath(dir, group.name)
+        const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
+        await cacheHoYoResource(dir, path, url, group.size, group.md5,
+          links, token, n => report(group.name, n), checked, undefined, withSpace)
+        finished.add(group.name)
       }
-
-      const sourceFor = async (task: PatchTask): Promise<{ path: string | null; ready: boolean }> => {
-        const name = task.chunk.originalFileName
-        if (!name) return { path: null, ready: true }
-        const key = resourceKey(name)
-        const snapshot = donors.get(key)
-        if (snapshot) {
-          const ready = snapshot.size === task.chunk.originalFileLength &&
-            snapshot.md5 === task.chunk.originalFileMd5.toLowerCase()
-          return { path: ready ? snapshot.path : null, ready }
-        }
-        if (unsafeDonors.has(key)) return { path: null, ready: false }
-        return { path: gamePath(dir, resourcePath(name)), ready: await verifier.source(task) }
-      }
-
-      const slices = new PatchSlicePool(dir, workspace, verifier)
-      const count = resourceProgress(total, progress)
-      await forEachResource(tasks, signal, async (task, token) => {
-        const { asset, chunk } = task
-        const group = byTask.get(task)!
-        const target = gamePath(dir, resourcePath(asset.assetName))
-        await requirePlainGamePath(dir, target)
-        if (!finished.has(asset.assetName)) {
-          let done = false
-          if (links && await links.tryLink(target, asset.size, asset.md5, token)) {
-            done = true
-          } else if (await verifier.target(task)) {
-            void links?.insert(target, asset.size, asset.md5)
-            done = true
-          } else {
-            const base = await sourceFor(task)
-            if (!base.ready) {
-              markFailed(task)
-            } else {
-              done = await withSpace(asset.size + chunk.patchLength, () => applyPatchTask({
-                dir, workspace, slices, hpatchz, group, task, source: base.path, signal: token,
-                count: bytes => count(asset.assetName, bytes)
-              }))
-            }
-          }
-          if (done) {
-            finished.add(asset.assetName)
-            queueSource(task)
-            if (asset.md5) void links?.insert(target, asset.size, asset.md5)
-          } else {
-            markFailed(task)
-          }
-        } else {
-          // Re-entering a failed step must still clean the donor of a target
-          // completed by an earlier attempt.
-          queueSource(task)
-        }
-        count(asset.assetName, chunk.patchLength)
-      }, true, concurrency)
-
-      // A source is a donor for every patched target. Never remove one that
-      // belongs to a failed target, a protected target or a delete marker's
-      // still-needed shared base.
-      signal.throwIfAborted()
-      for (const [key, source] of sourceCandidates) {
-        if (targetKeys.has(key) || failedSources.has(key)) continue
-        const path = gamePath(dir, resourcePath(source))
-        await requirePlainGamePath(dir, path)
-        await allowGameFileWrite(path)
-        await fs.rm(path, { force: true })
-        links?.deleteFile(path)
-      }
-      const removed = new Set<string>()
-      for (const name of deletes) {
-        const key = resourceKey(name)
-        if (targetKeys.has(key) || failedSources.has(key) || removed.has(key)) continue
-        removed.add(key)
-        const path = gamePath(dir, resourcePath(name))
-        await requirePlainGamePath(dir, path)
-        await allowGameFileWrite(path)
-        await fs.rm(path, { force: true })
-        links?.deleteFile(path)
-      }
-    } finally {
-      for (const donor of donors.values()) await fs.rm(donor.path, { force: true }).catch(() => undefined)
-    }
-  } finally {
-    await workspace.close()
+      report(group.name, group.size)
+    }, true, concurrency)
+    return
   }
+
+  const count = resourceProgress(tasks.reduce((sum, task) => sum + task.chunk.patchLength, 0), progress)
+  await forEachResource(tasks, signal, async (task, token) => {
+    const { asset, chunk } = task
+    if (!finished.has(asset.assetName)) {
+      await applyPatchTask({ dir, work: checked, links, hpatchz, group: byTask.get(task)!, task, signal: token,
+        count: bytes => count(asset.assetName, bytes), withSpace })
+      finished.add(asset.assetName)
+    }
+    count(asset.assetName, chunk.patchLength)
+  }, true, concurrency)
+  signal.throwIfAborted()
+  await removeOutdatedFiles(dir, deletes.map(resourcePath), links)
 }

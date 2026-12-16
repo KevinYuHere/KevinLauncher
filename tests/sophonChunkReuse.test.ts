@@ -203,7 +203,7 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(targetAsset))
   })
 
-  it('reuses same-position target slices and verified raw cache without hitting HTTP', async () => {
+  it('uses only manifest sources and verified cache, not arbitrary matching slices at the destination', async () => {
     const targetAsset = makeAsset('game.bin', ['a', 'b'])
     const localAsset = makeAsset('game.bin', ['x', 'y'])
     const target = registerBuild('target', [targetAsset])
@@ -212,14 +212,14 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     await fs.writeFile(join(dir, 'game.bin'), Buffer.concat([chunkBody('a'), Buffer.from('JUNKJUNK')]))
     await writeCache(dir, targetAsset.chunks[1])
 
-    expect(await estimateChunkTransfer(target, local, dir, [], false, new AbortController().signal)).toBe(0)
+    expect(await estimateChunkTransfer(target, local, dir, [], false, new AbortController().signal)).toBe(targetAsset.chunks[0].size)
     expect(await estimateChunkTransfer(target, local, dir, [], true, new AbortController().signal)).toBe(targetAsset.chunks[0].size)
 
     await downloadSophonBuild(target, dir, () => {}, undefined, {
       localBuild: local, originDir: dir, cacheDir: join(dir, 'chunk'), skipUnchanged: true
     })
 
-    expect(chunkRequests).toEqual([])
+    expect(chunkRequests).toEqual(['a'])
     expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(targetAsset))
   })
 
@@ -255,14 +255,14 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     }
   )
 
-  it('downloads one shared chunk only once for pre-download and assembly', async () => {
+  it('deduplicates predownload IDs but requests uncached chunks for each changed target', async () => {
     const one = makeAsset('one.bin', ['shared'])
     const two = makeAsset('two.bin', ['shared'])
     const target = registerBuild('target', [one, two])
     const dir = await tmpDir()
     const cacheDir = join(dir, 'chunk')
 
-    expect(await estimateChunkTransfer(target, undefined, dir, [], false, new AbortController().signal)).toBe(one.chunks[0].size)
+    expect(await estimateChunkTransfer(target, undefined, dir, [], false, new AbortController().signal)).toBe(2 * one.chunks[0].size)
     const size = one.chunks[0].size
     const cachedProgress: number[] = []
     await downloadSophonBuild(target, dir, p => cachedProgress.push(p.downloaded), undefined, {
@@ -282,23 +282,23 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     expect(await fs.readFile(join(dir, 'one.bin'))).toEqual(contentOf(one))
     expect(await fs.readFile(join(dir, 'two.bin'))).toEqual(contentOf(two))
 
-    // A direct update also shares the in-flight chunk without a cache directory.
+    // An uncached direct update runs each asset independently.
     const direct = await tmpDir()
     const directProgress: number[] = []
     await downloadSophonBuild(target, direct, p => directProgress.push(p.downloaded), undefined, { skipUnchanged: true })
-    expect(chunkRequests).toEqual(['shared'])
-    expect(directProgress.at(-1)).toBe(size)
-    expect(directProgress.every(value => value <= size)).toBe(true)
+    expect(chunkRequests).toEqual(['shared', 'shared'])
+    expect(directProgress.at(-1)).toBe(2 * size)
+    expect(directProgress.every(value => value <= 2 * size)).toBe(true)
     expect(await fs.readFile(join(direct, 'one.bin'))).toEqual(contentOf(one))
     expect(await fs.readFile(join(direct, 'two.bin'))).toEqual(contentOf(two))
 
-    // The worker's resumable workspace uses the same single download.
+    // The worker uses the same per-file sequence.
     const worked = await tmpDir()
     chunkRequests.length = 0
     await downloadSophonBuild(target, worked, () => {}, undefined, {
       skipUnchanged: true, work: 'f'.repeat(64)
     })
-    expect(chunkRequests).toEqual(['shared'])
+    expect(chunkRequests).toEqual(['shared', 'shared'])
     expect(await fs.readFile(join(worked, 'one.bin'))).toEqual(contentOf(one))
     expect(await fs.readFile(join(worked, 'two.bin'))).toEqual(contentOf(two))
   })
@@ -390,10 +390,35 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
       })
       expect(stages).toEqual(['checking/1/正在校验更新文件…', 'downloading/1/正在补齐游戏文件…'])
       expect(checks).toEqual([1])
-      expect([...chunkRequests].sort()).toEqual(state === 'corrupt' ? ['b'] : ['a', 'b'])
+      // Repair reuses its temporary file, never the damaged final target.
+      expect([...chunkRequests].sort()).toEqual(['a', 'b'])
       expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(targetAsset))
     }
   )
+
+  it('retains the repair list when pausing after verification', async () => {
+    const file = makeAsset('resume.bin', ['a'])
+    const target = registerBuild('repair-paused', [file])
+    const dir = await tmpDir()
+    const stages: string[] = []
+    const first = new AbortController()
+    const options = {
+      repair: true, finished: new Set<string>(), pendingRepair: new Set<string>(),
+      activity: {
+        phase(_message: string, phase: string) {
+          stages.push(phase)
+          if (phase === 'downloading') first.abort()
+        },
+        progress() {}
+      }
+    }
+    await expect(downloadSophonBuild(target, dir, () => {}, first.signal, options)).rejects.toThrow()
+    expect(chunkRequests).toEqual([])
+    await downloadSophonBuild(target, dir, () => {}, undefined, options)
+    expect(stages).toEqual(['checking', 'downloading', 'downloading'])
+    expect(chunkRequests).toEqual(['a'])
+    expect(await fs.readFile(join(dir, 'resume.bin'))).toEqual(contentOf(file))
+  })
 
   it('checks the target again before repairing a file that appeared during verification', async () => {
     const file = makeAsset('game.bin', ['a'])
@@ -414,20 +439,19 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(file))
   })
 
-  it('records verified raw-cache reuse for ownership even without downloading', async () => {
+  it('reuses a verified raw cache without a separate ownership index', async () => {
     const targetAsset = makeAsset('game.bin', ['a'])
     const target = registerBuild('record', [targetAsset])
     const dir = await tmpDir()
     await writeCache(dir, targetAsset.chunks[0])
-    const records: [string, boolean][] = []
+
 
     await downloadSophonBuild(target, dir, () => {}, undefined, {
-      cacheDir: join(dir, 'chunk'), cacheOnly: true, skipUnchanged: true,
-      recordCache: async (path, published) => { records.push([path, published]) }
+      cacheDir: join(dir, 'chunk'), cacheOnly: true, skipUnchanged: true
     })
 
     expect(chunkRequests).toEqual([])
-    expect(records).toEqual([[join(dir, 'chunk', 'a'), false]])
+    expect(await fs.readdir(dir)).toEqual(['chunk'])
   })
 
   it('reuses a decompressed-digest cache entry and rejects same-size wrong content', async () => {
@@ -499,7 +523,7 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     expect(await fs.readFile(join(dir, second.name))).toEqual(contentOf(second))
   })
 
-  it('keeps a cross-file old slice until every target file is assembled', async () => {
+  it('immediately replaces the first file and downloads an old chunk no longer available', async () => {
     const oldDonor = makeAsset('donor.bin', ['old'])
     const oldUser = makeAsset('user.bin', ['old', 'u'])
     const newDonor = makeAsset('donor.bin', ['fresh'])
@@ -509,15 +533,13 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
     const dir = await tmpDir()
     await fs.writeFile(join(dir, 'donor.bin'), contentOf(oldDonor))
     await fs.writeFile(join(dir, 'user.bin'), contentOf(oldUser))
-    chunkDelays.set('delay', 250)
+
 
     await downloadSophonBuild(target, dir, () => {}, undefined, {
-      localBuild: local, originDir: dir, skipUnchanged: true
+      localBuild: local, originDir: dir, skipUnchanged: true, concurrency: 1
     })
 
-    // `old` is only available in donor.bin; it must survive until user.bin has
-    // consumed it even though donor.bin itself is a changed target.
-    expect([...chunkRequests].sort()).toEqual(['delay', 'fresh'])
+    expect(chunkRequests).toEqual(['fresh', 'delay', 'old'])
     expect(await fs.readFile(join(dir, 'donor.bin'))).toEqual(contentOf(newDonor))
     expect(await fs.readFile(join(dir, 'user.bin'))).toEqual(contentOf(newUser))
   })
