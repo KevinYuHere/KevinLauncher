@@ -278,6 +278,7 @@ export function isLanguageField(field: string): boolean {
 /** Resource categories the game config marks as deleted (`is_delete`). */
 export interface SophonDownloadOptions {
   activity?: HoYoActivity
+  concurrency?: number
   links?: HardLinkService
   finished?: Set<string>
   prepared?: PreparedChunkFiles
@@ -391,9 +392,13 @@ async function cachedChunkPath(cacheDir: string | undefined, category: SophonCat
 }
 
 function oldChunkSource(originDir: string | undefined, oldChunks: Map<string, MapEntry>,
-  chunk: SophonChunk): { path: string; offset: number } | undefined {
+  chunk: SophonChunk, target: string): { path: string; offset: number } | undefined {
   const previous = oldChunks.get(chunk.name)
-  return previous && originDir ? { path: gamePath(originDir, previous.file), offset: previous.offset } : undefined
+  if (!previous || !originDir) return
+  const path = gamePath(originDir, previous.file)
+  // The current target offset has already been checked. The old manifest
+  // may point at a different offset in that very same file.
+  return path !== target || previous.offset !== chunk.offset ? { path, offset: previous.offset } : undefined
 }
 
 type RawChunk = Buffer | string
@@ -544,9 +549,8 @@ export async function estimateChunkTransfer(build: SophonBuild, localBuild: Soph
         signal.throwIfAborted()
         if (counted.has(chunk.name)) continue
         if (target && await sliceMatches(target, chunk.offset, chunk, signal)) continue
-        const previous = oldChunkSource(dir, oldChunks, chunk)
-        if (previous && previous.path !== targetPath &&
-            await pathSliceMatches(previous.path, previous.offset, chunk, signal)) continue
+        const previous = oldChunkSource(dir, oldChunks, chunk, targetPath)
+        if (previous && await pathSliceMatches(previous.path, previous.offset, chunk, signal)) continue
         if (await cachedChunkPath(cacheDir, category, chunk, signal)) continue
         counted.add(chunk.name)
         total += chunk.size
@@ -679,7 +683,7 @@ async function filesToRepair(files: ChunkFile[], dir: string, options: SophonDow
       }
     }
     advance(asset.size)
-  })
+  }, true, options.concurrency)
   return files.filter(({ asset }) => !finished.has(asset.name))
 }
 
@@ -736,7 +740,7 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
         progress.reset(chunk.name)
         throw error
       }
-    })
+    }, true, options.concurrency)
     progress.complete(doneBytes)
     return
   }
@@ -774,7 +778,30 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
       }, () => undefined)
     }
   }
-  const staged: { tmp: string; path: string; asset: SophonAsset }[] = []
+  // Publish each verified file immediately unless it is still an old-file
+  // source for a different target. Cross-file cycles retain their originals.
+  const protectedPaths = new Set<string>()
+  if (originDir && oldChunks.size) {
+    const donors = new Set<string>()
+    for (const { asset } of work) {
+      for (const chunk of asset.chunks) {
+        const source = oldChunks.get(chunk.name)?.file
+        if (source && source !== asset.name) donors.add(source)
+      }
+    }
+    for (const name of donors) protectedPaths.add(gamePath(originDir, name).toLowerCase())
+  }
+  type ReadyFile = { tmp: string; path: string; asset: SophonAsset }
+  const deferred: ReadyFile[] = []
+  const publish = async ({ tmp, path, asset }: ReadyFile, token: AbortSignal) => {
+    token.throwIfAborted()
+    await requirePlainGamePath(destDir, path)
+    await requirePlainGamePath(destDir, tmp)
+    await allowGameFileWrite(path)
+    await fs.rename(tmp, path)
+    if (isMd5(asset.md5)) void links?.insert(path, asset.size, asset.md5)
+    finished.add(asset.name)
+  }
   const assemble = async ({ category, asset }: ChunkFile, path: string, tmp: string, token: AbortSignal) => {
     const handle = await openWritableGameFile(tmp)
     let target: FileHandle | null = null
@@ -792,9 +819,9 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
           useLocal(chunk)
           continue
         }
-        const previous = oldChunkSource(originDir, oldChunks, chunk)
         const fromTarget = target ? await verifiedSlice(target, chunk.offset, chunk, token) : undefined
-        const data = fromTarget ?? (previous && previous.path !== path
+        const previous = !fromTarget && oldChunkSource(originDir, oldChunks, chunk, path)
+        const data = fromTarget ?? (previous
           ? await verifiedPathSlice(previous.path, previous.offset, chunk, token) : undefined)
         if (data) {
           await writeAt(handle, data, chunk.offset)
@@ -825,7 +852,6 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
       invalidate(asset)
       throw new Error('文件校验失败：' + asset.name)
     }
-    staged.push({ tmp, path, asset })
   }
   await forEachResource(work, signal, async (item, token) => {
     const { asset } = item
@@ -834,37 +860,35 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
     const tmp = tempFor(path)
     await requirePlainGamePath(destDir, path)
     await requirePlainGamePath(destDir, tmp)
-    if (!options.repair && links && isMd5(asset.md5) && await links.tryLink(tmp, asset.size, asset.md5, token)) {
+    const defer = protectedPaths.has(path.toLowerCase())
+    // A donor or a complete target may have appeared during the verification pass.
+    if (links && isMd5(asset.md5) && await links.tryLink(defer ? tmp : path, asset.size, asset.md5, token)) {
       progress.releaseAll(asset.chunks.map(chunk => chunk.name))
-      staged.push({ tmp, path, asset })
-      return
-    }
-    if (!options.repair && options.skipUnchanged && await verifiedFile(path, asset.size, asset.md5, token)) {
+      if (!defer) {
+        finished.add(asset.name)
+        return
+      }
+    } else if ((options.repair || options.skipUnchanged) && await verifiedFile(path, asset.size, asset.md5, token)) {
       void links?.insert(path, asset.size, asset.md5)
       progress.releaseAll(asset.chunks.map(chunk => chunk.name))
       finished.add(asset.name)
       return
+    } else {
+      await fs.mkdir(dirname(path), { recursive: true })
+      await fs.mkdir(dirname(tmp), { recursive: true })
+      const partial = options.work ? (await fs.stat(tmp).catch(() => undefined))?.size ?? 0 : 0
+      await withSpace(Math.max(0, asset.size - partial), () => assemble(item, path, tmp, token))
     }
-    await fs.mkdir(dirname(path), { recursive: true })
-    await fs.mkdir(dirname(tmp), { recursive: true })
-    const partial = options.work ? (await fs.stat(tmp).catch(() => undefined))?.size ?? 0 : 0
-    await withSpace(Math.max(0, asset.size - partial), () => assemble(item, path, tmp, token))
-  })
+    const ready = { tmp, path, asset }
+    if (defer) deferred.push(ready)
+    else await publish(ready, token)
+  }, true, options.concurrency)
 
-  // Commit only after every file was assembled. Until this point all old
-  // donor files are untouched, which is what makes parallel changed sources
-  // safe even when one target would otherwise overwrite another's old slice.
-  if (staged.length) options.activity?.phase('正在写入游戏文件…', 'extracting', 1)
+  if (deferred.length) options.activity?.phase('正在写入游戏文件…', 'extracting', 1)
   let committed = 0
-  for (const { tmp, path, asset } of staged) {
-    signal.throwIfAborted()
-    await requirePlainGamePath(destDir, path)
-    await requirePlainGamePath(destDir, tmp)
-    await allowGameFileWrite(path)
-    await fs.rename(tmp, path)
-    if (isMd5(asset.md5)) void links?.insert(path, asset.size, asset.md5)
-    finished.add(asset.name)
-    options.activity?.progress(++committed, staged.length)
+  for (const ready of deferred) {
+    await retryHoYo(() => publish(ready, signal), signal)
+    options.activity?.progress(++committed, deferred.length)
   }
 
   if (localBuild) {

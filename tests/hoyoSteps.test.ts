@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { promises as fs } from 'fs'
 import { createHash } from 'crypto'
 import { join, resolve } from 'path'
-import { tmpdir } from 'os'
+import { availableParallelism, tmpdir } from 'os'
 import { build } from 'esbuild'
 import * as zlib from 'zlib'
-import { HoYoSteps } from '../src/main/update/hoyoSchedule'
+import { forEachResource, HoYoSteps, storageConcurrency } from '../src/main/update/hoyoSchedule'
 import { HoYoWorker, HoYoWorkerStopped, type SophonSetup } from '../src/main/update/hoyoWorker'
 import { fields } from '../src/main/update/sophonProto'
 import { hoyoPortBudget } from '../src/main/update/hoyoNetwork'
@@ -15,6 +15,23 @@ import { startHoyoHttpFixture } from './fixtures/hoyoHttpFixture'
 
 const md5 = (bytes: Buffer) => createHash('md5').update(bytes).digest('hex')
 const silent = { phase() {}, progress() {} }
+
+it('uses separate hard-disk limits for downloads and patches, and CPU parallelism otherwise', async () => {
+  const cpu = availableParallelism()
+  for (const penalty of [null, false]) {
+    expect(storageConcurrency(penalty)).toEqual({ download: cpu, patch: cpu })
+  }
+  const disk = storageConcurrency(true)
+  for (const [limit, wanted] of [[disk.download, 2], [disk.patch, 1]]) {
+    let active = 0, peak = 0
+    await forEachResource([1, 2, 3, 4], new AbortController().signal, async () => {
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+    }, true, limit)
+    expect(peak).toBe(wanted)
+  }
+})
 
 it('resumes at the interrupted step and retains completed steps until the final check', async () => {
   const calls: string[] = []

@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as taskProcess from '../src/main/services/taskProcess'
 import { createServer, type Server } from 'node:http'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -421,17 +422,17 @@ describe('LDIFF reconvergence plan', () => {
     expect((await fs.readdir(dir)).includes('ldiff')).toBe(false)
   })
 
-  it('retries a failed range without marking the target finished early', async () => {
+  it('retries the target after the range exhausts its own retries', async () => {
     const blob = Buffer.from('AAAABBBB')
     const b: PatchSpec = { patchName: 'shared', blob, target: 'b.bin', content: blob.subarray(0, 4), offset: 0, length: 4 }
     const dir = await tmpDir()
     const { build, prepared } = setup([b])
-    failures.set('shared', 1)
+    failures.set('shared', 3)
 
     await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared)
     expect(await fs.readFile(join(dir, 'b.bin'))).toEqual(b.content)
-    expect(requests.map(request => request.range)).toEqual(['bytes=0-3', 'bytes=0-3'])
-  }, 15_000)
+    expect(requests.map(request => request.range)).toEqual(Array(4).fill('bytes=0-3'))
+  }, 25_000)
 
   it('keeps public slices and target temporary hard links untouched', async () => {
     const blob = Buffer.from('AAAABBBBCCCC')
@@ -550,7 +551,17 @@ describe('LDIFF reconvergence plan', () => {
     expect(await fs.readFile(join(dir, 'b.bin'))).toEqual(b.content)
   })
 
-  it('bounds hpatch failures and leaves the donor for final verification', async () => {
+  it('leaves a checksum mismatch to final verification without fetching the range again', async () => {
+    const blob = Buffer.from('AAAABBBB')
+    const b: PatchSpec = { patchName: 'shared', blob, target: 'b.bin', content: Buffer.from('BBBB'), offset: 0, length: 4 }
+    const dir = await tmpDir()
+    const { build, prepared } = setup([b])
+    await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared)
+    await expect(fs.stat(join(dir, 'b.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(requests.map(request => request.range)).toEqual(['bytes=0-3'])
+  })
+
+  it('retries patch execution errors with the same range and preserves the source on failure', async () => {
     const blob = Buffer.from('AAAABBBB')
     const b: PatchSpec = {
       patchName: 'shared', blob, target: 'b.bin', content: blob.subarray(0, 4), offset: 0, length: 4,
@@ -560,10 +571,16 @@ describe('LDIFF reconvergence plan', () => {
     await fs.writeFile(join(dir, 'old.bin'), b.source!.content)
     const { build, prepared } = setup([b])
 
-    await runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared, new Set())
-
-    await expect(fs.stat(join(dir, 'b.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await fs.readFile(join(dir, 'old.bin'))).toEqual(b.source!.content)
-    expect(requests.map(request => request.range)).toEqual(['bytes=0-3', 'bytes=0-3'])
-  })
+    const patch = vi.spyOn(taskProcess, 'runTaskProcess').mockRejectedValue(new Error('patch execution failed'))
+    try {
+      await expect(runSophonPatch(build, '1.0', dir, false, '', [], noop, signal, undefined, prepared))
+        .rejects.toThrow('patch execution failed')
+      expect(patch).toHaveBeenCalledTimes(3)
+      await expect(fs.stat(join(dir, 'b.bin'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await fs.readFile(join(dir, 'old.bin'))).toEqual(b.source!.content)
+      expect(requests.map(request => request.range)).toEqual(['bytes=0-3'])
+    } finally {
+      patch.mockRestore()
+    }
+  }, 20_000)
 })

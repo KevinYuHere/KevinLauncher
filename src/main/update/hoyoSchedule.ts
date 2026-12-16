@@ -2,6 +2,11 @@
 import { availableParallelism } from 'os'
 import { retryHoYo } from './hoyoFiles'
 
+export function storageConcurrency(seekPenalty: boolean | null) {
+  const cores = availableParallelism()
+  return seekPenalty ? { download: 2, patch: 1 } : { download: cores, patch: cores }
+}
+
 export async function forEachResource<T>(
   items: readonly T[], signal: AbortSignal, action: (item: T, signal: AbortSignal) => Promise<void>,
   retry = true, concurrency = availableParallelism()

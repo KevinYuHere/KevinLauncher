@@ -254,7 +254,7 @@ async function transferArchive(plan: TransferPlan, dir: string, signal: AbortSig
 }
 
 async function transferFiles(files: PackageFile[], dir: string, signal: AbortSignal, update: (done: number, total: number) => void,
-  work: string, shared: boolean
+  work: string, shared: boolean, concurrency?: number, pending?: Set<string>
 ): Promise<void> {
   const plans = await planTransfers(dir, files, work, shared, signal)
   let total = plans.reduce((sum, plan) => sum + plan.remaining, 0)
@@ -279,18 +279,18 @@ async function transferFiles(files: PackageFile[], dir: string, signal: AbortSig
   }
   update(0, total)
   await forEachResource(plans, signal, async (plan, token) => {
-    if (plan.action === 'skip') return
-    await transferArchive(plan, dir, token, account)
-  }, false)
+    if (plan.action !== 'skip') await transferArchive(plan, dir, token, account)
+    pending?.delete(plan.file.name)
+  }, false, concurrency)
 }
 
 export function downloadPackages(dir: string, files: PackageFile[], signal: AbortSignal, update: (done: number, total: number) => void,
-  work: string): Promise<void> {
-  return transferFiles(files, dir, signal, update, work, true)
+  work: string, concurrency?: number): Promise<void> {
+  return transferFiles(files, dir, signal, update, work, true, concurrency)
 }
 
 async function applyPackageDiffs(dir: string, hpatchz: string, signal: AbortSignal, links: HardLinkService, work: string,
-  expected: Map<string, PackageFile>
+  expected: Map<string, PackageFile>, concurrency?: number
 ): Promise<void> {
   async function patch(source: string, diff: string, target: string, token: AbortSignal): Promise<void> {
     const temp = temporaryGameFile(dir, work, 'patches', target)
@@ -339,7 +339,7 @@ async function applyPackageDiffs(dir: string, hpatchz: string, signal: AbortSign
         const target = gamePath(dir, row.remoteName)
         await patch(target, target + '.hdiff', target, token)
       }
-    }, false)
+    }, false, concurrency)
     await allowGameFileWrite(list)
     await fs.rm(list)
   }
@@ -348,7 +348,7 @@ async function applyPackageDiffs(dir: string, hpatchz: string, signal: AbortSign
     const rows: { source_file_name: string; patch_file_name: string; target_file_name: string }[] = JSON.parse(mapping)?.diff_map ?? []
     await forEachResource(rows, signal, async (row, token) => {
       await patch(gamePath(dir, row.source_file_name), gamePath(dir, row.patch_file_name), gamePath(dir, row.target_file_name), token)
-    }, false)
+    }, false, concurrency)
     await allowGameFileWrite(map)
     await fs.rm(map)
   }
@@ -406,32 +406,49 @@ export async function preparePackageVerification(dir: string, prefix: string, la
     return rows
   }
   let prepared: PackageFile[] | undefined = await read(true, signal)
+  const progress: PackageVerificationProgress = { verified: new Set() }
   return {
+    progress,
     async load(signal: AbortSignal): Promise<PackageFile[]> { return prepared ??= await read(false, signal) },
     park(): void { prepared = undefined }
   }
 }
 
+// Bound to one verified manifest snapshot. Parking releases the parsed rows.
+interface PackageVerificationProgress {
+  verified: Set<string>
+  pending?: Set<string>
+}
+
 export async function verifyUpdatedPackages(dir: string, files: PackageFile[], signal: AbortSignal, progress: (done: number, total: number) => void,
-  work: string, activity?: HoYoActivity
+  work: string, activity?: HoYoActivity, concurrency?: number, state: PackageVerificationProgress = { verified: new Set() }
 ): Promise<void> {
-  const missing: PackageFile[] = []
-  const advance = localWork(activity, '正在校验更新文件…', files.reduce((sum, file) => sum + file.size, 0), 1)
-  await forEachResource(files, signal, async (file, token) => {
-    const path = gamePath(dir, file.name)
-    await requirePlainGamePath(dir, path)
-    if (!await matchesPackageFile(path, file.size, file.md5!, token)) missing.push(file)
-    advance(file.size)
-  })
+  if (!state.pending) {
+    const pending = new Set<string>()
+    const advance = localWork(activity, '正在校验更新文件…', files.reduce((sum, file) => sum + file.size, 0), 1)
+    await forEachResource(files, signal, async (file, token) => {
+      if (!state.verified.has(file.name)) {
+        const path = gamePath(dir, file.name)
+        await requirePlainGamePath(dir, path)
+        if (await matchesPackageFile(path, file.size, file.md5!, token)) state.verified.add(file.name)
+        else pending.add(file.name)
+      }
+      advance(file.size)
+    }, true, concurrency)
+    state.pending = pending
+    state.verified.clear()
+  }
+  const pending = state.pending
+  const missing = files.filter(file => pending.has(file.name))
   if (!missing.length) return
   activity?.phase('正在补齐游戏文件…', 'downloading', 1)
   // Final loose-file verification is scoped to this job; it must never borrow
   // an archive staged by an unrelated task.
-  await transferFiles(missing, dir, signal, progress, work, false)
+  await transferFiles(missing, dir, signal, progress, work, false, concurrency, pending)
 }
 
 export async function applyPackages(dir: string, files: PackageFile[], hpatchz: string, signal: AbortSignal, links: HardLinkService,
-  work: string, verification: PackageFile[]
+  work: string, verification: PackageFile[], concurrency?: number
 ): Promise<void> {
   const game = files.filter(file => !file.language)
   const groups = [game, ...files.filter(file => file.language).map(file => [file])]
@@ -440,7 +457,7 @@ export async function applyPackages(dir: string, files: PackageFile[], hpatchz: 
     const archive = group.map(file => gamePath(dir, file.name))
     await requireDiskSpace([{ path: dir, bytes: await gameArchiveBytes(archive, dir, signal) }])
     await extractHoYoArchive(archive, dir, signal, 'package')
-    await applyPackageDiffs(dir, hpatchz, signal, links, work, expected)
+    await applyPackageDiffs(dir, hpatchz, signal, links, work, expected, concurrency)
   }
   for (const file of files) {
     const path = gamePath(dir, file.name)

@@ -1,8 +1,9 @@
 import { HardLinkService } from '../services/hardLinkService'
+import { WindowsFileIdentity } from '../services/windowsFileIdentity'
 import { getSophonBuild } from './sophon'
 import { getSophonPlan } from './sophonPlan'
 import { getScenario, selectionFiles } from './hoyoFiles'
-import { HoYoSteps, type HoYoActivity, type HoYoStep } from './hoyoSchedule'
+import { HoYoSteps, storageConcurrency, type HoYoActivity, type HoYoStep } from './hoyoSchedule'
 import { HoYoWorker, type SophonSetup } from './hoyoWorker'
 import { audioEnumNames, detectAudioLanguages, downloadMode, GAME_IDS, getGameBranches, getGameConfig,
   getHoYoPackages, requireGameInfo, selectPackageFiles, type HoYoGame } from './hoyoplay'
@@ -29,11 +30,13 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
   const steps: HoYoStep[] = [ctx => prepareGameDirectory(dir, config, audio, scenario, ctx.signal)]
   let worker: HoYoWorker | undefined
   let links: HardLinkService | undefined
+  const platform = new WindowsFileIdentity()
   let fileVerification: Awaited<ReturnType<typeof preparePackageVerification>> | undefined
   const closeLinks = async () => {
     const owner = links
     links = undefined
-    await owner?.close()
+    if (owner) await owner.close()
+    else await platform.close()
   }
   let version: string
   let work: string
@@ -84,29 +87,31 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
       work = gameWorkKey(game, local, version, mode)
       await validateGameWork(dir, work)
       const files = selectPackageFiles(target, audio)
-      const [verify, extra] = await Promise.allSettled([
-        predownload ? undefined : preparePackageVerification(dir, target.resListUrl, audio, signal, work), prepareExtra()
+      const [verify, extra, storage] = await Promise.allSettled([
+        predownload ? undefined : preparePackageVerification(dir, target.resListUrl, audio, signal, work),
+        prepareExtra(), platform.seekPenalty(dir)
       ])
       if (verify.status === 'rejected') throw verify.reason
       if (extra.status === 'rejected') throw extra.reason
+      const concurrency = storageConcurrency(storage.status === 'fulfilled' ? storage.value : null)
       const verification = verify.value
       fileVerification = verification
       steps.push(async ctx => {
         const checkedFiles = await verification?.load(ctx.signal)
         if (!predownload) await moveCachedResources(dir, config, ctx.signal)
         ctx.phase(predownload ? '正在预下载…' : '正在下载游戏更新…', 'downloading')
-        await downloadPackages(dir, files, ctx.signal, ctx.progress, work)
+        await downloadPackages(dir, files, ctx.signal, ctx.progress, work, concurrency.download)
         if (checkedFiles) {
           ctx.phase('正在解压并应用游戏更新…', 'extracting', 1)
-          links ??= new HardLinkService(paths.userData, GAME_IDS[game])
-          await applyPackages(dir, files, paths.hpatchz, ctx.signal, links, work, checkedFiles)
+          links ??= new HardLinkService(paths.userData, GAME_IDS[game], platform)
+          await applyPackages(dir, files, paths.hpatchz, ctx.signal, links, work, checkedFiles, concurrency.patch)
         }
       })
       if (verification) steps.push(async ctx => {
         const checkedFiles = await verification.load(ctx.signal)
-        ctx.phase('正在校验更新文件…', 'checking', 1)
+        if (!verification.progress.pending) ctx.phase('正在校验更新文件…', 'checking', 1)
         await moveCachedResources(dir, config, ctx.signal)
-        await verifyUpdatedPackages(dir, checkedFiles, ctx.signal, ctx.progress, work, ctx)
+        await verifyUpdatedPackages(dir, checkedFiles, ctx.signal, ctx.progress, work, ctx, concurrency.download, verification.progress)
       })
       if (extra.value) steps.push(...componentSteps(dir, ini, extra.value, work))
     }

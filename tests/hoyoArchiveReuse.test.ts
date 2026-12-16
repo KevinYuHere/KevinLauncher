@@ -358,6 +358,32 @@ describe('FILE archive reuse', () => {
     expect(await fs.readFile(join(dir, 'missing.bin'))).toEqual(missing)
   })
 
+  it('resumes FILE repair without restarting verification after parking the manifest', async () => {
+    const dir = await makeGame()
+    const present = Buffer.from('valid')
+    const missing = Buffer.from('0123456789abcdef'.repeat(512))
+    const server = await startServer(new Map([['/missing.bin', missing]]), { holdFirst: { bytes: 4096 } })
+    const files = [packageFile(server, 'present.bin', present), packageFile(server, 'missing.bin', missing)]
+    const work = gameWorkKey('starrail', '1.0', '2.0', 'update')
+    await fs.writeFile(join(dir, 'present.bin'), present)
+    const phases: string[] = []
+    const activity = { phase(_message: string, phase: string) { phases.push(phase) }, progress() {} }
+    const state = { verified: new Set<string>() }
+    const controller = new AbortController()
+    await expect(verifyUpdatedPackages(dir, files, controller.signal, done => {
+      if (done > 0) controller.abort()
+    }, work, activity, 1, state)).rejects.toThrow()
+
+    // Reloaded manifest objects have new identities, potentially in a different order.
+    await verifyUpdatedPackages(dir, structuredClone(files).reverse(), new AbortController().signal,
+      () => {}, work, activity, 1, state)
+    expect(phases).toEqual(['checking', 'downloading', 'downloading'])
+    expect(server.requests).toEqual([
+      { path: '/missing.bin', range: undefined }, { path: '/missing.bin', range: 'bytes=4096-' }
+    ])
+    expect(await fs.readFile(join(dir, 'missing.bin'))).toEqual(missing)
+  })
+
   it('keeps final loose-file verification out of the shared package staging', async () => {
     const dir = await makeGame()
     const content = Buffer.from('loose file bytes')

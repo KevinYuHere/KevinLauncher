@@ -1,16 +1,18 @@
 import { parentPort } from 'worker_threads'
 import { join } from 'path'
 import { HardLinkService } from '../services/hardLinkService'
+import { WindowsFileIdentity } from '../services/windowsFileIdentity'
 import { log } from '../services/logger'
 import { withHoYoNetwork } from '../update/hoyoNetwork'
 import { prepareChunkFiles, downloadSophonBuild, type PreparedChunkFiles, type SophonProgress } from '../update/sophon'
 import { collectPatchFiles, runSophonPatch } from '../update/sophonPatch'
 import { openSophonCacheOwnership } from '../update/sophonCacheOwnership'
 import type { SophonCommand, SophonSetup } from '../update/hoyoWorker'
-import { localWork, type HoYoActivity } from '../update/hoyoSchedule'
+import { localWork, storageConcurrency, type HoYoActivity } from '../update/hoyoSchedule'
 
 let task: SophonSetup | undefined
 let links: HardLinkService | undefined
+let concurrency: ReturnType<typeof storageConcurrency> | undefined
 let prepared: PreparedChunkFiles | undefined, verification: PreparedChunkFiles | undefined
 let patch: Awaited<ReturnType<typeof collectPatchFiles>> | undefined
 const applied = new Set<string>(), verified = new Set<string>()
@@ -27,7 +29,12 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
   }
   if (message.type === 'prepare') task = message.setup
   if (!task) throw new Error('游戏更新上下文缺失')
-  links ??= new HardLinkService(task.userData, task.gameId)
+  if (!links) {
+    const platform = new WindowsFileIdentity()
+    links = new HardLinkService(task.userData, task.gameId, platform)
+    concurrency ??= storageConcurrency(await platform.seekPenalty(task.dir))
+    signal.throwIfAborted()
+  }
   const { dir, plan, version, predownload, hpatchz, blacklist, work, cacheTarget } = task
   let last = 0
   const activity: HoYoActivity = {
@@ -42,7 +49,7 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
       parentPort?.postMessage({ type: 'progress', done, total, fraction })
     }
   }
-  const opts = { links, categoriesSelected: true, blacklist, skipUnchanged: true, work, activity }
+  const opts = { links, categoriesSelected: true, blacklist, skipUnchanged: true, work, activity, concurrency: concurrency?.download }
   const target = plan.kind === 'chunk' ? plan.build : plan.mainBuild
   const report = (done: number, total: number) => parentPort?.postMessage({ type: 'progress', done, total })
   const notify = (p: SophonProgress) => {
@@ -97,7 +104,7 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
       // migration. Never infer it from the patch manifest alone.
       const targetPaths = verification?.files.map(({ asset }) => asset.name)
       await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, predownload ? report : activity.progress, signal,
-        links, patch, applied, work, cache?.record, targetPaths)
+        links, patch, applied, work, cache?.record, targetPaths, predownload ? concurrency?.download : concurrency?.patch)
     } else {
       activity.phase(predownload ? '正在预下载游戏资源…' : '正在更新游戏资源…', 'downloading')
       await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared, originDir: dir, localBuild: plan.localBuild,

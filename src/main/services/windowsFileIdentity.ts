@@ -27,6 +27,42 @@ using Microsoft.Win32.SafeHandles;
 
 public static class KevinFileIdentity
 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetVolumePathName(string path, System.Text.StringBuilder mount, uint count);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetVolumeNameForVolumeMountPoint(string mount, System.Text.StringBuilder name, uint count);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, FileShare share,
+        IntPtr security, FileMode mode, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool DeviceIoControl(SafeFileHandle device, uint control,
+        byte[] input, uint inputSize, [Out] byte[] result, uint resultSize, out uint written, IntPtr overlapped);
+
+    public static bool? SeekPenalty(string path)
+    {
+        var mount = new System.Text.StringBuilder(32768);
+        var volume = new System.Text.StringBuilder(64);
+        if (!GetVolumePathName(path, mount, (uint)mount.Capacity) ||
+            !GetVolumeNameForVolumeMountPoint(mount.ToString(), volume, (uint)volume.Capacity)) return null;
+        using (var handle = CreateFile(volume.ToString().TrimEnd('\\'), 0, FileShare.ReadWrite,
+            IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero))
+        {
+            if (handle.IsInvalid) return null;
+            // STORAGE_PROPERTY_QUERY, PropertyStandardQuery. The descriptor
+            // has two DWORDs followed by the IncursSeekPenalty byte.
+            const uint StorageQueryProperty = 0x002D1400;
+            byte[] query = new byte[12], descriptor = new byte[12];
+            query[0] = 7; // StorageDeviceSeekPenaltyProperty
+            uint written;
+            if (!DeviceIoControl(handle, StorageQueryProperty, query, (uint)query.Length,
+                descriptor, (uint)descriptor.Length, out written, IntPtr.Zero) || written < 9) return null;
+            return descriptor[8] != 0;
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct FileId
     {
@@ -63,7 +99,9 @@ while ($null -ne ($line = $reader.ReadLine())) {
     $request = ConvertFrom-Json -InputObject $line
     $reply = @{ id = $request.id }
     try {
-        if ($request.format) {
+        if ($request.seekPenalty) {
+            $reply.penalty = [KevinFileIdentity]::SeekPenalty([string]$request.path)
+        } elseif ($request.format) {
             $drive = [System.IO.DriveInfo]::new([string]$request.path)
             $reply.format = $drive.DriveFormat
         } else {
@@ -81,6 +119,7 @@ while ($null -ne ($line = $reader.ReadLine())) {
 
 interface Reply {
   id: number
+  penalty?: boolean | null
   format?: string
   volumeId?: string
   fileIdLow?: string
@@ -143,7 +182,7 @@ export class WindowsFileIdentity implements HardLinkPlatform {
     return child
   }
 
-  private query(data: { path: string; format?: true; shareDelete?: boolean }): Promise<Reply> {
+  private query(data: { path: string; format?: true; seekPenalty?: true; shareDelete?: boolean }): Promise<Reply> {
     // The helper is a transport boundary. Avoid wedging the worker if spawning,
     // compilation, or UTF-8 communication fails before a reply is available.
     try {
@@ -161,6 +200,12 @@ export class WindowsFileIdentity implements HardLinkPlatform {
 
   async driveFormat(path: string): Promise<string> {
     return (await this.query({ path, format: true })).format ?? ''
+  }
+
+  async seekPenalty(path: string): Promise<boolean | null> {
+    if (process.platform !== 'win32') return null
+    try { return (await this.query({ path, seekPenalty: true })).penalty ?? null }
+    catch { return null }
   }
 
   async fileIdentity(path: string, shareDelete: boolean): Promise<FileIdentity> {

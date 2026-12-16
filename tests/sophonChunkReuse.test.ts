@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import zlib from 'node:zlib'
@@ -388,12 +388,31 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
           progress(done, total) { checks.push(done / total) }
         }
       })
-      expect(stages).toEqual(['checking/1/正在校验更新文件…', 'downloading/1/正在补齐游戏文件…', 'extracting/1/正在写入游戏文件…'])
-      expect(checks).toEqual([1, 1])
+      expect(stages).toEqual(['checking/1/正在校验更新文件…', 'downloading/1/正在补齐游戏文件…'])
+      expect(checks).toEqual([1])
       expect([...chunkRequests].sort()).toEqual(state === 'corrupt' ? ['b'] : ['a', 'b'])
       expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(targetAsset))
     }
   )
+
+  it('checks the target again before repairing a file that appeared during verification', async () => {
+    const file = makeAsset('game.bin', ['a'])
+    const target = registerBuild('repair-late', [file])
+    const dir = await tmpDir()
+    const stages: string[] = []
+    await downloadSophonBuild(target, dir, () => {}, undefined, {
+      repair: true, activity: {
+        phase(_message, phase) {
+          stages.push(phase)
+          if (phase === 'downloading') writeFileSync(join(dir, 'game.bin'), contentOf(file))
+        },
+        progress() {}
+      }
+    })
+    expect(stages).toEqual(['checking', 'downloading'])
+    expect(chunkRequests).toEqual([])
+    expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(file))
+  })
 
   it('records verified raw-cache reuse for ownership even without downloading', async () => {
     const targetAsset = makeAsset('game.bin', ['a'])
@@ -445,6 +464,39 @@ describe.skipIf(!hasZstd)('Sophon chunk reuse planning', () => {
       cacheDir: join(dir, 'chunk'), cacheOnly: true, skipUnchanged: true
     })
     expect(chunkRequests).toEqual(['a'])
+  })
+
+  it('reuses chunks moved to a different offset within the same file', async () => {
+    const before = makeAsset('game.bin', ['a', 'b'])
+    const after = makeAsset('game.bin', ['b', 'a'])
+    const local = registerBuild('local-offset', [before])
+    const target = registerBuild('target-offset', [after])
+    const dir = await tmpDir()
+    await fs.writeFile(join(dir, 'game.bin'), contentOf(before))
+    expect(await estimateChunkTransfer(target, local, dir, [], false, new AbortController().signal)).toBe(0)
+    await downloadSophonBuild(target, dir, () => {}, undefined, {
+      localBuild: local, originDir: dir, skipUnchanged: true, verifyAfterUpdate: true
+    })
+    expect(chunkRequests).toEqual([])
+    expect(await fs.readFile(join(dir, 'game.bin'))).toEqual(contentOf(after))
+  })
+
+  it('publishes an independent verified file before a later file is interrupted', async () => {
+    const first = makeAsset('first.bin', ['a'])
+    const second = makeAsset('second.bin', ['b'])
+    const target = registerBuild('per-file', [first, second])
+    const dir = await tmpDir()
+    const controller = new AbortController()
+    const finished = new Set<string>()
+    await expect(downloadSophonBuild(target, dir, p => {
+      if (p.currentFile === second.name) controller.abort()
+    }, controller.signal, { concurrency: 1, finished })).rejects.toThrow()
+    expect([...finished]).toEqual([first.name])
+    expect(await fs.readFile(join(dir, first.name))).toEqual(contentOf(first))
+    await expect(fs.stat(join(dir, second.name))).rejects.toMatchObject({ code: 'ENOENT' })
+    await downloadSophonBuild(target, dir, () => {}, undefined, { concurrency: 1, finished })
+    expect(chunkRequests.filter(name => name === 'a')).toHaveLength(1)
+    expect(await fs.readFile(join(dir, second.name))).toEqual(contentOf(second))
   })
 
   it('keeps a cross-file old slice until every target file is assembled', async () => {
