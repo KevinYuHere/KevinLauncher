@@ -1,4 +1,5 @@
-*{box-sizing:border-box}
+*{box-sizing:border-box;user-select:none}
+img,svg{-webkit-user-drag:none}
 :root{color-scheme:dark;--accent:#cbbcff;--paper:#faf8ff;--text:#f3f0ff;--sub:#dfdbef;--mute:#c0bcd6;--line:#eee9ff38;--veil:#17152c8a;--serif:"Noto Serif SC","Songti SC","STSong","SimSun",serif;--latin:"Baskerville Old Face",Baskerville,"Times New Roman",serif;--side:clamp(28px,5.1vw,96px);--left:clamp(42px,9.3vw,180px);--header:clamp(72px,11vh,110px);--footer:clamp(88px,13vh,124px)}
 html,body{margin:0;width:100%;height:100%;overflow:hidden}body{background:#0d0e23;color:var(--text);font-family:"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;display:grid;grid-template-rows:var(--header) minmax(0,1fr) var(--footer);height:100dvh;isolation:isolate}
 button,input{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:10px;font-weight:500;transition:color .22s,box-shadow .24s,background .24s,transform .24s,border-color .24s}button:hover{color:white}button:active{transform:scale(.965)}button:disabled{opacity:.42;cursor:default}button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:4px}

@@ -789,6 +789,8 @@ export type SpecialAreaId =
  */
 export interface FeatureIntro {
   action?: 'annualReport'
+  /** An identical invitation may already have been shown by an earlier build. */
+  alsoShownIn?: string
   title: string
   body: string | null
   features: string[]

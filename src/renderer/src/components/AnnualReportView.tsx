@@ -2,9 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import type { AppEntry } from '@shared/types'
 import { annualSnapshot } from '../annualSnapshot'
 import { FIRST_REPORT_YEAR } from '@shared/annualReport'
-import Select from './Select'
-import Icon from './Icon'
-import WindowControls from './WindowControls'
 import './annualReport.css'
 
 interface Props {
@@ -19,9 +16,6 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
   const [currentYear] = useState(() => new Date().getFullYear())
   const [selected, setSelected] = useState(currentYear)
   const [ready, setReady] = useState<{year:number}>()
-  const options = Array.from({length:currentYear-FIRST_REPORT_YEAR+1},(_,i) => ({
-    value:String(currentYear-i), label:(currentYear-i)+' 年'
-  }))
   const [opening] = useState(() => ({apps,currentId}))
   const close = useRef(onClose)
   close.current = onClose
@@ -43,11 +37,18 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
     const controller = new AbortController()
     const { port1, port2 } = new MessageChannel()
     target.postMessage('kevin-annual', '*', [port2])
+    port1.postMessage({type:'opening',year:selected,firstYear:FIRST_REPORT_YEAR,currentYear})
     frame.current?.focus()
     let saving = false
     let year: number | undefined
     port1.onmessage = async ({data}) => {
       if (data?.type === 'close') return close.current()
+      if (data?.type === 'year') {
+        if (Number.isInteger(data.year) && data.year >= FIRST_REPORT_YEAR && data.year <= currentYear) {
+          setSelected(data.year)
+        }
+        return
+      }
       if (data?.type !== 'save' || !year || saving || !(data.png instanceof Uint8Array)) return
       saving = true
       try {
@@ -59,7 +60,8 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
         saving = false
       }
     }
-    void annualSnapshot(opening.apps,opening.currentId,selected,controller.signal).then(snapshot => {
+    const progress = (message: string) => port1.postMessage({type:'progress',message})
+    void annualSnapshot(opening.apps,opening.currentId,selected,controller.signal,progress).then(snapshot => {
       if (controller.signal.aborted) return
       year = snapshot.report.year
       port1.postMessage({type:'report', ...snapshot})
@@ -70,18 +72,11 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
       controller.abort()
       port1.close()
     }
-  }, [ready,opening,selected])
+  }, [ready,opening,selected,currentYear])
 
   return (
     <section className="annual-view" role="dialog" aria-modal="true" aria-label="年度游戏报告"
       onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) onClose() }}>
-      <div className="annual-titlebar">
-        <button className="win-btn" onClick={onClose} title="退出报告（Esc）">
-          <Icon name="chevronLeft" size={16} /> 返回启动器
-        </button>
-        <Select ariaLabel="报告年份" value={String(selected)} options={options} onChange={v => setSelected(Number(v))} />
-        <WindowControls />
-      </div>
       {documentSource && <iframe key={selected} ref={frame} title="年度游戏报告" sandbox="allow-scripts" srcDoc={documentSource}
         onLoad={() => setReady({year:selected})} />}
     </section>

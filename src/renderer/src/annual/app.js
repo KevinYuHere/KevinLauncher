@@ -165,9 +165,47 @@ function finale(){
  return head('ALWAYS WITH YOU',closingLine)+'<div class="peak-time">'+bigTime(D.union)+'</div><p class="last-line">一起玩过的 <strong>'+D.days+'</strong> 天里，平均每天 <span class="nosplit">'+compact(D.more.avg)+'。</span><br>'+ranked.length+' 款游戏分别计时，累计 <span class="nosplit">'+compact(D.sec)+'。</span></p><div class="end-cta">'+cmd('preview',dl+'预览并导出长图','primary')+cmd('again','再看一遍')+'</div>'
 }
 function dialog(title,html,actions='',cls=''){
+ $('#dlgactions').hidden=false
  $('#dlgtitle').textContent=title;$('#dlgbody').innerHTML=html;$('#dlgactions').innerHTML=actions;modal.className=cls
  if(!modal.open)modal.showModal()
  $('#dlgbody').scrollTop=0
+}
+let editionYear
+function openYear(settings){
+ editionYear=settings
+ const button=$('#report-year')
+ button.hidden=false
+ button.querySelector('span').textContent=settings.year+' 年'
+ button.setAttribute('aria-label','选择报告年份，当前 '+settings.year+' 年')
+ $('.opening .year').innerHTML=yearMark(settings.year).replaceAll('halo','opening-halo')
+ $('.starlane').innerHTML=star
+ initMotion(settings.year)
+}
+function chooseYear(){
+ scheduleAuto(false)
+ const {year,currentYear,firstYear}=editionYear
+ const years=Array.from({length:currentYear-firstYear+1},(_,i)=>currentYear-i)
+ dialog('选择报告年份','<div class="chapters years">'+years.map(y=>
+  '<button data-year="'+y+'" '+(year===y?'aria-current="true"':'')+'>'+y+' 年</button>'
+ ).join('')+'</div>')
+ const selected=$('.years [aria-current]')
+ selected.focus({preventScroll:true})
+ selected.scrollIntoView({block:'nearest'})
+}
+function updateOpening(message){
+ const caption=$('.opening [role=status]')
+ if(caption)caption.textContent=message
+}
+function finishOpening(){
+ const opening=$('.opening')
+ if(!canMove()||!opening)return
+ const rect=opening.getBoundingClientRect()
+ opening.inert=true
+ opening.setAttribute('aria-hidden','true')
+ Object.assign(opening.style,{position:'fixed',top:rect.top+'px',width:'100%',margin:0,pointerEvents:'none'})
+ document.body.append(opening)
+ tween(opening,[{opacity:1},{opacity:0,transform:'translateY(-14px) scale(1.05)'}],240,0,'ease-out')
+  .finished.finally(()=>opening.remove())
 }
 function info(){
  const issues=(D.issues||[]).map(s=>'<p>'+safe(s)+'</p>').join('')
@@ -181,17 +219,31 @@ async function renderPoster(){
  const token=++request
  const target=$('#poster-view'), btn=$('[data-action="save"]')
  btn.disabled=true
- target.innerHTML='<p>正在排版长图…</p>'
+ $('#dlgactions').hidden=true
+ target.innerHTML='<div class="opening printing" role="status"><div class="year" aria-hidden="true">'+yearMark()+'</div><h2>正在制作年度长图</h2><div class="starlane" aria-hidden="true">'+star+'</div><p>正在读取图片</p></div>'
+ const caption=target.querySelector('p')
+ const progress=async text=>{
+  if(!modal.open||token!==request)throw new Error('Preview closed')
+  caption.textContent=text
+  await new Promise(requestAnimationFrame)
+ }
  try{
- const blob=await makePoster(D,art)
+ const blob=await makePoster(D,art,progress)
  if(!modal.open||token!==request)return
  if(posterURL)URL.revokeObjectURL(posterURL)
  posterURL=URL.createObjectURL(blob);posterData=blob
+ caption.textContent='正在载入预览'
  const img=new Image();img.src=posterURL;img.alt=D.year+' 年度游戏报告长图';await img.decode()
  if(!modal.open||token!==request)return
  target.replaceChildren(img);btn.disabled=false
+ $('#dlgactions').hidden=false
+ tween(img,[{opacity:0,transform:'translateY(9px)'},{opacity:1,transform:'none'}],320)
  $('#size').textContent=img.naturalWidth+' × '+img.naturalHeight+' px'
- }catch(e){console.error(e);if(token===request)target.innerHTML='<p>长图生成失败，请关闭预览后重试。</p>'}
+ }catch(e){
+  if(token!==request||!modal.open)return
+  console.error(e)
+  target.innerHTML='<p>长图生成失败，请关闭预览后重试。</p>'
+ }
 }
 function preview(){
  dialog('年度游戏报告','<div id="poster-view"></div>','<div class="savebar"><div><b>年度长图'+(draws.length?' · 含抽卡统计':'')+'</b><small id="size"></small></div>'+cmd('save',dl+'保存 PNG 长图','primary')+'</div>','preview')
@@ -242,8 +294,17 @@ function goto(n){
  setPage(n)
 }
 document.addEventListener('click',e=>{
- const b=e.target.closest('button');if(!b||b.disabled||!D)return
+ const b=e.target.closest('button');if(!b||b.disabled)return
  const k=b.dataset
+ if(k.action==='exit')return host?.postMessage({type:'close'})
+ if(k.action==='years')return chooseYear()
+ if(k.year){
+  modal.close()
+  if(+k.year!==editionYear.year)host.postMessage({type:'year',year:+k.year})
+  return
+ }
+ if(k.action==='close')return modal.close()
+ if(!edition)return
  if(k.jump!==undefined){scheduleAuto(false);return goto(+k.jump)}
  if(k.action!=='auto'&&k.action!=='music')scheduleAuto(false)
  if(k.art){
@@ -283,8 +344,7 @@ document.addEventListener('click',e=>{
  }
  case 'next':return goto(sibling(1))
  case 'prev':return goto(sibling(-1))
- case 'home':case 'again':return goto(0)
- case 'close':return modal.close()
+ case 'again':return goto(0)
  case 'music':return audio()
  case 'info':return info()
  case 'toc':return dialog('回顾目录','<div class="chapters">'+chapters.map((name,i)=>'<button data-jump="'+i+'" '+(i===page?'aria-current="step"':'')+'><i>'+chapterNo(i)+'</i>'+name+(page===i?star:'')+'</button>').join('')+'</div>')
@@ -333,7 +393,6 @@ async function startReport(snapshot){
  gIndex=Math.max(0,draws.findIndex(g=>g.id===game))
  profileIndex=Math.max(0,edition.decorated.findIndex(g=>g.id===(game||ranked[0]?.id)))
  circleChoice=edition.groups[0]?.type??0
- initMotion()
+ finishOpening()
  setPage(0,true)
- if(D.issues?.length)showNote('部分记录暂时无法读取，详情见统计说明。')
 }

@@ -91,6 +91,13 @@ describe('annual report invitation', () => {
       expect((await policy.applyUpgradeFeaturesOnReady()).intro).toBeTruthy()
       expect(await policy.completeUpgradeIntro()).toBe(true)
       expect((await (await loadPolicy()).applyUpgradeFeaturesOnReady()).intro).toBeNull()
+
+      // A revised build carries the same invitation for users who missed it.
+      test.version = '3.1.6-beta.3'
+      const revised = JSON.parse(readFileSync('resources/release-policies/'+test.version+'.json','utf8'))
+      await write(join(test.resources, 'app-'+test.version, 'theme-policy.json'), revised)
+      if (upgraded) await write(receipt, {schema:1, from:version, to:test.version, source:'install'})
+      expect((await (await loadPolicy()).applyUpgradeFeaturesOnReady()).intro).toBeNull()
     } finally {
       test.version = '3.1.0'
     }

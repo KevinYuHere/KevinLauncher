@@ -31,7 +31,7 @@ function durationIntro(){
  '<div class="ring-stat"><svg aria-hidden="true" viewBox="0 0 102 102"><circle cx="51" cy="51" r="45" stroke="#f3fbff24" stroke-width="8"/><circle pathLength="100" cx="51" cy="51" r="45" stroke="'+swatches[timeIndex%swatches.length]+'" stroke-width="8" stroke-dasharray="'+(g.sec*100/D.sec)+' 100"/></svg><span>'+icon(g)+'</span><div><b>'+(100*g.sec/D.sec<.1?'&lt;0.1%':pct(g.sec,D.sec))+'</b><small>占各游戏累计时长</small></div></div>'
 }
 function durationPage(){
- return '<div id="time-summary">'+durationIntro()+'</div><div class="data-pane rankpane"><div class="panel-head"><b>累计时长</b><small>共 '+compact(D.sec)+'</small></div><div id="ranks">'+ranked.map((g,i)=>'<button class="ranking" data-time="'+i+'" aria-pressed="'+(timeIndex===i)+'"><span>'+pad(i+1)+'</span>'+icon(g)+'<div class="barname">'+safe(g.name)+'<div class="rule"><b style="background:'+swatches[i%swatches.length]+';width:'+pct(g.sec,ranked[0].sec)+'"></b></div></div><b>'+compact(g.sec)+'</b></button>').join('')+'</div></div>'
+ return '<div id="time-summary">'+durationIntro()+'</div><div class="data-pane rankpane"><div class="panel-head"><b>累计时长</b><small>共 '+compact(D.sec)+'</small></div><div id="ranks">'+ranked.map((g,i)=>'<button class="ranking" title="'+safe(g.name)+'" data-time="'+i+'" aria-pressed="'+(timeIndex===i)+'"><span>'+pad(i+1)+'</span>'+icon(g)+'<div class="barname">'+safe(g.name)+'<div class="rule"><b style="background:'+swatches[i%swatches.length]+';width:'+pct(g.sec,ranked[0].sec)+'"></b></div></div><b>'+compact(g.sec)+'</b></button>').join('')+'</div></div>'
 }
 function visitsIntro(){
  const g=frequent[dayIndex]
@@ -40,18 +40,21 @@ function visitsIntro(){
 }
 function visitGraph(){
  const g=frequent[dayIndex],delta=weekOf(D.first),weeks=Math.ceil((delta+D.more.range)/7)
- const buttons=[],labels=[],first=Date.parse(D.first)
- const labelEvery=Math.max(1,Math.ceil(weeks/4))
+ const buttons=[],first=Date.parse(D.first)
+ const labels=weeks<7?[D.first,D.cutoff]:[D.first,...[1,2].map(n=>new Date(first+Math.round((D.more.range-1)*n/3)*86400000).toISOString().slice(0,10)),D.cutoff]
  for(let j=0;j<7*weeks;j++){
   const d=new Date(first+86400000*(j-delta)).toISOString().slice(0,10)
   if(j<delta||d>D.cutoff){buttons.push('<i></i>');continue}
-  const time=g.byDay[d],isRun=g.bestRun.first<=d&&d<=g.bestRun.last,col=Math.floor(j/7)
-  if(j%7===0&&col%labelEvery===0)labels.push('<small style="left:'+100*col/weeks+'%">'+shortDate(d)+'</small>')
+  const time=g.byDay[d],isRun=g.bestRun.first<=d&&d<=g.bestRun.last
   if(!time){buttons.push('<i class="off" title="'+md(d)+' 没有记录"></i>');continue}
   const text=md(d)+' · '+safe(g.name)+' '+compact(time)
   buttons.push('<button class="'+(isRun?'run':'')+'" data-visit="'+d+'" title="'+text+'" aria-label="'+text+'"></button>')
  }
- return '<div class="visit-calendar"><div class="visit-week">'+[...'一二三四五六日'].map(l=>'<small>'+l+'</small>').join('')+'</div><div><div class="visit-months">'+labels.join('')+'</div><div class="visit-chart" style="--weeks:'+weeks+'">'+buttons.join('')+'</div></div></div><div class="visit-key"><span><i></i>游玩日</span><span><i class="run"></i>最长连续</span><small>点圆点看当天</small></div>'
+ return '<div class="visit-calendar" style="--weeks:'+weeks+'">'+
+  '<div class="visit-months">'+labels.map(d=>'<small>'+shortDate(d)+'</small>').join('')+'</div>'+
+  '<div class="visit-week">'+[...'一二三四五六日'].map(l=>'<small>'+l+'</small>').join('')+'</div>'+
+  '<div class="visit-chart">'+buttons.join('')+'</div></div>'+
+  '<div class="visit-key"><span><i></i>游玩日</span><span><i class="run"></i>最长连续</span><small>点圆点看当天</small></div>'
 }
 function visitsPage(){
  return '<div id="visits-summary">'+visitsIntro()+'</div><div class="data-pane visits-pane"><div class="visitors">'+frequent.map((g,i)=>'<button data-freq="'+i+'" aria-pressed="'+(dayIndex===i)+'" aria-label="'+safe(g.name)+' '+g.days+' 天" title="'+safe(g.name)+'">'+icon(g)+'<span>'+g.days+' 天</span></button>').join('')+'</div><div id="visit-view">'+visitGraph()+'</div></div>'

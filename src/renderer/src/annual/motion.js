@@ -1,8 +1,8 @@
 'use strict'
 const motionQuery=matchMedia('(prefers-reduced-motion: reduce)')
 const canMove=()=>!motionQuery.matches && document.documentElement.dataset.motion!=='off'
-function yearMark(){
- return '<span>'+D.year+'</span><svg viewBox="0 0 560 244" class="orbit" aria-hidden="true"><defs><linearGradient id="halo"><stop stop-color="#ddd1fc" stop-opacity=".22"/><stop offset=".34" stop-color="#fff4d5"/><stop offset=".74" stop-color="#ccb8ff"/><stop offset="1" stop-color="#ebdbff" stop-opacity=".25"/></linearGradient></defs><g transform="rotate(-15 280 122)" fill="none" stroke="url(#halo)"><ellipse cx="280" cy="122" rx="277" ry="50" stroke-width="1"/><path d="M12 137 Q48 184 322 173" opacity=".44"/><circle cx="532" cy="101.3" r="3" fill="#fff6cf"/><circle cx="37" cy="146" r="2" fill="#e3dfff"/></g><path class="orbit-star" fill="#fff5d9" d="M498 24q1 14 13 15-12 1-13 16-1-15-13-16 12-1 13-15"/><path fill="#e4d3ff" d="M63 187q1 9 9 10-8 1-9 10-1-9-9-10 8-1 9-10"/></svg>'
+function yearMark(year=D.year){
+ return '<span>'+year+'</span><svg viewBox="0 0 560 244" class="orbit" aria-hidden="true"><defs><linearGradient id="halo"><stop stop-color="#ddd1fc" stop-opacity=".22"/><stop offset=".34" stop-color="#fff4d5"/><stop offset=".74" stop-color="#ccb8ff"/><stop offset="1" stop-color="#ebdbff" stop-opacity=".25"/></linearGradient></defs><g transform="rotate(-15 280 122)" fill="none" stroke="url(#halo)"><ellipse cx="280" cy="122" rx="277" ry="50" stroke-width="1"/><path d="M12 137 Q48 184 322 173" opacity=".44"/><circle cx="532" cy="101.3" r="3" fill="#fff6cf"/><circle cx="37" cy="146" r="2" fill="#e3dfff"/></g><path class="orbit-star" fill="#fff5d9" d="M498 24q1 14 13 15-12 1-13 16-1-15-13-16 12-1 13-15"/><path fill="#e4d3ff" d="M63 187q1 9 9 10-8 1-9 10-1-9-9-10 8-1 9-10"/></svg>'
 }
 let autoTimer,autoplay=false,iris=null
 function sparkMark(){
@@ -33,9 +33,10 @@ function capturePageTurn(direction,initial){
  clearSweep()
  const old=stage.firstElementChild
  if(!canMove()||initial||!old)return
- const x=direction>0?innerWidth*1.12:-innerWidth*.12
+ const edge=Math.round(innerWidth*.12)
+ const x=direction>0?innerWidth+edge:-edge
  const y=innerHeight*.54
- const r=Math.ceil(Math.hypot(Math.max(x,innerWidth-x),Math.max(y,innerHeight-y)))+8
+ const r=Math.ceil(Math.hypot(innerWidth+edge,Math.max(y,innerHeight-y)))+8
  const sky=freezeBackdrop()
  const bounds=old.getBoundingClientRect(),cut=stage.getBoundingClientRect()
  const shell=document.createElement('div')
@@ -51,6 +52,7 @@ function capturePageTurn(direction,initial){
   fade.effect.updateTiming({fill:'both'})
  }
  const past=tween(shell,[{opacity:1,transform:'none'},{opacity:0,transform:'translateX('+(-direction*42)+'px)'}],184,0,'cubic-bezier(.48,.05,.78,.52)')
+ past.effect.updateTiming({fill:'both'})
  past.onfinish=()=>shell.remove()
  const halo=document.createElement('div');halo.className='iris-wave'
  halo.style.cssText='left:'+x+'px;top:'+y+'px;width:'+2*r+'px;height:'+2*r+'px;'
@@ -60,7 +62,14 @@ function capturePageTurn(direction,initial){
  const start=0
  iris=tween($('#lens'),[{clipPath:circle(start)},{clipPath:circle(r)}],ms,0,timing)
  iris.onfinish=()=>sky.remove()
- const wave=tween(halo,[{transform:'translate(-50%,-50%) scale('+(start/r)+')'},{transform:'translate(-50%,-50%) scale(1)'}],ms,0,timing)
+ // The untransformed ring extends back into the viewport on a reverse turn.
+ // Keep the last frame through disposal, even if the finish event is delayed.
+ const wave=tween(halo,[
+  {transform:'translate(-50%,-50%) scale(0)',opacity:1},
+  {opacity:1,offset:.74},
+  {transform:'translate(-50%,-50%) scale(1)',opacity:0}
+ ],ms,0,timing)
+ wave.effect.updateTiming({fill:'both'})
  wave.onfinish=()=>halo.remove()
  return {x,y,r,start,ms,timing}
 }
@@ -174,9 +183,9 @@ function scheduleAuto(start){
  tween(progress,[{transform:'scaleX(0)'},{transform:'scaleX(1)'}],ms,0,'linear')
  autoTimer=setTimeout(()=>{if(autoplay)goto(sibling(1))},ms)
 }
-function initMotion(){
+function initMotion(year){
  const field=$('#dust')
- let seed=D.year;const random=()=>((seed=seed*16807%2147483647)/2147483647)
+ let seed=year;const random=()=>((seed=seed*16807%2147483647)/2147483647)
  for(let i=0;i<38;i++){
   const dot=document.createElement('b')
   dot.style.cssText='left:'+random()*100+'%;top:'+random()*100+'%;--z:'+(random()*2+1)+'px;animation-delay:-'+random()*9+'s'

@@ -1,6 +1,6 @@
 #lens,.past-sky,.past-sky>div,.past-scene{position:fixed;inset:0;pointer-events:none;overflow:hidden}.past-scene{z-index:0}
 #sky{background:#0e162d}#lens{isolation:isolate}
-.iris-wave{position:absolute;border-radius:50%;box-shadow:0 0 0 1px #eaf2ff9e,0 0 110px 24px #aabaff30,inset 0 0 100px 12px #cebaff20;pointer-events:none}
+.iris-wave{opacity:0;position:absolute;border-radius:50%;box-shadow:0 0 0 1px #eaf2ff9e,0 0 110px 24px #aabaff30,inset 0 0 100px 12px #cebaff20;pointer-events:none}
 #dust b{animation:drift 9s ease-in-out infinite both;background:#dbf7ff}
 @keyframes drift{0%,100%{opacity:.06;transform:translate(0,0)}50%{opacity:.74;transform:translate(14px,-22px)}}
 #autoplay span{padding-right:4px}#autoplay{gap:5px;padding-inline:12px;font-size:.94rem}#autoplay svg{width:18px;height:18px}#autoplay .play{fill:currentColor}#autoplay .pause{stroke-width:3}#autoplay[aria-pressed=false] .pause,#autoplay[aria-pressed=true] .play{display:none}
@@ -34,6 +34,22 @@
 @keyframes ringIn{from{stroke-dasharray:0 100}}
 .ring-stat>span{position:absolute;width:var(--rs);height:var(--rs);display:grid;place-items:center}.ring-stat img{height:50%;width:50%}
 .ring-stat b{font:normal clamp(3.3rem,5.3vw,5.5rem)/1 var(--latin);letter-spacing:-.045em}.ring-stat small{display:block;color:var(--sub);margin-top:7px;font-size:1.01rem}
+/* Leave space inside the scrollport for the hover wash and for the scrollbar. */
+.rankpane,.visits-pane {
+ display:flex;
+ flex-direction:column;
+ max-height:calc(100dvh - var(--header) - var(--footer) - 48px);
+}
+#ranks {
+ --gutter:clamp(14px,1.25vw,24px);
+ overflow-y:auto;
+ padding:0 var(--gutter) 7px 0;
+ margin:0 calc(-1 * var(--gutter)) -7px 0;
+ scrollbar-width:thin;
+ scrollbar-color:#dcd7ff52 transparent;
+}
+.ranking .barname { overflow:hidden; text-overflow:ellipsis }
+.ranking>b { flex:none; font-variant-numeric:tabular-nums }
 .ranking{width:100%;text-align:left;align-items:center;position:relative}
 .ranking .game-ico{transition:transform .2s ease}.ranking:hover .game-ico{transform:translateY(-2px)}
 .ranking[aria-pressed=true] .game-ico{outline:2px solid var(--accent);outline-offset:3px}
@@ -42,24 +58,71 @@
 .ranking:before{content:'';position:absolute;inset:-6px 0;background:linear-gradient(90deg,#e9edff08,#ffffff12);opacity:0;border-radius:12px;transition:opacity .2s}.ranking:hover:before{opacity:1}
 .visitors,.film{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:start;gap:clamp(7px,1vw,16px)}
 .visitors button,.film button{min-width:0;display:flex;flex-direction:column;border-radius:12px}
+/* Keep the calendar in view even for libraries with more than two rows of games. */
+.visitors {
+ overflow-y:auto;
+ scrollbar-width:thin;
+ scrollbar-color:#dcd7ff52 transparent;
+ padding:8px;
+ margin:-8px;
+}
+#visit-view { flex:none }
 .visitors span{white-space:nowrap;font-size:.94rem;color:var(--sub)}
 .visitors button[aria-pressed=true] span{color:var(--accent)}
 .visitors .game-ico{width:clamp(35px,3.5vw,62px);height:auto;aspect-ratio:1}
+.visitors:has(> :nth-child(7)) .game-ico { max-width:max(32px,4.65vh) }
 .visitors button[aria-pressed=true] .game-ico,.film button[aria-pressed=true]{outline:2px solid var(--accent);outline-offset:3px}
 .visitors button:hover .game-ico,.film button:hover{transform:translateY(-2px)}
 .visitors .game-ico{transition:transform .25s ease}
 .visits-count{display:block;margin-top:26px;font-size:1.25rem;line-height:1.2}.visits-count em{font:normal clamp(5.5rem,8vw,9rem)/1 var(--latin);letter-spacing:-.035em;color:var(--accent)}.visits-count i{margin-inline:8px;font-style:normal;opacity:.5}
 .visit-run{font-size:1.05rem;line-height:1.7;color:var(--sub);margin-top:18px}
 .visit-run strong{color:var(--accent)}
-.visit-months{position:relative;margin:28px 0 12px;height:1.25rem}.visit-months small{position:absolute;font-size:.89rem;color:var(--mute);white-space:nowrap}
-.visit-chart{display:grid;grid-auto-flow:column;grid-template-columns:repeat(var(--weeks),minmax(0,1fr));grid-template-rows:repeat(7,1fr);gap:clamp(4px,.6vw,10px)}
-.visit-chart>*{aspect-ratio:1;display:block;border-radius:50%}
-.visit-chart .off{box-shadow:inset 0 0 0 1px #e4e7ff25}
-.visit-chart button,.visit-key i{background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 62%,white),var(--accent))}
-.visit-chart button:hover{transform:scale(1.15);box-shadow:0 0 18px var(--accent)}
+/* One cell per date. The whole cell is clickable, only its centre is painted. */
+.visit-calendar {
+ --pitch:clamp(20px,4vh,44px);
+ --week-label:30px;
+ container-type:inline-size;
+ display:grid;
+ grid-template-columns:var(--week-label) minmax(0,1fr);
+ row-gap:10px;
+ max-width:calc(var(--week-label) + max(6,var(--weeks)) * var(--pitch));
+ margin:clamp(16px,3vh,30px) auto 0;
+ color:var(--mute);
+ font-variant-numeric:tabular-nums;
+}
+.visit-months {
+ grid-column:2;
+ display:flex;
+ justify-content:space-between;
+ align-items:center;
+ font-size:.97rem;
+ letter-spacing:.02em;
+}
+.visit-week,.visit-chart {
+ --row:clamp(15px,calc((100cqi - var(--week-label)) / var(--weeks)),var(--pitch));
+ display:grid;
+ grid-template-rows:repeat(7,var(--row));
+}
+.visit-week { align-items:center; line-height:1; font-size:.94rem }
+.visit-week small:nth-child(even) { visibility:hidden }
+.visit-chart {
+ grid-auto-flow:column;
+ grid-template-columns:repeat(var(--weeks),minmax(0,1fr));
+}
+.visit-chart>* { min-width:0; min-height:0; display:grid; grid-template-columns:minmax(0,1fr); place-items:center; outline-offset:-1px }
+.visit-chart .off::before,.visit-chart button::before {
+ content:'';
+ width:min(74%,calc(var(--row) * .74));
+ aspect-ratio:1;
+ border-radius:50%;
+ transition:transform .2s;
+}
+.visit-chart .off::before { box-shadow:inset 0 0 0 1px #e4e7ff32 }
+.visit-chart button::before,.visit-key i{background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 62%,white),var(--accent))}
+.visit-chart button:hover::before{transform:scale(1.15);box-shadow:0 0 18px var(--accent)}
 .visit-key{display:flex;align-items:center;gap:18px;margin-top:24px}.visit-key span{font-size:.92rem;color:var(--sub);display:flex;align-items:center;gap:7px}
 .visit-key i{width:11px;height:11px;border-radius:50%}.visit-key small{margin-left:auto;font-size:.89rem;color:var(--mute)}
-.visit-chart .run,.visit-key .run{background:#fff3ae;box-shadow:0 0 11px #fdf3af57}
+.visit-chart .run::before,.visit-key .run{background:#fff3ae;box-shadow:0 0 11px #fdf3af57}
 [data-page="gallery"] #shade{background:linear-gradient(90deg,#0a091afb 0%,#11112bce 36%,#0d0f2640 83%),linear-gradient(0deg,#0a0b1fba,transparent 70%,#0b09279c)}
 [data-page="gallery"] #wall{filter:blur(9px) saturate(.82);scale:1.06}
 .album{width:100%;padding:12px 6px;text-align:center;min-width:0}
@@ -90,7 +153,6 @@
  .data-pane,.join-list{background:#15152ed6}
  .scene-visits .lead h1,.scene-duration .lead h1{font-size:clamp(1.45rem,4.1vw,2.4rem)}
  .ring-stat{--rs:68px;margin-top:14px;gap:14px}.ring-stat b{font-size:2.5rem}.ring-stat small{font-size:.92rem;margin-top:1px}
- .visit-chart{gap:7px;max-width:454px;margin:auto}.visit-months{max-width:454px;margin:22px auto 7px}
  .visits-count{margin-top:10px;font-size:1.06rem}.visits-count em{font-size:4rem}.visit-run{font-size:.95rem;margin-top:7px}
  .album{max-width:550px;align-self:center}.film{gap:8px;margin:28px 0 18px}.film img{aspect-ratio:1.26}.album .soft{font-size:.86rem}
  .visitors .game-ico{width:clamp(30px,8vw,43px)}
@@ -102,7 +164,6 @@
  .ring-stat{--rs:58px;margin-top:10px}.ring-stat b{font-size:2.1rem}.ring-stat small{font-size:.83rem}
  .ranking .barname{font-size:.88rem}.ranking .game-ico{width:29px;height:29px}.ranking>b{font-size:.83rem}.ranking{gap:10px}
  .visitors button{gap:7px}.visitors span{font-size:.78rem}.visit-key{gap:10px;margin-top:18px}.visit-key small,.visit-key span,.visit-months small{font-size:.79rem}.visit-key span{gap:5px}.visit-key i{height:9px;width:9px}
- .visit-chart{gap:6px}
  .album{padding:4px}.album .soft{font-size:.82rem}#photo-card>span{padding:9px 3px 2px}#photo-card b{font-size:1rem}#photo-card small{font-size:.73rem}
  .chance-head span{font-size:.8rem}#luckdetail h2{font-size:1.2rem}.pair{font-size:.95rem;gap:22px}.pair em{font-size:2.32rem}
  .month-bars{height:90px;margin-bottom:35px}.month-bars button span{font-size:.75rem}.peak-draw,.high-draw{font-size:.91rem;margin-top:12px;padding-top:12px}
@@ -113,7 +174,6 @@
 .photo-stack{position:relative;width:95%;margin:0 auto;padding-block:12px;isolation:isolate}
 .under-photo{position:absolute;inset:3% 1% 8% 2%;width:97%;height:89%;object-fit:cover;border:10px solid #eae6fb;border-radius:5px;transform:rotate(5deg);opacity:.86;box-shadow:0 16px 35px #09061075;z-index:-1}
 .photo-stack:hover .under-photo{transform:rotate(7deg)}.under-photo{transition:transform .6s ease}
-.visit-months small{font-variant-numeric:tabular-nums;letter-spacing:.08em}
 .scene-gallery .lead h1{font-size:clamp(2.2rem,min(3.7vw,6.3vh),4.1rem)}
 .scene-finale .last-line{max-width:32em}
 #dust .spark{opacity:.82}
@@ -131,13 +191,6 @@
 @media(max-width:375px){.scene-duration .ranking .barname{font-size:.79rem}.scene-duration .ranking{gap:7px}.scene-duration .ranking>b{font-size:.78rem}}
 
 
-.visit-calendar{display:grid;grid-template-columns:23px minmax(0,1fr);align-items:stretch;gap:14px}
-.visit-week{display:grid;grid-template-rows:repeat(7,1fr);margin-top:calc(40px + 1.25rem);align-items:center;justify-content:center;font-size:.99rem;color:var(--mute)}
-.visit-week small:nth-child(even){visibility:hidden}
-.visit-key{padding-left:37px}
-.visit-months small{letter-spacing:.02em}
-.visit-chart button{position:relative}
-.visit-chart button::after{content:"";position:absolute;inset:-3px}
 @media(min-width:851px) and (max-height:795px){
  .scene-longest{padding-block:6px}
  .scene-longest .eyebrow{margin-bottom:15px}
@@ -152,13 +205,11 @@
  .scene-longest .peak-draw{max-width:100%}
 }
 @media(max-width:850px){
- .visit-calendar{grid-template-columns:16px minmax(0,1fr);gap:9px;max-width:483px;margin:auto}
- .visit-week{margin-top:calc(29px + 1.25rem);font-size:.92rem}
- .visit-key{padding-left:0}
+ .visit-calendar{--week-label:22px}
 }
 @media(max-width:480px) and (max-height:710px){
  .scene-visits .lead h1 br{display:none!important}
- .visit-calendar{max-width:300px}.visits-pane .visitors{max-width:310px;margin:auto}
+ .visits-pane .visitors{max-width:310px;margin:auto}
  .scene-visits .lead h1{font-size:1.37rem}
  .scene-visits .lead .visits-count em{font-size:3.3rem}
  .scene-visits .visits-pane,.scene-duration .rankpane,.scene-draws .luckpane{padding-block:13px}

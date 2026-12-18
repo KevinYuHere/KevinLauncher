@@ -30,7 +30,11 @@ function palette(image) {
 
 async function prepareMedia(data) {
  const logo=media('launcher.png')
- if(logo) $('.brand img').src=logo
+ if(logo){
+  const icon=$('.brand img')
+  icon.src=logo
+  icon.hidden=false
+ }
  else $('.brand img').hidden=true
  data.palettes={}
  for(const key of new Set(data.games.map(g=>g.art).filter(Boolean))){
@@ -60,9 +64,12 @@ window.addEventListener('message',event=>{
  if(host||event.source!==parent||event.data!=='kevin-annual'||!event.ports[0])return
  host=event.ports[0]
  host.onmessage=({data})=>{
+  if(data.type==='opening')return openYear(data)
+  if(data.type==='progress')return updateOpening(data.message)
   if(data.type==='saved')return saveStatus(data.failed?'保存失败，请重试':data.saved?'长图已保存':'')
   if(data.type==='error')return showFailure()
   if(data.type!=='report')return
+  updateOpening('正在为年度报告排版')
   for(const [file,blob] of data.media)assets.set(file,URL.createObjectURL(blob))
   startReport(data.report).catch(error=>{console.error(error);showFailure()})
  }

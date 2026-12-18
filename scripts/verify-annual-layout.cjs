@@ -1,0 +1,130 @@
+'use strict'
+
+// Run after npm run build: node scripts/verify-annual-layout.cjs [path to out]
+// The bundled document runs offscreen, with synthetic data and no launcher preload.
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { join, resolve } = require('node:path')
+const { tmpdir } = require('node:os')
+
+if (!process.versions.electron) {
+  const { spawnSync } = require('node:child_process')
+  const profile = fs.mkdtempSync(join(tmpdir(), 'kl-annual-test-'))
+  try {
+    const result = spawnSync(require('electron'), [__filename, profile, resolve(process.argv[2] || 'out')], {
+      stdio: 'inherit', timeout: 35000, windowsHide: true
+    })
+    if (result.error) throw result.error
+    process.exitCode = result.status ?? 1
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 })
+  }
+  return
+}
+
+const { app, BrowserWindow } = require('electron')
+const [, , profile, out] = process.argv
+app.setPath('userData', profile)
+app.setPath('sessionData', profile)
+
+// These functions are executed in the same isolated document as the report.
+async function openingAndPreview() {
+  document.documentElement.dataset.motion = 'off'
+  openYear({ year: 2026, currentYear: 2026, firstYear: 1970 })
+  $('#report-year').click()
+  const selected = $('.years [aria-current]').dataset.year
+  const closed = new Promise(done => modal.addEventListener('close', done, { once: true }))
+  modal.close()
+  await closed
+  await startReport({ year: 2026, games: [], cutoff: '2026-12-31', issues: ['test'] })
+  preview()
+  const waiting = !!$('.printing .orbit') && getComputedStyle($('#dlgactions')).display === 'none'
+  while ($('.printing')) await new Promise(requestAnimationFrame)
+  return {
+    selected, waiting, note: $('#notice').textContent, selection: getComputedStyle($('h1')).userSelect,
+    image: $('#poster-view img')?.naturalWidth, save: !$('#dlgactions').hidden && !$('[data-action=save]').disabled
+  }
+}
+
+async function measure() {
+  modal.close()
+  await new Promise(requestAnimationFrame)
+  const over = el => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]
+  const results = []
+  for (const [count, length] of [[6, 3], [6, 69], [6, 365], [12, 69], [12, 366], [25, 69]]) {
+    // 2012 started on Sunday, spanning 54 Monday-based calendar columns.
+    const year = length === 366 ? 2012 : 2026
+    const first = year + '-01-01'
+    const dates = Array.from({ length }, (_, i) => new Date(Date.parse(first) + i * 86400000).toISOString().slice(0, 10))
+    const cutoff = dates.at(-1)
+    const byDay = Object.fromEntries(dates.map(day => [day, 3600]))
+    const games = Array.from({ length: count }, (_, i) => ({
+      id: 'g' + i, name: '崩坏：星穹铁道', sec: length * 3600, byDay, bestRun: { days: length, first, last: cutoff }
+    }))
+    await startReport({ year, cutoff, games, first, days: length, dayNet: byDay, peak: first,
+      daily: byDay, more: { range: length }, sec: count * length * 3600 })
+    setPage(4, true)
+    const ranks = $('#ranks')
+    const gap = ranks.getBoundingClientRect().left + ranks.clientWidth - $('.ranking>b').getBoundingClientRect().right
+    const duration = [...over(stage), over(ranks)[0]]
+    setPage(5, true)
+    const calendar = [...over(stage), ...(count <= 12 ? over($('.visitors')) : []), ...over($('.visit-calendar')), ...over($('.visit-chart'))]
+    results.push({ count, length, gap, duration, calendar })
+  }
+  return results
+}
+
+function turns() {
+  if (motionQuery.matches) return null
+  return [1, -1].map(direction => {
+    document.documentElement.dataset.motion = 'off'
+    setPage(5, true)
+    document.documentElement.dataset.motion = 'on'
+    const { x, r, ms } = capturePageTurn(direction, false)
+    const halo = $('.iris-wave')
+    const wave = halo.getAnimations()[0]
+    wave.pause()
+    wave.currentTime = ms
+    const opacity = getComputedStyle(halo).opacity
+    clearSweep()
+    return { edge: direction > 0 ? x - innerWidth : -x, r, ms, opacity }
+  })
+}
+
+async function verify() {
+  const assets = join(out, 'renderer', 'assets')
+  const file = fs.readdirSync(assets).find(name => /^document-.*\.js$/.test(name))
+  const source = fs.readFileSync(join(assets, file))
+  const { reportDocument } = await import('data:text/javascript;base64,' + source.toString('base64'))
+  const html = join(profile, 'report.html')
+  fs.writeFileSync(html, reportDocument())
+  const win = new BrowserWindow({ frame: false, show: false, focusable: false,
+    webPreferences: { offscreen: true, backgroundThrottling: false } })
+  await win.loadFile(html)
+  const run = fn => win.webContents.executeJavaScript('(' + fn.toString() + ')()')
+  assert.deepEqual(await run(openingAndPreview), {
+    selected: '2026', waiting: true, note: '', selection: 'none', image: 1200, save: true
+  })
+  let cases = 0
+  for (const [width, height] of [[900, 600], [1120, 680], [1280, 720], [1600, 768], [1920, 865], [2560, 861], [1366, 621], [1920, 692], [1440, 900], [1920, 650], [1920, 1080]]) {
+    win.setContentSize(width, height)
+    await win.webContents.executeJavaScript('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))')
+    for (const m of await run(measure)) {
+      const context = width + 'x' + height + ' ' + JSON.stringify(m)
+      assert.ok(m.gap >= 13 && m.duration.every(x => x === 0) && m.calendar.every(x => x === 0), context)
+      cases++
+    }
+  }
+  const motion = await run(turns)
+  if (motion) {
+    assert.deepEqual(motion[0], motion[1])
+    assert.ok(motion[0].edge > 0 && motion[0].opacity === '0')
+  }
+  console.log(JSON.stringify({ cases, motion, preview: 'ok' }))
+  win.destroy()
+}
+
+app.whenReady().then(verify).then(() => app.exit(0), error => {
+  console.error(String(error).slice(0, 800))
+  app.exit(1)
+})

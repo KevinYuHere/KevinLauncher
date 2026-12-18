@@ -84,9 +84,12 @@ async function picture(url: string, kind: 'icon' | 'photo' | 'wall', signal: Abo
   }
 }
 
-export async function annualSnapshot(apps: AppEntry[], current: string | null, year: number, signal: AbortSignal) {
+export async function annualSnapshot(
+  apps: AppEntry[], current: string | null, year: number, signal: AbortSignal, progress: (message: string) => void
+) {
   const report: AnnualReport = await window.api.annualReport(year)
   signal.throwIfAborted()
+  progress('正在整理游戏图标与壁纸')
   const library = new Map(apps.map(app => [app.id,app]))
   const media = new Map<string,Blob>()
   const artByContent = new Map<string,string>()
@@ -131,6 +134,7 @@ export async function annualSnapshot(apps: AppEntry[], current: string | null, y
     }
     games.push({...game, art})
   }
+  if (photos.length) progress('正在挑选图库中的瞬间')
   const {picks,...gallery} = annualGallery(photos,report.year,report.cutoff)
   const selected: {name:string; date:string}[] = []
   for (const [i,file] of picks.entries()) {

@@ -313,6 +313,10 @@ export function normalizeReleaseThemePolicy(raw: unknown): ReleaseThemePolicy | 
   }
 }
 
+export function hasSeenIntro(history: readonly string[], version: string, intro: FeatureIntro): boolean {
+  return history.includes(version) || (!!intro.alsoShownIn && history.includes(intro.alsoShownIn))
+}
+
 /** Normalise the introduction content; an absent/invalid block is simply off. */
 export function normalizeFeatureIntro(raw: unknown): FeatureIntro | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -330,6 +334,7 @@ export function normalizeFeatureIntro(raw: unknown): FeatureIntro | null {
   const buttonLabel = text(value.buttonLabel)
   return {
     ...(value.action === 'annualReport' ? { action: 'annualReport' as const } : {}),
+    ...(isSemVerVersion(value.alsoShownIn) ? { alsoShownIn: value.alsoShownIn } : {}),
     title: title.slice(0, 120),
     body: body?.slice(0, 2000) ?? null,
     features: features.map((line) => line.slice(0, 240)),

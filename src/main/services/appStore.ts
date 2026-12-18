@@ -12,7 +12,7 @@ import { normalizeLauncherFontFamily, resolveLauncherFonts } from '@shared/launc
 import { normalizeKevinHudConfig } from '@shared/kevinHud'
 import { isSemVerVersion } from '@shared/version'
 import {
-  applyAppThemePolicy, applyThemePolicy, isSpecialAreaId, isSpecialThemeId,
+  applyAppThemePolicy, applyThemePolicy, hasSeenIntro, isSpecialAreaId, isSpecialThemeId,
   type ReleaseUpgradePolicy
 } from '@shared/specialTheme'
 import { parseJsonLenient, writeFileAtomic } from './atomicFile'
@@ -344,7 +344,7 @@ export class AppStore {
       const themeHistory = appliedVersionHistory(current.themePolicyApplied, current.themePolicyVersion)
       const introHistory = appliedVersionHistory(current.featureIntroApplied)
       const themeDone = !theme || themeHistory.includes(policy.version)
-      const introDone = !intro || introHistory.includes(policy.version)
+      const introDone = !intro || hasSeenIntro(introHistory, policy.version, intro)
       let changed = false
 
       if (!themeDone && theme) {

@@ -1,6 +1,6 @@
 'use strict'
 // A single, full-length edition. All figures come from the same local snapshot as the story.
-async function makePoster(data,coverKey){
+async function makePoster(data,coverKey,progress=()=>{}){
  const W=1200,L=82,R=W-L,C=W/2
  const view=makeEdition(data),on=view.on
  const byTime=view.timed.slice().sort((a,b)=>b.sec-a.sec)
@@ -77,11 +77,42 @@ async function makePoster(data,coverKey){
   if(!images[file+'.png']){spark(x+size/2,y+size/2,size*.32,moon);return}
   p.save();p.beginPath();p.roundRect(x,y,size,size,size*.237);p.clip();p.drawImage(images[file+'.png'],x,y,size,size);p.restore()
  }
- function photo(key,y,h,focus=.5,offset=.43){
+ function photo(key,y,h,focus=.5,offset=.43,context=p){
   if(!images[key+'.jpg']){glow(C,y+h/2,h*.48,'#615ca456');return}
   const img=images[key+'.jpg'],scale=Math.max(W/img.width,h/img.height)
   const sw=W/scale,sh=h/scale
-  p.drawImage(img,(img.width-sw)*focus,(img.height-sh)*offset,sw,sh,0,y,W,h)
+  context.drawImage(img,(img.width-sw)*focus,(img.height-sh)*offset,sw,sh,0,y,W,h)
+ }
+ // Keep the continuous night sky behind each photo. Feather its own alpha
+ // rather than fading to an opaque strip of a different colour at the join.
+ const layer=document.createElement('canvas')
+ layer.width=W
+ const brush=layer.getContext('2d')
+ function backdrop(key,base,h,focus,offset,opacity,shadeLeft=false){
+  if(!images[key+'.jpg'])return
+  layer.height=h
+  photo(key,0,h,focus,offset,brush)
+  brush.globalCompositeOperation='destination-in'
+  const veil=brush.createLinearGradient(0,0,0,h)
+  for(const [stop,alpha] of [[0,0],[.1,.12],[.31,.9],[.48,1],[.72,.6],[.92,.06],[1,0]]){
+   veil.addColorStop(stop,'rgba(0,0,0,'+alpha*opacity+')')
+  }
+  brush.fillStyle=veil
+  brush.fillRect(0,0,W,h)
+  if(shadeLeft){
+   const shade=brush.createLinearGradient(0,0,W,0)
+   shade.addColorStop(0,'#0002');shade.addColorStop(.44,'#0006');shade.addColorStop(1,'#000')
+   brush.fillStyle=shade
+   brush.fillRect(0,0,W,h)
+  }
+  p.drawImage(layer,0,base)
+ }
+ function divider(y,tone){
+  const edge=tone+'00',lit=tone+'70'
+  fade(L,y,C-L-35,1.5,[[0,edge],[1,lit]],true)
+  fade(C+35,y,R-C-35,1.5,[[0,lit],[1,edge]],true)
+  spark(C,y,10,tone)
+  for(const x of [C-23,C+23])dot(x,y,2.3,tone)
  }
  function heading(n,y,title,kicker,tone=moon){
   label(pad(n),L,y,36,tone,latin)
@@ -174,9 +205,7 @@ async function makePoster(data,coverKey){
  }
  function playDays(){
   const g=byDays[0],base=2910
-  photo(g.art,base,880,.36,.4)
-  fade(0,base,W,880,[[0,ink],[.19,'#10112983'],[.52,'#101129a0'],[.82,'#101129db'],[1,ink]])
-  fade(0,base,W,880,[[0,'#101129a3'],[.48,'#10112975'],[1,'#13163400']],true)
+  backdrop(g.art,base,880,.36,.4,.48,true)
   heading(3,3055,'最常见面的游戏','每个圆点代表一天',peach)
   label('《'+g.name+'》',L-15,3163,46,paper,serif,600)
   label(g.days,80,3388,200,paper,latin)
@@ -199,9 +228,8 @@ async function makePoster(data,coverKey){
  }
  function longestDay(){
   const base=3790,high=list[0].draws
-  photo(list[0].art,base,819,.29,.37)
-  fade(0,base,W,819,[[0,'#101129ff'],[.43,'#101129b6'],[1,'#10112924']],true)
-  fade(0,base,W,819,[[0,ink],[.42,'#10112906'],[.72,'#10112992'],[1,ink]])
+  backdrop(list[0].art,base,819,.29,.37,.78,true)
+  if(on.visits)divider(3795,gold)
   heading(4,3891,'最长的一天',md(peak)+'  ·  '+dayName(peak),gold)
   duration(data.dayNet[peak],L-4,4098,156,gold)
   list.forEach((g,i)=>{mosaic(g.id,L,4163+i*77,54);label(g.name+'    '+compact(g.byDay[peak]),158,4205+i*77,35)})
@@ -218,6 +246,7 @@ async function makePoster(data,coverKey){
   const hh=data.hours.indexOf(Math.max(...data.hours)),week=Array(7).fill(0)
   for(const d of dates)week[weekOf(d)]+=data.daily[d]
   const wh=week.indexOf(Math.max(...week))
+  if(on.longest)divider(4651,moon)
   heading(5,4748,'什么时候最热闹？','按游戏分别计时',aqua)
   label(pad(hh)+':00 – '+pad(hh+1)+':00',L,4877,65,paper,latin)
   label(weekLabel(wh),775,4874,48,paper,serif,600)
@@ -253,8 +282,8 @@ async function makePoster(data,coverKey){
  }
  function album(){
   const base=5470
-  photo(view.selected.at(-1).name,base,1030,.4)
-  fade(0,base,W,1030,[[0,ink],[.22,'#121337ba'],[.56,'#0d0d2d87'],[.85,'#0c0d2dbc'],[1,ink]])
+  backdrop(view.selected.at(-1).name,base,1030,.4,.43,.55)
+  if(on.rhythm)divider(5474,aqua)
   stars(5520,6470,130)
   heading(6,5593,'定格的 '+gallery.total+' 个瞬间','游戏图库选片',aqua)
   if(gallery.peak&&gallery.bytes)label('图库共有 '+(gallery.bytes/1048576).toFixed(1)+' MB，'+md(gallery.peak)+' 这一天有 '+gallery.peakCount+' 张。',L,5689,35,sub)
@@ -264,6 +293,7 @@ async function makePoster(data,coverKey){
   caption('按可读取文件的修改日期统计，可能与实际拍摄日期不同。',6472)
  }
  function wishes(){
+  if(on.gallery)divider(6536,gold)
   heading(7,6628,'还记得那一抽吗？',drawDays?drawDays+' 天有抽卡记录':'本机抽卡记录',gold)
   label('共 '+drawTotal(withDraws)+'。每组从 1 月排到 12 月，金色是抽数最多的月份。',L,6711,33,sub)
   withDraws.forEach((g,i)=>{
@@ -401,14 +431,18 @@ async function makePoster(data,coverKey){
   lines.forEach((t,j)=>label(t,x,184+j*65,48,paper,serif,600,'left',598))
   label(why,x,333,29,sub,sans,400,'left',600)
  }
+ await progress('正在绘制封面')
  opening()
  let y=900
  for(const [i,[id,origin,height,draw]] of sections.entries()){
+  if(i%3===0)await progress('正在排版 · '+pad(i+1)+' / '+pad(sections.length))
   p.save()
   if(on[id]){p.translate(0,y-origin);draw();y+=height}
   else {p.translate(0,y);blankPanel(id,i);y+=420}
   p.restore()
  }
+ layer.height=0
  p.translate(0,y-8820);closing()
+ await progress('正在生成高清 PNG')
  return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('PNG export failed')),'image/png'))
 }

@@ -2,7 +2,7 @@ import { app } from 'electron'
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import type { ReleaseUpgradePolicy } from '@shared/specialTheme'
-import { normalizeReleaseUpgradePolicy } from '@shared/specialTheme'
+import { hasSeenIntro, normalizeReleaseUpgradePolicy } from '@shared/specialTheme'
 import { AppStore, type ReleaseUpgradeResult } from './appStore'
 import { currentAppVersion } from './appVersion'
 import { clearUpgradeSource, readUpgradeSource } from './appActivation'
@@ -120,7 +120,7 @@ export async function applyUpgradeFeaturesOnReady(): Promise<ReleaseUpgradeResul
       const loaded = await loadReleaseUpgradePolicy(version)
       if (loaded.status !== 'ok' || loaded.policy.intro?.action !== 'annualReport') return nothing
       const settings = await AppStore.launcherSettings()
-      return settings.featureIntroApplied.includes(version) ? nothing : { changed: false, intro: loaded.policy.intro }
+      return hasSeenIntro(settings.featureIntroApplied, version, loaded.policy.intro) ? nothing : { changed: false, intro: loaded.policy.intro }
     }
     if (source.to !== version) {
       log(`themePolicy: receipt targets ${source.to}; running ${version} — not applied`)
