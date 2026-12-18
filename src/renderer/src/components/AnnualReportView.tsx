@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DEFAULT_PARALLAX, parallaxBleed, parallaxOffsets } from '@shared/parallax'
 import type { AppEntry } from '@shared/types'
 import { annualSnapshot } from '../annualSnapshot'
@@ -16,7 +16,9 @@ interface Props {
 }
 
 export default function AnnualReportView({ apps, currentId, onClose }: Props) {
+  const surface = useRef<HTMLElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
+  const [closing, setClosing] = useState(false)
   const [documentSource, setSource] = useState('')
   const [currentYear] = useState(() => new Date().getFullYear())
   const [selected, setSelected] = useState(currentYear)
@@ -37,7 +39,20 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
     }
   }, [])
 
+  // Retain the frame and the launcher's focus guard until the exit completes.
+  // With reduced motion there are no transitions to wait for.
+  useLayoutEffect(() => {
+    if (!closing || !surface.current) return
+    let mounted = true
+    const effects = surface.current.getAnimations()
+    void Promise.allSettled(effects.map(effect => effect.finished)).then(() => {
+      if (mounted) close.current()
+    })
+    return () => { mounted = false }
+  }, [closing])
+
   useEffect(() => {
+    if (closing) return
     const target = frame.current?.contentWindow
     if (ready?.year !== selected || !target) return
     const controller = new AbortController()
@@ -48,7 +63,7 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
     let saving = false
     let year: number | undefined
     port1.onmessage = async ({data}) => {
-      if (data?.type === 'close') return close.current()
+      if (data?.type === 'close') return setClosing(true)
       if (data?.type === 'year') {
         if (Number.isInteger(data.year) && data.year >= firstYear.current && data.year <= currentYear) {
           setSelected(data.year)
@@ -81,11 +96,11 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
       controller.abort()
       port1.close()
     }
-  }, [ready,opening,selected,currentYear])
+  }, [ready,opening,selected,currentYear,closing])
 
   return (
-    <section className="annual-view" role="dialog" aria-modal="true" aria-label="年度游戏报告"
-      onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) onClose() }}>
+    <section ref={surface} className="annual-view" data-open={!!ready && !closing} role="dialog" aria-modal="true" aria-label="年度游戏报告"
+      onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) setClosing(true) }}>
       {documentSource && <iframe key={selected} ref={frame} title="年度游戏报告" sandbox="allow-scripts" srcDoc={documentSource}
         onLoad={() => setReady({year:selected})} />}
     </section>

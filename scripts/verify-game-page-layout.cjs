@@ -1,15 +1,19 @@
 // Run with Electron after building. All apps, records, OCR and paths are fixtures.
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, ipcMain, protocol } = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const nativeHitTests = require('./fixtures/native-hit-tests.cjs')
 
 const output = path.resolve(process.argv[2] || path.join(__dirname, '../out'))
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kl-game-layout-'))
 app.setPath('userData', temp)
 app.commandLine.appendSwitch('force-device-scale-factor', '1')
 app.disableHardwareAcceleration()
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'kevin-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+}])
 const longLabel = '具有很长中文名称的测试卡池'.repeat(7)
 const entries = [
   'genshin',
@@ -113,6 +117,11 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function verify() {
   await app.whenReady()
+  const icon = fs.readFileSync(path.join(__dirname, '../resources/icon.png'))
+  protocol.handle('kevin-media', request => request.url === 'kevin-media://default/icon.png'
+    ? new Response(icon, { headers: { 'Content-Type': 'image/png', 'Access-Control-Allow-Origin': '*' } })
+    : new Response(null, { status: 404 }))
+  ipcMain.handle('annual:read', (_, year) => ({ year, firstYear: year - 1, games: [], cutoff: year + '-01-01', issues: [] }))
   // A packaged Beta can have a higher version than the development checkout.
   const manifest = path.resolve(output, '../package.json')
   const version = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).version : undefined
@@ -174,13 +183,13 @@ async function verify() {
     if (event.level === 'error') console.error(event.message)
   })
   const run = (expression) => win.webContents.executeJavaScript(expression)
-  async function until(condition) {
-    const deadline = Date.now() + 6000
+  async function until(condition, execute = run, timeout = 6000) {
+    const deadline = Date.now() + timeout
     while (Date.now() < deadline) {
-      if (await run(condition)) return
+      if (await execute(condition)) return
       await delay(35)
     }
-    throw Error(condition + ' — ' + (await run('document.body.innerText.slice(0,650)')))
+    throw Error(condition + ' — ' + (await execute('document.body.innerText.slice(0,650)')))
   }
   async function click(selector) {
     const q = 'document.querySelector(' + JSON.stringify(selector) + ')'
@@ -202,6 +211,40 @@ async function verify() {
     await click('.rail-item[aria-label="' + label + '"]')
     await until('document.querySelector(".page")')
     await delay(370)
+  }
+  async function checkAnnualReport() {
+    win.setContentSize(1440, 900)
+    await run(`window.reportTransitions = []
+      document.addEventListener('transitionend', function record(e) {
+        if (!e.target.matches('.annual-view') || e.propertyName !== 'opacity') return
+        window.reportTransitions.push(e.target.dataset.open)
+        if (e.target.dataset.open === 'false') document.removeEventListener('transitionend', record)
+      })`)
+    await click('.rail-item[aria-label="年度游戏报告"]')
+    await until('document.querySelector(".annual-view")?.dataset.open === "true"')
+    const frame = win.webContents.mainFrame.frames.find(f => f.url === 'about:srcdoc')
+    const report = expression => frame.executeJavaScript(expression)
+    await until("document.body.dataset.page === 'cover' && !turning && document.querySelector('.brand img').naturalWidth > 0", report)
+    const reduced = await report("matchMedia('(prefers-reduced-motion: reduce)').matches")
+    const boxes = await report(`Array.from(document.querySelectorAll('header button'), b => ({
+      name: b.dataset.action, ...b.getBoundingClientRect().toJSON()
+    })).filter(box => box.width)`)
+    assert.deepEqual(boxes.map(b => b.name), reduced ? ['exit', 'years', 'info', 'toc'] : ['exit', 'years', 'auto', 'info', 'toc'])
+    await nativeHitTests(win, boxes, 1)
+    if (!reduced) {
+      await report("document.querySelector('#autoplay').click()")
+      assert.equal(await report("document.querySelector('#autoplay').ariaPressed"), 'true')
+      await until("document.body.dataset.page !== 'cover' && !turning", report, 9000)
+    }
+    await report("document.querySelector('[data-action=info]').click()")
+    assert.ok(await report("document.querySelector('dialog').open"))
+    assert.equal(await report("document.querySelector('#autoplay').ariaPressed"), 'false')
+    await report("document.querySelector('[data-action=close]').click()")
+    await report("document.querySelector('[data-action=exit]').click()")
+    await until('!document.querySelector(".annual-view") && !document.querySelector(".app-anim").inert')
+    assert.deepEqual(await run('window.reportTransitions'), reduced ? [] : ['true', 'false'])
+    await nativeHitTests(win, await run(`[{name:'title bar', ...document.querySelector('.topbar-drag').getBoundingClientRect().toJSON()}]`), 2)
+    console.log('Verified annual report controls, transitions and title bar restoration.')
   }
   function pageGeometry() {
     const page = document.querySelector('.page')
@@ -322,6 +365,7 @@ async function verify() {
   assert.equal(runtimeReads, 1, 'startup must request the runtime once')
   assert.deepEqual(checks, entries.map(({ id }) => [id, false, false]), 'one cheap startup check per game')
   console.log('Verified automatic checks', JSON.stringify({ runtimeReads, games: checks.length }))
+  await checkAnnualReport()
   for (const width of [1280, 900, 470]) {
     win.setContentSize(width, 650)
     await until('innerWidth === ' + width)

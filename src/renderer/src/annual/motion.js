@@ -176,6 +176,7 @@ function chapterIn(index,direction,initial,turn){
 function scheduleAuto(start){
  clearTimeout(autoTimer);autoplay=!!start&&canMove()&&!modal.open&&page<lastPage
  const button=$('#autoplay')
+ button.querySelector('span').textContent=autoplay?'暂停':'连播'
  button.ariaPressed=String(autoplay);button.title=autoplay?'暂停连播':'自动播放';button.ariaLabel=button.title
  const progress=$('#play-progress')
  progress.getAnimations().forEach(t=>t.cancel())

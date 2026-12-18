@@ -19,7 +19,7 @@ let mainPages=[]
 const chapterNo=i=>pad(i+1)
 const sibling=delta=>page+delta
 let byWeek=false,weekday=0,weekly=[]
-let request=0,posterData=null,posterURL='',clock=null,timer=0,noticeTimer=0
+let request=0,posterData=null,posterURL='',noticeTimer=0
 const showNote=t=>{clearTimeout(noticeTimer);$('#notice').textContent=t;noticeTimer=setTimeout(()=>$('#notice').textContent='',3500)}
 function icon(g){return '<img class="game-ico" src="'+media(g.id+'.png')+'" alt="">'}
 const head=(english,title,body='')=>'<div class="lead"><div class="eyebrow">'+star+english+'</div><h1>'+title+'</h1>'+(body?'<p>'+body+'</p>':'')+'</div>'
@@ -251,31 +251,6 @@ function preview(){
  renderPoster()
 }
 modal.addEventListener('close',()=>{request++;if(posterURL)URL.revokeObjectURL(posterURL);posterURL='';posterData=null;$('#dlgbody').replaceChildren()})
-function audio(){
- const b=$('#music')
- if(clock){
- clearInterval(timer);clock.close().catch(()=>{});clock=null;b.setAttribute('aria-pressed','false');b.title='开启音乐';b.setAttribute('aria-label',b.title);return
- }
- try{
- clock=new AudioContext()
- const out=clock.createGain();out.gain.value=.13;out.connect(clock.destination)
- let pos=0
- function note(hz,t,d,v){
-  const tone=clock.createOscillator(),amp=clock.createGain()
-  tone.frequency.value=hz
-  amp.gain.setValueAtTime(.0001,t);amp.gain.exponentialRampToValueAtTime(v,t+.19);amp.gain.exponentialRampToValueAtTime(.0001,t+d)
-  tone.connect(amp).connect(out);tone.start(t);tone.stop(t+d+.02)
- }
- function phrase(){
- const seq=[[220,329.63,493.88,659.25],[174.61,261.63,440,523.25],[130.81,196,392,587.33],[196,293.66,440,493.88]][pos%4],now=clock.currentTime
- note(seq[0]/2,now,5,.55);note(seq[0],now+.1,4,.28);note(seq[1],now+.5,3.4,.35)
- note(seq[3],now+1.1,3,.22);note(seq[2],now+2.15,3,.32)
- if(pos%2)note(seq[1]*2,now+3,2.5,.18)
- pos++
- }
- phrase();timer=setInterval(phrase,4100);b.setAttribute('aria-pressed','true');b.title='关闭音乐';b.setAttribute('aria-label',b.title)
- }catch{showNote('当前浏览器不可播放音乐')}
-}
 let turning=false
 function waitForChapter(){
  const effects=[...stage.getAnimations({subtree:true}),...$('#lens').getAnimations({subtree:true})]
@@ -307,7 +282,7 @@ document.addEventListener('click',e=>{
  if(k.action==='close')return modal.close()
  if(!edition)return
  if(k.jump!==undefined){scheduleAuto(false);return goto(+k.jump)}
- if(k.action!=='auto'&&k.action!=='music')scheduleAuto(false)
+ if(k.action!=='auto')scheduleAuto(false)
  if(k.art){
   art=k.art;wallpaper(art);$$('[data-art]').forEach(el=>el.setAttribute('aria-pressed',el===b));return
  }
@@ -346,7 +321,6 @@ document.addEventListener('click',e=>{
  case 'next':return goto(sibling(1))
  case 'prev':return goto(sibling(-1))
  case 'again':return goto(0)
- case 'music':return audio()
  case 'info':return info()
  case 'toc':return dialog('回顾目录','<div class="chapters">'+chapters.map((name,i)=>'<button data-jump="'+i+'" '+(i===page?'aria-current="step"':'')+'><i>'+chapterNo(i)+'</i>'+name+(page===i?star:'')+'</button>').join('')+'</div>')
  case 'preview':return preview()

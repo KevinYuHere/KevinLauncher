@@ -91,6 +91,8 @@ describe('annual game report',()=>{
     const source=files.map(name=>readFileSync(dir+name,'utf8')).join('\n;\n')
     expect(()=>new Script(source)).not.toThrow()
     expect(source).not.toMatch(/localhost|report\.json|明年，继续热爱/)
+    expect(source).not.toMatch(/AudioContext|createOscillator/)
+    expect(readFileSync(dir+'index.html','utf8')).not.toContain('data-action="music"')
     expect(source).toContain('每一程，我们都在')
   })
 })
