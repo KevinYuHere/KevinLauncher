@@ -175,6 +175,7 @@ function openYear(settings){
  editionYear=settings
  const button=$('#report-year')
  button.hidden=false
+ button.disabled=true
  button.querySelector('span').textContent=settings.year+' 年'
  button.setAttribute('aria-label','选择报告年份，当前 '+settings.year+' 年')
  $('.opening .year').innerHTML=yearMark(settings.year).replaceAll('halo','opening-halo')
@@ -373,6 +374,8 @@ stage.addEventListener('touchend',e=>{
 async function startReport(snapshot){
  D=snapshot
  if(!Array.isArray(D?.games)||!D.year||!D.cutoff)throw Error('报告数据不完整')
+ editionYear.firstYear=D.firstYear
+ $('#report-year').disabled=false
  await prepareMedia(D)
  for(const g of D.games){g.byDay??={};g.days=Object.keys(g.byDay).length}
  edition=makeEdition(D)

@@ -48,6 +48,8 @@ export interface AnnualGame {
 
 export interface AnnualReport {
   year: number
+  /** Earliest year with records, independent of the year being displayed. */
+  firstYear: number
   cutoff: string
   games: AnnualGame[]
   issues: string[]

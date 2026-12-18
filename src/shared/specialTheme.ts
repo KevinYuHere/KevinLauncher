@@ -314,7 +314,7 @@ export function normalizeReleaseThemePolicy(raw: unknown): ReleaseThemePolicy | 
 }
 
 export function hasSeenIntro(history: readonly string[], version: string, intro: FeatureIntro): boolean {
-  return history.includes(version) || (!!intro.alsoShownIn && history.includes(intro.alsoShownIn))
+  return history.includes(version) || !!intro.alsoShownIn?.some(previous => history.includes(previous))
 }
 
 /** Normalise the introduction content; an absent/invalid block is simply off. */
@@ -332,9 +332,11 @@ export function normalizeFeatureIntro(raw: unknown): FeatureIntro | null {
   // A title alone would render an empty dialog, so it is not a usable intro.
   if (!body && features.length === 0) return null
   const buttonLabel = text(value.buttonLabel)
+  const previous = Array.isArray(value.alsoShownIn) ? value.alsoShownIn : [value.alsoShownIn]
+  const alsoShownIn = previous.filter(isSemVerVersion)
   return {
     ...(value.action === 'annualReport' ? { action: 'annualReport' as const } : {}),
-    ...(isSemVerVersion(value.alsoShownIn) ? { alsoShownIn: value.alsoShownIn } : {}),
+    ...(alsoShownIn.length ? { alsoShownIn } : {}),
     title: title.slice(0, 120),
     body: body?.slice(0, 2000) ?? null,
     features: features.map((line) => line.slice(0, 240)),

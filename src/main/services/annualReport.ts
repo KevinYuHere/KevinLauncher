@@ -1,4 +1,4 @@
-import type { AnnualDraws, AnnualTotals } from '@shared/annualReport'
+import { FIRST_REPORT_YEAR, type AnnualDraws, type AnnualTotals } from '@shared/annualReport'
 import type { AppEntry, GachaGame, GachaRecord } from '@shared/types'
 import { topRankFor } from '../gacha/metadata'
 import { isGachaGameId } from '../gacha/newGames'
@@ -14,15 +14,19 @@ export function annualDraws(game: GachaGame, records: readonly GachaRecord[], cu
   const months: number[] = Array(12).fill(0), highMonths: number[] = Array(12).fill(0)
   const counts: AnnualTotals = {}, highs: AnnualTotals = {}
   const rare: GachaRecord[] = []
+  const prefix = cutoff.slice(0,5)
   let total = 0
   for (const r of records) {
-    if (r.game !== game || !r.time.startsWith(cutoff.slice(0,5))) continue
+    if (r.game !== game) continue
     if (game === 'nte' && (isNteGiftRecord(r) || !['monopoly','fork'].includes(r.gachaType))) continue
     const date = r.time.slice(0,10)
-    if (date > cutoff || !/^\d{4}-\d\d-\d\d$/.test(date) || !Number.isFinite(Date.parse(date)) ||
-        new Date(date).toISOString().slice(0,10) !== date) continue
+    if (!allDays.has(date)) {
+      if (!/^\d{4}-\d\d-\d\d$/.test(date) || Number(date.slice(0,4)) < FIRST_REPORT_YEAR ||
+          !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date) continue
+      allDays.add(date)
+    }
+    if (!date.startsWith(prefix) || date > cutoff) continue
     const m = Number(date.slice(5,7))-1
-    allDays.add(date)
     months[m]++
     total++
     counts[date] = (counts[date] ?? 0)+1
@@ -71,7 +75,11 @@ export async function collectAnnualReport(apps: AppEntry[], readSessions: () => 
       issues.push('《'+app.name+'》的抽卡记录暂时无法读取。')
     }
   }
-  report.more.drawDays = days.size
+  for (const day of days) {
+    const drawYear = Number(day.slice(0,4))
+    report.firstYear = Math.min(report.firstYear, drawYear)
+    if (drawYear === year && day <= report.cutoff) report.more.drawDays++
+  }
   report.issues = issues
   return report
 }

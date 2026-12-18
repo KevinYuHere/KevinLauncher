@@ -7,9 +7,14 @@ function localDay(ms: number) {
   return new Date(ms - d.getTimezoneOffset()*60000).toISOString().slice(0,10)
 }
 
-export function annualGallery(items: GalleryItem[], year: number, cutoff: string) {
+export function annualGallery(items: GalleryItem[], year: number, cutoff: string, firstYear = year) {
   const files = [...new Map(items.map(item => [item.path.toLowerCase(),item])).values()]
-    .filter(item => Number.isFinite(item.mtimeMs) && new Date(item.mtimeMs).getFullYear() === year && localDay(item.mtimeMs) <= cutoff)
+    .filter(({ mtimeMs }) => {
+      if (!(mtimeMs > 0)) return false
+      const fileYear = new Date(mtimeMs).getFullYear()
+      if (fileYear < firstYear) firstYear = fileYear
+      return fileYear === year && localDay(mtimeMs) <= cutoff
+    })
     .sort((a,b) => a.mtimeMs-b.mtimeMs)
   const counts = new Map<string,number>()
   for (const file of files) {
@@ -19,7 +24,7 @@ export function annualGallery(items: GalleryItem[], year: number, cutoff: string
   const [peak,peakCount] = [...counts].sort((a,b) => b[1]-a[1])[0] ?? []
   const count = Math.min(files.length,6)
   return {
-    total:files.length, peak, peakCount, bytes:files.reduce((v,f) => v+f.size,0),
+    firstYear, total:files.length, peak, peakCount, bytes:files.reduce((v,f) => v+f.size,0),
     picks:Array.from({length:count},(_,i) => files[Math.floor((i+.5)*files.length/count)])
   }
 }
@@ -135,7 +140,7 @@ export async function annualSnapshot(
     games.push({...game, art})
   }
   if (photos.length) progress('正在挑选图库中的瞬间')
-  const {picks,...gallery} = annualGallery(photos,report.year,report.cutoff)
+  const {firstYear,picks,...gallery} = annualGallery(photos,report.year,report.cutoff,report.firstYear)
   const selected: {name:string; date:string}[] = []
   for (const [i,file] of picks.entries()) {
     signal.throwIfAborted()
@@ -146,5 +151,5 @@ export async function annualSnapshot(
     selected.push({name,date:localDay(file.mtimeMs)})
   }
   if (selected.length !== picks.length) issues.push('部分图库图片无法解码，已跳过。')
-  return {media, report:{...report,games,current,more:{...report.more,gallery:{...gallery,selected}}}}
+  return {media, report:{...report,firstYear,games,current,more:{...report.more,gallery:{...gallery,selected}}}}
 }

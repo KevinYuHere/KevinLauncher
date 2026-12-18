@@ -78,8 +78,8 @@ beforeEach(async () => {
 })
 
 describe('annual report invitation', () => {
-  it.each([true,false])('offers the report once on an install with upgrade proof %s', async (upgraded) => {
-    const version = '3.1.6-beta.2'
+  it.each([true,false].flatMap(upgraded => ['3.1.6-beta.2','3.1.6-beta.3','3.1.6-beta.4'].map(version => ({upgraded,version}))))(
+    'offers the report once on $version with upgrade proof $upgraded', async ({upgraded,version}) => {
     const invitation = JSON.parse(readFileSync('resources/release-policies/'+version+'.json','utf8'))
     test.version = version
     try {
@@ -93,7 +93,8 @@ describe('annual report invitation', () => {
       expect((await (await loadPolicy()).applyUpgradeFeaturesOnReady()).intro).toBeNull()
 
       // A revised build carries the same invitation for users who missed it.
-      test.version = '3.1.6-beta.3'
+      if (version === '3.1.6-beta.4') return
+      test.version = '3.1.6-beta.4'
       const revised = JSON.parse(readFileSync('resources/release-policies/'+test.version+'.json','utf8'))
       await write(join(test.resources, 'app-'+test.version, 'theme-policy.json'), revised)
       if (upgraded) await write(receipt, {schema:1, from:version, to:test.version, source:'install'})

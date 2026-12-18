@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { annualGallery } from '../src/renderer/src/annualSnapshot'
 import { annualStats } from '../src/main/services/annualStats'
 import { annualDraws, collectAnnualReport, validateReportPng } from '../src/main/services/annualReport'
 import type { AppEntry, GachaRecord } from '../src/shared/types'
@@ -29,6 +30,24 @@ describe('annual game report',()=>{
     expect(result.games.map(g=>g.joined)).toEqual([undefined,'2026-01-03',undefined])
     expect(result.daily).toEqual({'2026-01-01':120,'2026-12-31':60})
     for(const year of [2028,2026.5,NaN])expect(()=>annualStats([],[],now,year)).toThrow()
+  })
+  it('finds the first selectable year independently of the active year and app list', async()=>{
+    expect(annualStats([],[],now).firstYear).toBe(2027)
+    expect(annualStats([app('old','2021-12-31T23:59:00')],[],now).firstYear).toBe(2021)
+    const sessions = [span('deleted','2020-12-31T23:59:59','2021-01-01T00:00:10')]
+    expect(annualStats([app('recent')],sessions,now)).toMatchObject({firstYear:2020, year:2027, days:0})
+    const read = async()=>[draw('2017-02-29 12:00:00','无效日期'), draw('2019-12-31 23:59:59','早'),
+      draw('2027-01-01 12:05:00','当年'), draw('2027-03-01 12:05:00','未来')]
+    const report=await collectAnnualReport([app('recent')],async()=>sessions,read,now)
+    expect(report).toMatchObject({firstYear:2019, year:2027, more:{drawDays:1}, games:[{draws:{total:1}}]})
+    const gap=await collectAnnualReport([app('recent')],async()=>sessions,read,now,2023)
+    expect(gap).toMatchObject({firstYear:2019, year:2023, days:0, more:{drawDays:0}})
+  })
+  it('uses valid gallery dates for the range without adding other years to the album',()=>{
+    const files=[0,NaN,+new Date(2018,11,31,23,59),+new Date(2026,0,1),+new Date(2027,0,1)].map((mtimeMs,i)=>
+      ({path:'photo'+i,name:'photo'+i,mtimeMs,ctimeMs:0,size:10}))
+    expect(annualGallery(files,2026,'2026-12-31',2024)).toMatchObject({firstYear:2018,total:1,bytes:10,peak:'2026-01-01'})
+    expect(annualGallery([],2026,'2026-12-31',2024).firstYear).toBe(2024)
   })
   it('keeps independent totals, union, joins, overlaps, handoffs and gaps distinct',()=>{
     const sessions = [

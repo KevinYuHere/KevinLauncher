@@ -51,9 +51,8 @@ function overlap(intervals: Map<string, AnnualSpan[]>) {
   return duo
 }
 
-function gameFor(app: AppEntry, lower: number, upper: number): AnnualGame {
+function gameFor(app: AppEntry, joined: number, lower: number, upper: number): AnnualGame {
   const wallpaper = app.wallpapers[app.wallpaperIndex]
-  const joined = Date.parse(app.createdAt)
   return {
     id: app.id, name: app.name, joined: joined >= lower && joined < upper ? dayKey(new Date(joined)) : undefined,
     byDay: {}, hours: zeros(24), sec: 0,
@@ -71,7 +70,12 @@ export function annualStats(apps: AppEntry[], records: readonly PlaySessionRecor
   const lower = +new Date(year,0,1)
   const upper = Math.min(+now, +new Date(year+1,0,1))
   const cutoff = dayKey(new Date(Math.min(+now, +new Date(year+1,0,1)-1)))
-  const games = apps.map(app => gameFor(app,lower,upper))
+  let earliest = +now
+  const games = apps.map(app => {
+    const joined = Date.parse(app.createdAt)
+    if (joined > 0 && joined < earliest) earliest = joined
+    return gameFor(app,joined,lower,upper)
+  })
   const byId = new Map(games.map(game => [game.id,game]))
   const intervals = new Map<string, AnnualSpan[]>(games.map(g => [g.id,[]]))
   const hours = zeros(24), monthly = zeros(12)
@@ -80,6 +84,8 @@ export function annualStats(apps: AppEntry[], records: readonly PlaySessionRecor
   let orphan = 0
   for (const row of records) {
     const start = Date.parse(row.startUtc), end = Date.parse(row.endUtc)
+    // Retain evidence of previous use even if the game has since been removed.
+    if (row.durationSec > 0 && start > 0 && start < earliest) earliest = start
     const from = Math.max(start, lower), to = Math.min(end, upper)
     if (!row.durationSec || start >= upper || from > to || (from === to && start !== end)) continue
     const game = byId.get(row.appId)
@@ -138,7 +144,7 @@ export function annualStats(apps: AppEntry[], records: readonly PlaySessionRecor
   }
   const {multi, stories} = annualStories(games,intervals,keys)
   return {
-    year, cutoff, games, issues: [], orphan, daily, dayNet, strips, duo: overlap(intervals), peakPieces,
+    year, firstYear:new Date(earliest).getFullYear(), cutoff, games, issues: [], orphan, daily, dayNet, strips, duo: overlap(intervals), peakPieces,
     sec:sum(daily), union, days:keys.length, first, peak, hours, monthly,
     streak:run?.days ?? 0, streakStart:run?.first, streakEnd:run?.last, stories,
     more:{drawDays:0, range:first ? daysBetween(first,cutoff)+1 : 0, avg:keys.length ? Math.round(union/keys.length) : 0, multi}

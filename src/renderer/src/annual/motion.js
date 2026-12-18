@@ -57,10 +57,12 @@ function capturePageTurn(direction,initial){
  const halo=document.createElement('div');halo.className='iris-wave'
  halo.style.cssText='left:'+x+'px;top:'+y+'px;width:'+2*r+'px;height:'+2*r+'px;'
  $('#sky').append(halo)
- const timing='cubic-bezier(.39,.08,.19,1)',ms=805
- const circle=q=>'circle('+q+'px at '+x+'px '+y+'px)'
- const start=0
- iris=tween($('#lens'),[{clipPath:circle(start)},{clipPath:circle(r)}],ms,0,timing)
+ // Only the wallpaper is masked. Percentages keep the circle in the lens's
+ // coordinate space at fractional display scales and during window resizes.
+ const timing='cubic-bezier(.39,.08,.19,1)',ms=580
+ const radius=100*Math.SQRT2*r/Math.hypot(innerWidth,innerHeight)
+ const circle=q=>'circle('+q+'% at '+(100*x/innerWidth)+'% 54%)'
+ iris=tween($('#lens'),[{clipPath:circle(0)},{clipPath:circle(radius)}],ms,0,timing)
  iris.onfinish=()=>sky.remove()
  // The untransformed ring extends back into the viewport on a reverse turn.
  // Keep the last frame through disposal, even if the finish event is delayed.
@@ -71,7 +73,7 @@ function capturePageTurn(direction,initial){
  ],ms,0,timing)
  wave.effect.updateTiming({fill:'both'})
  wave.onfinish=()=>halo.remove()
- return {x,y,r,start,ms,timing}
+ return {x,y,r,ms}
 }
 function pop(el,delay=0,x=0,y=14,ms=505){
  return tween(el,[{opacity:0,transform:'translate3d('+x+'px,'+y+'px,0)'},{opacity:1,transform:'none'}],ms,delay)
@@ -122,15 +124,10 @@ function chapterIn(index,direction,initial,turn){
  if(!canMove())return
  const first=index===0
 
- const enter=initial?95:225
+ const enter=initial?95:150
  const incoming=stage.firstElementChild
- tween(incoming,[{opacity:0},{opacity:1}],initial?320:385,initial?0:195,'ease-out')
- if(turn){
-  // Use the exact same screen-space aperture for the artwork and the content.
-  const bounds=incoming.getBoundingClientRect()
-  const circle=q=>'circle('+q+'px at '+(turn.x-bounds.left)+'px '+(turn.y-bounds.top)+'px)'
-  tween(incoming,[{clipPath:circle(turn.start)},{clipPath:circle(turn.r)}],turn.ms,0,turn.timing)
- }
+ // Foreground text and panels must never be cut by the background sweep.
+ tween(incoming,[{opacity:0},{opacity:1}],initial?320:215,initial?0:130,'ease-out')
  const afterSweep=turn?.ms??340
  traceRings(incoming,afterSweep)
  stagger('.story-tabs,.orbit-stat,.orbit-text',enter+120,75,0,10)
@@ -150,11 +147,11 @@ function chapterIn(index,direction,initial,turn){
   pop(stage.querySelector('h1'),enter+65,32*direction,0,605)
   pop(stage.querySelector('.lead p'),enter+136)
   const pane=stage.querySelector('.data-pane,.join-list')
-  tween(pane,[{clipPath:'inset(0 0 100% 0 round 26px)',transform:'translateX('+26*direction+'px)'},{clipPath:'inset(0 0 0% 0 round 26px)',transform:'translateX(0)'}],450,enter+68,'cubic-bezier(.22,1,.36,1)')
+  pop(pane,enter+65,26*direction,0,430)
   pop(stage.querySelector('.peak-time'),enter+100)
   stagger('.pair-note,.rhythm>.glass,.time-chart,.last-line,.end-cta',enter+220,84)
   stagger('.ring-stat,.visit-run,.gametabs,.chance-head,.cal-top,.time-chart .soft,.photo-stack .under-photo,.visit-key,.hourpane .tabs,#clockline',enter+216,45)
-  stagger('.ribbon button,.ranking,.legend',enter+220,48,0,12)
+  stagger('.ribbon button,.ranking,.legend',enter+130,36,0,12)
   illuminateDays(stage,enter+180)
   for(const digit of stage.querySelectorAll('.peak-time em,.pair em'))roll(digit,enter+128)
   tween(stage.querySelector('.track'),[{clipPath:'inset(0 100% 0 0)'},{clipPath:'inset(0 0 0 0)'}],920,enter+195)

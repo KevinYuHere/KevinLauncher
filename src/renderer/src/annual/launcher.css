@@ -122,6 +122,7 @@ body[data-page=opening] #sky {
 #report-year:hover { color:var(--paper) }
 #report-year[hidden],body[data-page=opening] nav,body[data-page=empty] nav { display:none }
 .chapters.years { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px }
+.chapters.years:not(:has(> :nth-child(4))) { grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:1fr }
 .chapters.years button {
  border:1px solid transparent;
  border-radius:14px;

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AppEntry } from '@shared/types'
 import { annualSnapshot } from '../annualSnapshot'
-import { FIRST_REPORT_YEAR } from '@shared/annualReport'
 import './annualReport.css'
 
 interface Props {
@@ -15,6 +14,7 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
   const [documentSource, setSource] = useState('')
   const [currentYear] = useState(() => new Date().getFullYear())
   const [selected, setSelected] = useState(currentYear)
+  const firstYear = useRef(currentYear)
   const [ready, setReady] = useState<{year:number}>()
   const [opening] = useState(() => ({apps,currentId}))
   const close = useRef(onClose)
@@ -37,14 +37,14 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
     const controller = new AbortController()
     const { port1, port2 } = new MessageChannel()
     target.postMessage('kevin-annual', '*', [port2])
-    port1.postMessage({type:'opening',year:selected,firstYear:FIRST_REPORT_YEAR,currentYear})
+    port1.postMessage({type:'opening',year:selected,currentYear})
     frame.current?.focus()
     let saving = false
     let year: number | undefined
     port1.onmessage = async ({data}) => {
       if (data?.type === 'close') return close.current()
       if (data?.type === 'year') {
-        if (Number.isInteger(data.year) && data.year >= FIRST_REPORT_YEAR && data.year <= currentYear) {
+        if (Number.isInteger(data.year) && data.year >= firstYear.current && data.year <= currentYear) {
           setSelected(data.year)
         }
         return
@@ -63,6 +63,9 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
     const progress = (message: string) => port1.postMessage({type:'progress',message})
     void annualSnapshot(opening.apps,opening.currentId,selected,controller.signal,progress).then(snapshot => {
       if (controller.signal.aborted) return
+      // Keep years already discovered if a store is temporarily unavailable on a later read.
+      firstYear.current = Math.min(firstYear.current, snapshot.report.firstYear)
+      snapshot.report.firstYear = firstYear.current
       year = snapshot.report.year
       port1.postMessage({type:'report', ...snapshot})
     }).catch(() => {

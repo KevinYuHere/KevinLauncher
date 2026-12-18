@@ -30,18 +30,19 @@ app.setPath('sessionData', profile)
 // These functions are executed in the same isolated document as the report.
 async function openingAndPreview() {
   document.documentElement.dataset.motion = 'off'
-  openYear({ year: 2026, currentYear: 2026, firstYear: 1970 })
+  openYear({ year: 2026, currentYear: 2026 })
+  await startReport({ year: 2026, firstYear: 2024, games: [], cutoff: '2026-12-31', issues: ['test'] })
   $('#report-year').click()
+  const years = Array.from(document.querySelectorAll('[data-year]'), b => Number(b.dataset.year))
   const selected = $('.years [aria-current]').dataset.year
   const closed = new Promise(done => modal.addEventListener('close', done, { once: true }))
   modal.close()
   await closed
-  await startReport({ year: 2026, games: [], cutoff: '2026-12-31', issues: ['test'] })
   preview()
   const waiting = !!$('.printing .orbit') && getComputedStyle($('#dlgactions')).display === 'none'
   while ($('.printing')) await new Promise(requestAnimationFrame)
   return {
-    selected, waiting, note: $('#notice').textContent, selection: getComputedStyle($('h1')).userSelect,
+    selected, years, waiting, note: $('#notice').textContent, selection: getComputedStyle($('h1')).userSelect,
     image: $('#poster-view img')?.naturalWidth, save: !$('#dlgactions').hidden && !$('[data-action=save]').disabled
   }
 }
@@ -61,7 +62,7 @@ async function measure() {
     const games = Array.from({ length: count }, (_, i) => ({
       id: 'g' + i, name: '崩坏：星穹铁道', sec: length * 3600, byDay, bestRun: { days: length, first, last: cutoff }
     }))
-    await startReport({ year, cutoff, games, first, days: length, dayNet: byDay, peak: first,
+    await startReport({ year, firstYear: year, cutoff, games, first, days: length, dayNet: byDay, peak: first,
       daily: byDay, more: { range: length }, sec: count * length * 3600 })
     setPage(4, true)
     const ranks = $('#ranks')
@@ -74,21 +75,37 @@ async function measure() {
   return results
 }
 
-function turns() {
+async function turns() {
   if (motionQuery.matches) return null
-  return [1, -1].map(direction => {
+  const samples = []
+  for (const direction of [1, -1]) {
     document.documentElement.dataset.motion = 'off'
-    setPage(5, true)
+    setPage(4 - direction, true)
     document.documentElement.dataset.motion = 'on'
-    const { x, r, ms } = capturePageTurn(direction, false)
+    goto(4)
     const halo = $('.iris-wave')
     const wave = halo.getAnimations()[0]
-    wave.pause()
+    const ms = wave.effect.getTiming().duration
+    const x = parseFloat(halo.style.left)
+    const animations = document.getAnimations().filter(a => Number.isFinite(a.effect.getComputedTiming().endTime))
+    for (const a of animations) {
+      a.pause()
+      a.currentTime = ms * 0.75
+    }
+    const text = stage.querySelector('.ranking>b')
+    const rect = text.getBoundingClientRect()
+    // The row's hover pseudo-element can be the top hit, above the time label.
+    const hits = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    const visible = hits.includes(text) && Number(getComputedStyle(text.closest('.ranking')).opacity) > 0.5
+    const clip = getComputedStyle(stage.firstElementChild).clipPath
     wave.currentTime = ms
     const opacity = getComputedStyle(halo).opacity
-    clearSweep()
-    return { edge: direction > 0 ? x - innerWidth : -x, r, ms, opacity }
-  })
+    for (const a of animations) a.finish()
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+    const cleared = !$('.past-sky,.past-scene,.iris-wave') && !turning
+    samples.push({ edge: direction > 0 ? x - innerWidth : -x, ms, opacity, visible, clip, cleared })
+  }
+  return samples
 }
 
 async function verify() {
@@ -103,7 +120,7 @@ async function verify() {
   await win.loadFile(html)
   const run = fn => win.webContents.executeJavaScript('(' + fn.toString() + ')()')
   assert.deepEqual(await run(openingAndPreview), {
-    selected: '2026', waiting: true, note: '', selection: 'none', image: 1200, save: true
+    selected: '2026', years: [2026, 2025, 2024], waiting: true, note: '', selection: 'none', image: 1200, save: true
   })
   let cases = 0
   for (const [width, height] of [[900, 600], [1120, 680], [1280, 720], [1600, 768], [1920, 865], [2560, 861], [1366, 621], [1920, 692], [1440, 900], [1920, 650], [1920, 1080]]) {
@@ -115,10 +132,12 @@ async function verify() {
       cases++
     }
   }
+  win.setContentSize(1182, 762)
   const motion = await run(turns)
   if (motion) {
     assert.deepEqual(motion[0], motion[1])
-    assert.ok(motion[0].edge > 0 && motion[0].opacity === '0')
+    const { edge, opacity, visible, clip, cleared } = motion[0]
+    assert.ok(edge > 0 && opacity === '0' && visible && clip === 'none' && cleared, JSON.stringify(motion))
   }
   console.log(JSON.stringify({ cases, motion, preview: 'ok' }))
   win.destroy()
