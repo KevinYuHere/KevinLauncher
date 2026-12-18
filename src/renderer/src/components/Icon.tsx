@@ -11,6 +11,7 @@ export type IconName =
   | 'settings'
   | 'plus'
   | 'stop'
+  | 'annual'
   | 'clock'
   | 'modules'
   | 'chevronLeft'
@@ -86,6 +87,13 @@ const PATHS: Record<IconName, ReactElement> = {
   stop: (
     <>
       <rect x="6" y="6" width="12" height="12" />
+    </>
+  ),
+  annual: (
+    <>
+      <rect x="3" y="4.5" width="18" height="16.5" rx="3" />
+      <path d="M7.5 3v3M16.5 3v3M3 9h18" />
+      <path fill="currentColor" stroke="none" d="M12 10c.6 3.1 1.4 4 4.8 4.9-3.4.8-4.2 1.7-4.8 4.8-.7-3.1-1.5-4-4.8-4.8 3.3-.9 4.1-1.8 4.8-4.9Z" />
     </>
   ),
   clock: (

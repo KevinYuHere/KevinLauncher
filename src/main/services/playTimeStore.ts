@@ -59,6 +59,12 @@ export class PlayTimeStore {
     await this.loading
   }
 
+  async reportSessions(): Promise<readonly PlaySessionRecord[]> {
+    await this.load()
+    if (this.saveBlocked) throw new Error('使用时长暂时无法读取')
+    return this.sessions.slice()
+  }
+
   private async read(): Promise<void> {
     const { data, writable } = await openJsonStore<StoreShape>(
       this.file(),

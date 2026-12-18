@@ -23,6 +23,7 @@ interface RailProps {
   onNavigate: (view: ViewId) => void
   showGacha: boolean
   showUpdate: boolean
+  onAnnualReport: () => void
   updateSlot?: ReactNode
 }
 
@@ -38,6 +39,7 @@ export default function Rail({
   onNavigate,
   showGacha,
   showUpdate,
+  onAnnualReport,
   updateSlot
 }: RailProps): ReactElement {
   const entries: RailEntry[] = [
@@ -191,6 +193,9 @@ export default function Rail({
 
       <div className="rail-spacer" />
 
+      <button className="rail-item" title="年度游戏报告" aria-label="年度游戏报告" onClick={onAnnualReport}>
+        <Icon name="annual" />
+      </button>
       {updateSlot}
 
       {([

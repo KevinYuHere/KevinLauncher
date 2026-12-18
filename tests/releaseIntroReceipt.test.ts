@@ -77,6 +77,26 @@ beforeEach(async () => {
   })
 })
 
+describe('annual report invitation', () => {
+  it.each([true,false])('offers the report once on an install with upgrade proof %s', async (upgraded) => {
+    const version = '3.1.6-beta.2'
+    const invitation = JSON.parse(readFileSync('resources/release-policies/'+version+'.json','utf8'))
+    test.version = version
+    try {
+      await write(join(test.resources, 'app-'+version, 'theme-policy.json'), invitation)
+      if (upgraded) await write(receipt, {schema:1, from:'3.1.5', to:version, source:'install'})
+      else await fs.unlink(receipt)
+      const policy = await loadPolicy()
+      expect((await policy.applyUpgradeFeaturesOnReady()).intro).toMatchObject({action:'annualReport', buttonLabel:'现在打开'})
+      expect((await policy.applyUpgradeFeaturesOnReady()).intro).toBeTruthy()
+      expect(await policy.completeUpgradeIntro()).toBe(true)
+      expect((await (await loadPolicy()).applyUpgradeFeaturesOnReady()).intro).toBeNull()
+    } finally {
+      test.version = '3.1.0'
+    }
+  })
+})
+
 afterEach(async () => {
   Reflect.deleteProperty(process, 'resourcesPath')
   await fs.rm(root, { recursive: true, force: true })

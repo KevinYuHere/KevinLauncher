@@ -21,7 +21,8 @@ import { log } from './logger'
  *
  * Nothing is applied at process startup: both actions wait until the real main
  * window is healthy and visible, and then only when a proof says a real older
- * version was replaced.
+ * version was replaced. Only an explicit report invitation also applies
+ * on a clean install and can never activate a settings patch.
  */
 
 export type ReleasePolicyLoad =
@@ -115,8 +116,14 @@ export async function applyUpgradeFeaturesOnReady(): Promise<ReleaseUpgradeResul
     const version = currentAppVersion()
     const source = await readUpgradeSource(dataDir)
     // A rollback leaves a proof for the failed target; it must not run here.
-    if (!source || source.to !== version) {
-      if (source) log(`themePolicy: receipt targets ${source.to}; running ${version} — not applied`)
+    if (!source) {
+      const loaded = await loadReleaseUpgradePolicy(version)
+      if (loaded.status !== 'ok' || loaded.policy.intro?.action !== 'annualReport') return nothing
+      const settings = await AppStore.launcherSettings()
+      return settings.featureIntroApplied.includes(version) ? nothing : { changed: false, intro: loaded.policy.intro }
+    }
+    if (source.to !== version) {
+      log(`themePolicy: receipt targets ${source.to}; running ${version} — not applied`)
       return nothing
     }
 
@@ -164,12 +171,13 @@ export async function completeUpgradeIntro(): Promise<boolean> {
     const dataDir = app.getPath('userData')
     const version = currentAppVersion()
     const source = await readUpgradeSource(dataDir)
-    if (!source || source.to !== version) return false
+    if (source && source.to !== version) return false
     const loaded = await loadReleaseUpgradePolicy(version)
     if (loaded.status !== 'ok' || !loaded.policy.intro) return false
+    if (!source && loaded.policy.intro.action !== 'annualReport') return false
     const marked = await AppStore.markFeatureIntroApplied(version)
     // Already-marked is also a completed state: consume a stale proof.
-    await clearUpgradeSource(dataDir)
+    if (source) await clearUpgradeSource(dataDir)
     if (marked) log(`themePolicy: recorded introduction v${version} after display`)
     return marked
   } catch (error) {

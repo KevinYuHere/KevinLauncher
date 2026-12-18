@@ -4,6 +4,7 @@ import { log } from '../services/logger'
 import type { PlaySessionRecord } from '../services/playTimeStore'
 import { broadcast, gacha, playTime, runtime, updates } from './context'
 import { isDataRecoveryRequired, runWithDataAccess, withShutdownDataAccess } from './dataAccess'
+import { registerAnnualReportIpc } from './annualReport'
 import { registerAppsIpc } from './apps'
 import { registerThemeIpc } from './appearance'
 import { dispatchModuleEvent, registerThemeModulesIpc } from './themeModules'
@@ -89,6 +90,7 @@ export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): void
     }
   })
 
+  registerAnnualReportIpc()
   registerAppsIpc()
   registerThemeIpc()
   registerThemeModulesIpc()

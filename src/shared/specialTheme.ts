@@ -329,6 +329,7 @@ export function normalizeFeatureIntro(raw: unknown): FeatureIntro | null {
   if (!body && features.length === 0) return null
   const buttonLabel = text(value.buttonLabel)
   return {
+    ...(value.action === 'annualReport' ? { action: 'annualReport' as const } : {}),
     title: title.slice(0, 120),
     body: body?.slice(0, 2000) ?? null,
     features: features.map((line) => line.slice(0, 240)),

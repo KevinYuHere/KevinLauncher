@@ -11,7 +11,7 @@ export function isPlayTimeData(value: unknown): value is { sessions: PlaySession
     Number.isFinite(record.durationSec) && record.durationSec >= 0)
 }
 
-function dayKey(date: Date): string {
+export function dayKey(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, '0')
   const day = String(date.getDate()).padStart(2, '0')
   return `${date.getFullYear()}-${month}-${day}`
@@ -26,7 +26,7 @@ export function localWeekStart(now:number):number {
 }
 
 /** Cumulative allocation preserves rounded legacy durations on both sides of a boundary. */
-function secondsAt(start:number,end:number,seconds:number,point:number):number {
+export function secondsAt(start:number,end:number,seconds:number,point:number):number {
   if (point <= start) return 0
   if (point >= end) return seconds
   return Math.floor(seconds*(point-start)/(end-start))

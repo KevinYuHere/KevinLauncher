@@ -31,6 +31,7 @@ import { useGameUpdates } from './useGameUpdates'
 import { infoFor, updateInfoSource } from './gameUpdateChecks'
 import { currentWallpaper, isVideoFile } from '@shared/appEntry'
 import { dataErrorDetails } from '@shared/dataErrors'
+import AnnualReportView from './components/AnnualReportView'
 import Rail from './components/Rail'
 import { perf, perfEnabled } from './perfProbe'
 import GamesRow from './components/GamesRow'
@@ -111,6 +112,7 @@ export default function App(): ReactElement {
   const [apps, setApps] = useState<AppEntry[]>([])
   const [running, setRunning] = useState<RunningApp[]>([])
   const [addons, setAddons] = useState<AddonDescriptor[]>([])
+  const [reportOpen, setReportOpen] = useState(false)
   const [currentId, setCurrentId] = useState<string | null>(null)
   const themeLibrary = useThemeLibrary()
   const [view, setView] = useState<ViewId>('home')
@@ -1189,6 +1191,7 @@ export default function App(): ReactElement {
       {bgDisplay && <div className="bg-dim" style={{ opacity: (bgDisplay.dim / 100) * 0.7 }} />}
       <div className="app-anim" ref={animRef}>
       <Rail
+        onAnnualReport={() => setReportOpen(true)}
         view={view}
         onNavigate={(next) => {
           perf('nav-select', next)
@@ -1352,6 +1355,7 @@ export default function App(): ReactElement {
         />
       )}
 
+      {reportOpen && <AnnualReportView apps={apps} currentId={currentId} onClose={() => setReportOpen(false)} />}
       <Toaster />
       <ModulePatches route={view + '/' + currentId + '/' + extensionPage.id} />
       <ThemeClickEffect active={visible} />
@@ -1437,10 +1441,16 @@ export default function App(): ReactElement {
               </div>
             </div>
             <div className="modal-footer">
+              {featureIntro.action === 'annualReport' && (
+                <button className="btn" onClick={dismissIntro}>稍后再看</button>
+              )}
               <button
                 className="btn primary"
                 data-dialog-first
-                onClick={dismissIntro}
+                onClick={() => {
+                  dismissIntro()
+                  if (featureIntro.action === 'annualReport') setReportOpen(true)
+                }}
               >
                 {featureIntro.buttonLabel || '开始使用'}
               </button>
@@ -1449,7 +1459,7 @@ export default function App(): ReactElement {
         </div>
       )}
 
-      {updateOffer && !featureIntro && (
+      {updateOffer && !featureIntro && !reportOpen && (
         <AppUpdateDialog
           info={updateOffer}
           onStart={handleUpdateStart}

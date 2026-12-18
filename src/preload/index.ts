@@ -187,6 +187,8 @@ const api: KevinApi = {
   listRunning: () => ipcRenderer.invoke('runtime:list'),
   stopApp: (appId: string) => ipcRenderer.invoke('runtime:stop', appId),
 
+  annualReport: year => ipcRenderer.invoke('annual:read', year),
+  saveAnnualReport: (year, png) => ipcRenderer.invoke('annual:save', year, png),
   playTimeTotals: () => ipcRenderer.invoke('playtime:totals'),
   playTimeSummary: (appId: string, days?: number) => ipcRenderer.invoke('playtime:summary', appId, days),
 

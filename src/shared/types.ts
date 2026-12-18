@@ -726,6 +726,8 @@ export interface UpdateStatus {
 
 export type UpdateMode = 'update' | 'preDownload'
 
+export type AnnualReport = import('./annualReport').AnnualReport
+
 export interface GalleryItem {
   path: string
   name: string
@@ -786,6 +788,7 @@ export type SpecialAreaId =
  * (`theme-policy.json` → `intro`). Absent means production shows nothing.
  */
 export interface FeatureIntro {
+  action?: 'annualReport'
   title: string
   body: string | null
   features: string[]
@@ -1189,6 +1192,8 @@ export interface KevinApi extends GameDiscoveryApi, GameHistoryImportApi, ThemeP
   listRunning(): Promise<RunningApp[]>
   stopApp(appId: string): Promise<StopResult>
 
+  annualReport(year: number): Promise<AnnualReport>
+  saveAnnualReport(year: number, png: Uint8Array): Promise<boolean>
   playTimeTotals(): Promise<Record<string, number>>
   playTimeSummary(appId: string, days?: number): Promise<PlayTimeTotals>
 
