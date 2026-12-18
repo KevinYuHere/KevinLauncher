@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
+import { DEFAULT_PARALLAX, parallaxBleed, parallaxOffsets } from '@shared/parallax'
 import type { AppEntry } from '@shared/types'
 import { annualSnapshot } from '../annualSnapshot'
 import './annualReport.css'
+
+// The report always uses one flat image with the launcher's default travel.
+const settings = { ...DEFAULT_PARALLAX, mode: 'single' as const, foreground: 0 }
+const { backX, backY } = parallaxOffsets(settings, 1, 1)
+const depth = { backX, backY, bleed: parallaxBleed(0, 0, settings) }
 
 interface Props {
   apps: AppEntry[]
@@ -37,7 +43,7 @@ export default function AnnualReportView({ apps, currentId, onClose }: Props) {
     const controller = new AbortController()
     const { port1, port2 } = new MessageChannel()
     target.postMessage('kevin-annual', '*', [port2])
-    port1.postMessage({type:'opening',year:selected,currentYear})
+    port1.postMessage({type:'opening',year:selected,currentYear,depth})
     frame.current?.focus()
     let saving = false
     let year: number | undefined

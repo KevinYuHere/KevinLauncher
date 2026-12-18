@@ -21,7 +21,11 @@ function freezeBackdrop(){
  sky.className='past-sky';sky.ariaHidden='true'
  const prev=wall.cloneNode(false);prev.removeAttribute('id')
  const styles=getComputedStyle(wall)
- Object.assign(prev.style,{width:'100%',height:styles.height,objectFit:'cover',objectPosition:styles.objectPosition,filter:styles.filter,scale:styles.scale,display:'block'})
+ Object.assign(prev.style,{
+  position:'absolute',left:styles.left,top:styles.top,width:styles.width,height:styles.height,display:'block',
+  objectFit:'cover',objectPosition:styles.objectPosition,filter:styles.filter,
+  scale:styles.scale,translate:styles.translate,transform:styles.transform
+ })
  const scrim=document.createElement('div')
  scrim.style.background=getComputedStyle($('#shade')).background
  sky.style.background=getComputedStyle($('#sky')).background
@@ -132,7 +136,7 @@ function chapterIn(index,direction,initial,turn){
  traceRings(incoming,afterSweep)
  stagger('.story-tabs,.orbit-stat,.orbit-text',enter+120,75,0,10)
  const wall=$('#wall')
- wall.getAnimations().forEach(a=>a.cancel())
+ wall.getAnimations().filter(a=>a.transitionProperty!=='translate').forEach(a=>a.cancel())
  tween(wall,[{transform:'scale(1.055)'},{transform:'scale(1)'}],first?1650:1140)
  tween($('.brand img'),[{transform:'scale(.8) rotate(-12deg)'},{transform:'none'}],535,enter)
  if(first){
@@ -180,7 +184,36 @@ function scheduleAuto(start){
  tween(progress,[{transform:'scaleX(0)'},{transform:'scaleX(1)'}],ms,0,'linear')
  autoTimer=setTimeout(()=>{if(autoplay)goto(sibling(1))},ms)
 }
-function initMotion(year){
+function initDepth({backX,backY,bleed}){
+ const wall=$('#wall'),dust=$('#dust')
+ wall.style.setProperty('--bleed',bleed+'px')
+ let frame=0,x=0,y=0
+ const axis=(n,size)=>Math.max(-1,Math.min(1,2*n/size-1))
+ function apply(){
+  frame=0
+  // Individual translate composes with the chapter zoom and gallery blur.
+  const shift=x||y?x*backX+'px '+y*backY+'px':''
+  wall.style.translate=shift
+  dust.style.translate=shift
+ }
+ function center(){
+  cancelAnimationFrame(frame)
+  x=y=0
+  apply()
+ }
+ window.addEventListener('pointermove',event=>{
+  if(!canMove()||document.hidden||modal.open||event.pointerType==='touch')return
+  x=axis(event.clientX,innerWidth)
+  y=axis(event.clientY,innerHeight)
+  if(!frame)frame=requestAnimationFrame(apply)
+ },{passive:true})
+ document.documentElement.addEventListener('pointerleave',center)
+ window.addEventListener('blur',center)
+ document.addEventListener('visibilitychange',center)
+ motionQuery.addEventListener('change',center)
+}
+function initMotion(year,depth){
+ initDepth(depth)
  const field=$('#dust')
  let seed=year;const random=()=>((seed=seed*16807%2147483647)/2147483647)
  for(let i=0;i<38;i++){

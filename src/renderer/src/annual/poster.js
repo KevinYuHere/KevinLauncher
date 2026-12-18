@@ -12,15 +12,22 @@ async function makePoster(data,coverKey,progress=()=>{}){
  const peak=data.peak
  const list=byTime.filter(g=>g.byDay?.[peak]).sort((a,b)=>b.byDay[peak]-a.byDay[peak])
  const images={}
+ const paper='#fcf9ff',sub='#d8d9ed',muted='#b8b9d4',ink='#101129',moon='#c7c0ff',gold='#ffe8b1',aqua='#95e5ed',peach='#ffc4a3',line='#d7ddff35'
+ const coverHeight=860,closingHeight=470,topGap=110,bottomGap=74
+ const rankEnd=2858+(byTime.length-6)*109,drawEnd=8287+(withDraws.length-4)*377
+ const setupEnd=view.joined.length?8754:8648
+ // Anchor each section to its actual heading and last baseline. Its neighbours
+ // can be full chapters or short interludes without changing either margin.
  const sections=[
-  ['calendar',900,960,panorama],['duration',1860,1050+(byTime.length-6)*109,playHours],
-  ['visits',2910,880,playDays],['longest',3790,819+Math.max(0,list.length-2)*77,longestDay],
-  ['rhythm',4609,861,rhythms],['gallery',5470,1030,album],
-  ['draws',6500,1861+(withDraws.length-4)*377,wishes],['setup',8097,745,personalization],
-  ['paths',8842,948,connections],['moments',9790,670,timeCapsule]
+  ['calendar',978,1789,panorama,moon],['duration',1965,rankEnd,playHours,aqua],
+  ['visits',3055,3716,playDays,peach],['longest',3891,4585+Math.max(0,list.length-2)*77,longestDay,gold],
+  ['rhythm',4748,5400,rhythms,aqua],['gallery',5593,6472,album,aqua],
+  ['draws',6628,drawEnd,wishes,gold],['setup',8205,setupEnd,personalization,moon],
+  ['paths',8953,9732,connections,gold],['moments',9918,view.marathon?10420:10344,timeCapsule,moon]
  ]
- if(!on.joined||!on.setup)sections.unshift(['joined',0,426,printJoins])
- const H=900+sum(sections.map(([id,,size])=>on[id]?size:420))+430
+ if(!on.joined||!on.setup)sections.unshift(['joined',100,325,printJoins,moon])
+ const heights=sections.map(([id,first,last])=>on[id]?topGap+last-first+bottomGap:420)
+ const closingY=coverHeight+sum(heights),H=closingY+closingHeight
  const urls=new Set(['launcher.png',...data.games.map(g=>g.id+'.png'),...view.artKeys.map(k=>k+'.jpg'),...view.selected.map(x=>x.name+'.jpg')])
  const blanks=sections.filter(([id])=>!on[id]).map(([id])=>id)
  if(!coverKey)blanks.push('cover')
@@ -36,7 +43,6 @@ async function makePoster(data,coverKey,progress=()=>{}){
  const canvas=document.createElement('canvas');canvas.width=W;canvas.height=H
  const p=canvas.getContext('2d',{alpha:false})
  p.imageSmoothingEnabled=true;p.imageSmoothingQuality='high'
- const paper='#fcf9ff',sub='#d8d9ed',muted='#b8b9d4',ink='#101129',navy='#111129',blue='#3778e5',moon='#c7c0ff',gold='#ffe8b1',aqua='#95e5ed',peach='#ffc4a3',line='#d7ddff35'
  const latin='"Baskerville Old Face",Baskerville,"Times New Roman",serif'
  const serif='"Noto Serif SC","Songti SC","STSong","SimSun",serif'
  const sans='"Segoe UI","Microsoft YaHei",sans-serif'
@@ -77,26 +83,20 @@ async function makePoster(data,coverKey,progress=()=>{}){
   if(!images[file+'.png']){spark(x+size/2,y+size/2,size*.32,moon);return}
   p.save();p.beginPath();p.roundRect(x,y,size,size,size*.237);p.clip();p.drawImage(images[file+'.png'],x,y,size,size);p.restore()
  }
- function photo(key,y,h,focus=.5,offset=.43,context=p){
-  if(!images[key+'.jpg']){glow(C,y+h/2,h*.48,'#615ca456');return}
-  const img=images[key+'.jpg'],scale=Math.max(W/img.width,h/img.height)
-  const sw=W/scale,sh=h/scale
-  context.drawImage(img,(img.width-sw)*focus,(img.height-sh)*offset,sw,sh,0,y,W,h)
- }
- // Keep the continuous night sky behind each photo. Feather its own alpha
- // rather than fading to an opaque strip of a different colour at the join.
+ // Fade each image itself into the shared sky, including both ends of the book.
  const layer=document.createElement('canvas')
  layer.width=W
  const brush=layer.getContext('2d')
- function backdrop(key,base,h,focus,offset,opacity,shadeLeft=false){
-  if(!images[key+'.jpg'])return
+ const feather=[[0,0],[.1,.12],[.31,.9],[.48,1],[.72,.6],[.92,.06],[1,0]]
+ function backdrop(key,base,h,focus,offset,opacity,shadeLeft=false,stops=feather){
+  const img=images[key+'.jpg']
+  if(!img)return
   layer.height=h
-  photo(key,0,h,focus,offset,brush)
+  const scale=Math.max(W/img.width,h/img.height),sw=W/scale,sh=h/scale
+  brush.drawImage(img,(img.width-sw)*focus,(img.height-sh)*offset,sw,sh,0,0,W,h)
   brush.globalCompositeOperation='destination-in'
   const veil=brush.createLinearGradient(0,0,0,h)
-  for(const [stop,alpha] of [[0,0],[.1,.12],[.31,.9],[.48,1],[.72,.6],[.92,.06],[1,0]]){
-   veil.addColorStop(stop,'rgba(0,0,0,'+alpha*opacity+')')
-  }
+  for(const [stop,alpha] of stops)veil.addColorStop(stop,'rgba(0,0,0,'+alpha*opacity+')')
   brush.fillStyle=veil
   brush.fillRect(0,0,W,h)
   if(shadeLeft){
@@ -143,16 +143,19 @@ async function makePoster(data,coverKey,progress=()=>{}){
   }
  }
  box(0,0,W,H,ink)
- glow(0,1690,880,'#5555ac3b');glow(1118,2300,810,'#3778e52a')
- glow(995,4800,870,'#5d519339');glow(8,6540,880,'#60385f68')
- glow(1193,6970,700,'#7d4a233b');glow(35,7950,780,'#3778e537')
- stars(830,H,1010)
+ glow(0,H*.15,880,'#5555ac3b');glow(1118,H*.23,810,'#3778e52a')
+ glow(995,H*.42,870,'#5d519339');glow(8,H*.59,880,'#60385f68')
+ glow(1193,H*.67,700,'#7d4a233b');glow(35,H*.79,780,'#3778e537')
+ glow(1020,closingY-148,805,'#634e9952');glow(225,closingY+158,550,'#5a6fa839')
+ stars(0,H,Math.round(H/10))
  function opening(){
-  if(!coverKey)p.drawImage(images.cover,561,170,613,494)
-  photo(coverKey,0,950,.5)
-  fade(0,0,W,950,[[0,'#0c0b24ec'],[.37,'#19153898'],[.85,'#14142c00']],true)
-  fade(0,0,W,950,[[0,'#0b0a2359'],[.32,'#0e0b2300'],[.57,'#10112948'],[1,ink]])
-  stars(0,880,80)
+  if(!coverKey){
+   glow(770,395,560,'#615ca456')
+   p.drawImage(images.cover,561,170,613,494)
+  }else{
+   backdrop(coverKey,0,coverHeight,.5,.43,1,true,[[0,.68],[.32,1],[.57,.78],[.84,.21],[1,0]])
+
+  }
   mosaic('launcher',L,68,58);label('KevinLauncher',158,111,34,paper,sans,600)
   label('Y E A R    I N    P L A Y',87,310,27,sub,sans,600)
   p.save();p.letterSpacing='-17px';label(String(data.year),71,555,292,paper,latin);p.restore()
@@ -188,7 +191,6 @@ async function makePoster(data,coverKey,progress=()=>{}){
   caption('金色的 '+data.streak+' 天，从 '+md(data.streakStart)+' 一直连到 '+md(data.streakEnd)+'。',1789)
  }
  function playHours(){
-  lineAt(1860)
   heading(2,1965,'陪你最久的游戏','按游戏分别计时')
   label('《'+byTime[0].name+'》占了累计时长的',L-16,2071,40,sub,serif,600)
   label(pct(byTime[0].sec,data.sec),R,2085,111,aqua,latin,400,'right',358)
@@ -201,11 +203,11 @@ async function makePoster(data,coverKey,progress=()=>{}){
    label(compact(g.sec),R,y-6,35,paper,sans,500,'right')
    box(255,y+20,862,7,'#ddd5ff25',4);box(255,y+20,Math.max(7,862*g.sec/byTime[0].sec),7,swatches[i%swatches.length],4)
   }
-  caption('合计 '+compact(data.sec)+'，多款游戏同时运行时分别计入。',2858+(byTime.length-6)*109)
+  caption('合计 '+compact(data.sec)+'，多款游戏同时运行时分别计入。',rankEnd)
  }
- function playDays(){
-  const g=byDays[0],base=2910
-  backdrop(g.art,base,880,.36,.4,.48,true)
+ function playDays(base,height){
+  const g=byDays[0]
+  backdrop(g.art,base,height,.36,.4,.48,true)
   heading(3,3055,'最常见面的游戏','每个圆点代表一天',peach)
   label('《'+g.name+'》',L-15,3163,46,paper,serif,600)
   label(g.days,80,3388,200,paper,latin)
@@ -226,10 +228,9 @@ async function makePoster(data,coverKey,progress=()=>{}){
    label(g.days+' 天',x,3716,33,paper,sans,500,'center')
   }
  }
- function longestDay(){
-  const base=3790,high=list[0].draws
-  backdrop(list[0].art,base,819,.29,.37,.78,true)
-  if(on.visits)divider(3795,gold)
+ function longestDay(base,height){
+  const high=list[0].draws
+  backdrop(list[0].art,base,height,.29,.37,.78,true)
   heading(4,3891,'最长的一天',md(peak)+'  ·  '+dayName(peak),gold)
   duration(data.dayNet[peak],L-4,4098,156,gold)
   list.forEach((g,i)=>{mosaic(g.id,L,4163+i*77,54);label(g.name+'    '+compact(g.byDay[peak]),158,4205+i*77,35)})
@@ -246,7 +247,6 @@ async function makePoster(data,coverKey,progress=()=>{}){
   const hh=data.hours.indexOf(Math.max(...data.hours)),week=Array(7).fill(0)
   for(const d of dates)week[weekOf(d)]+=data.daily[d]
   const wh=week.indexOf(Math.max(...week))
-  if(on.longest)divider(4651,moon)
   heading(5,4748,'什么时候最热闹？','按游戏分别计时',aqua)
   label(pad(hh)+':00 – '+pad(hh+1)+':00',L,4877,65,paper,latin)
   label(weekLabel(wh),775,4874,48,paper,serif,600)
@@ -280,10 +280,8 @@ async function makePoster(data,coverKey,progress=()=>{}){
   spark(w/2-22,h/2+37,12,'#aa8c6f')
   p.restore()
  }
- function album(){
-  const base=5470
-  backdrop(view.selected.at(-1).name,base,1030,.4,.43,.55)
-  if(on.rhythm)divider(5474,aqua)
+ function album(base,height){
+  backdrop(view.selected.at(-1).name,base,height,.4,.43,.55)
   stars(5520,6470,130)
   heading(6,5593,'定格的 '+gallery.total+' 个瞬间','游戏图库选片',aqua)
   if(gallery.peak&&gallery.bytes)label('图库共有 '+(gallery.bytes/1048576).toFixed(1)+' MB，'+md(gallery.peak)+' 这一天有 '+gallery.peakCount+' 张。',L,5689,35,sub)
@@ -293,7 +291,6 @@ async function makePoster(data,coverKey,progress=()=>{}){
   caption('按可读取文件的修改日期统计，可能与实际拍摄日期不同。',6472)
  }
  function wishes(){
-  if(on.gallery)divider(6536,gold)
   heading(7,6628,'还记得那一抽吗？',drawDays?drawDays+' 天有抽卡记录':'本机抽卡记录',gold)
   label('共 '+drawTotal(withDraws)+'。每组从 1 月排到 12 月，金色是抽数最多的月份。',L,6711,33,sub)
   withDraws.forEach((g,i)=>{
@@ -320,12 +317,11 @@ async function makePoster(data,coverKey,progress=()=>{}){
    })
    if(i!==withDraws.length-1)lineAt(y+306)
   })
-  caption('各游戏覆盖期不同。最高稀有度包含角色与物品，按游戏单列。',8287+(withDraws.length-4)*377)
+  caption('各游戏覆盖期不同。最高稀有度包含角色与物品，按游戏单列。',drawEnd)
  }
  function personalization(){
   const gamesWithArt=view.decorated
   const groups=Object.entries(Object.groupBy(view.joined.slice().sort((a,b)=>a.joined.localeCompare(b.joined)),g=>g.joined))
-  lineAt(8097)
   const art=Object.entries(Object.groupBy(gamesWithArt,g=>g.art))
   heading(8,8205,gamesWithArt.length+' 款游戏，'+art.length+' 幅风景','当前壁纸与设置',moon)
   const gap=Math.min(24,160/art.length),w=(R-L-gap*(art.length-1))/art.length
@@ -354,12 +350,11 @@ async function makePoster(data,coverKey,progress=()=>{}){
    for(const g of games){mosaic(g.id,x,8595,67);x+=82}
    x+=74
   }
-  caption((view.joined.length?'图标按加入日期排列。':'')+textureCaption(gamesWithArt).join('，')+'。',8754)
+  caption((view.joined.length?'图标按加入日期排列。':'')+textureCaption(gamesWithArt).join('，')+'。',setupEnd)
  }
  function connections(){
   const {common,combo,crowded,solo,relay}=view
   const [a,b]=(relay||common||combo||crowded[0]).ids.map(get)
-  lineAt(8842)
   heading(9,8953,'常常一起玩的游戏','按同一天的游玩记录统计',gold)
   if(common){
   label(common.days.length+' 天',L,9101,91,paper,serif,600)
@@ -387,9 +382,6 @@ async function makePoster(data,coverKey,progress=()=>{}){
  }
  function timeCapsule(){
   const r=view.reunion,m=view.marathon
-  photo(get((m||r).id).art,9790,690,.61,.36)
-  fade(0,9790,W,690,[[0,ink],[.32,'#10102951'],[.71,'#0d102950'],[1,ink]])
-  fade(0,9790,W,690,[[0,'#101129ec'],[.46,'#1011299e'],[1,'#15103012']],true)
   heading(10,9918,view.momentTitle,'',moon)
   if(r){
   label('隔了 '+r.gap+' 天，又见《'+get(r.id).name+'》。',L,10024,47,paper,serif,600)
@@ -403,13 +395,26 @@ async function makePoster(data,coverKey,progress=()=>{}){
   label(stamp(m.start)+'  —  '+stamp(m.end),L,10344,35,gold)
   caption('按同款游戏相接或重叠的时段合并，可能包含挂机时间。',10420)
  }
+ function endingSky(){
+  const last=view.marathon||view.reunion
+  const key=last?get(last.id).art:null
+  const height=heights.at(-1)
+  // When the cover and the final game share artwork, use a single continuous crop.
+  if(key&&key===coverKey){
+   backdrop(key,closingY-height,height+closingHeight,.62,.4,.68,true,
+    [[0,0],[.12,.35],[.33,1],[.53,.74],[.82,.56],[1,.18]])
+  }else{
+   if(key)backdrop(key,closingY-height,height,.61,.36,.68,true)
+   backdrop(coverKey,closingY-116,closingHeight+116,.65,.54,.42,false,
+    [[0,0],[.2,.08],[.41,.72],[.62,1],[.86,.62],[1,.32]])
+  }
+  glow(C,closingY+231,482,'#7565bd33')
+ }
  function closing(){
-  photo(coverKey,8820,430,.65,.54)
-  fade(0,8820,W,430,[[0,ink],[.53,'#0e102492'],[1,'#0f102bd9']])
-  trail(600,8983,490,101,-.09,.45);stars(8850,9220,93)
-  label(closingLine,600,9013,61,paper,serif,600,'center')
-  mosaic('launcher',367,9120,54)
-  label('KevinLauncher   ·   '+data.year,447,9162,36,sub,sans,600)
+  trail(C,201,490,101,-.09,.53)
+  label(closingLine,C,232,61,paper,serif,600,'center')
+  mosaic('launcher',367,341,54)
+  label('KevinLauncher   ·   '+data.year,447,383,36,sub,sans,600)
  }
  function printJoins(){
   heading(0,100,'加入游戏库','按加入日期排列')
@@ -424,7 +429,7 @@ async function makePoster(data,coverKey,progress=()=>{}){
  function blankPanel(id,i){
   const [kicker,title,why]=blankPages[id]
   const x=i%2?L:500,ax=i%2?711:50
-  lineAt(0);glow(ax+200,199,208,'#7767cd4f')
+  glow(ax+200,199,208,'#7767cd4f')
   p.drawImage(images[id],ax,36,430,347)
   label(kicker,x,96,26,moon,sans,600)
   const lines=title.split('<br>')
@@ -433,16 +438,21 @@ async function makePoster(data,coverKey,progress=()=>{}){
  }
  await progress('正在绘制封面')
  opening()
- let y=900
- for(const [i,[id,origin,height,draw]] of sections.entries()){
+ endingSky()
+ let y=coverHeight
+ for(const [i,[id,first,,draw,tone]] of sections.entries()){
   if(i%3===0)await progress('正在排版 · '+pad(i+1)+' / '+pad(sections.length))
+  const base=first-topGap
+  divider(y,on[id]?tone:moon)
   p.save()
-  if(on[id]){p.translate(0,y-origin);draw();y+=height}
-  else {p.translate(0,y);blankPanel(id,i);y+=420}
+  if(on[id]){p.translate(0,y-base);draw(base,heights[i])}
+  else {p.translate(0,y);blankPanel(id,i)}
   p.restore()
+  y+=heights[i]
  }
  layer.height=0
- p.translate(0,y-8820);closing()
+ divider(closingY,gold)
+ p.translate(0,closingY);closing()
  await progress('正在生成高清 PNG')
  return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('PNG export failed')),'image/png'))
 }

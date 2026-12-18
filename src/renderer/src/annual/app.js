@@ -180,7 +180,7 @@ function openYear(settings){
  button.setAttribute('aria-label','选择报告年份，当前 '+settings.year+' 年')
  $('.opening .year').innerHTML=yearMark(settings.year).replaceAll('halo','opening-halo')
  $('.starlane').innerHTML=star
- initMotion(settings.year)
+ initMotion(settings.year,settings.depth)
 }
 function chooseYear(){
  scheduleAuto(false)
@@ -279,7 +279,7 @@ function audio(){
 let turning=false
 function waitForChapter(){
  const effects=[...stage.getAnimations({subtree:true}),...$('#lens').getAnimations({subtree:true})]
-  .filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)&&a.playState!=='paused')
+  .filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)&&a.playState!=='paused'&&a.transitionProperty!=='translate')
  if(!canMove()||!effects.length)return
  turning=true
  const buttons=document.querySelectorAll('[data-action=next],[data-action=prev],[data-action=again],[data-jump]')

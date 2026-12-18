@@ -30,7 +30,7 @@ app.setPath('sessionData', profile)
 // These functions are executed in the same isolated document as the report.
 async function openingAndPreview() {
   document.documentElement.dataset.motion = 'off'
-  openYear({ year: 2026, currentYear: 2026 })
+  openYear({ year: 2026, currentYear: 2026, depth: { backX: 10, backY: 7, bleed: 12 } })
   await startReport({ year: 2026, firstYear: 2024, games: [], cutoff: '2026-12-31', issues: ['test'] })
   $('#report-year').click()
   const years = Array.from(document.querySelectorAll('[data-year]'), b => Number(b.dataset.year))
@@ -47,8 +47,82 @@ async function openingAndPreview() {
   }
 }
 
-async function measure() {
+// Sample the side margins, outside the chapter rules. A full-width change
+// there indicates an opaque background edge, even on a page with no data.
+async function posterSeams() {
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  function inspect(image) {
+    const w = 48
+    canvas.width = w * 2
+    canvas.height = image.height
+    ctx.drawImage(image, 0, 0, w, image.height, 0, 0, w, image.height)
+    ctx.drawImage(image, image.width - w, 0, w, image.height, w, 0, w, image.height)
+    const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+    const lines = []
+    const stride = 4 * canvas.width
+    for (let y = 1; y < canvas.height; y++) {
+      for (let side = 0; side < 2; side++) {
+        let jumps = 0
+        const start = y * stride + side * w * 4
+        for (let i = start; i < start + w * 4; i += 4) {
+          if ([0, 1, 2].some(k => Math.abs(px[i + k] - px[i + k - stride]) > 3)) jumps++
+        }
+        if (jumps > w * 0.7) lines.push(y)
+      }
+    }
+    return lines
+  }
+  const empty = await createImageBitmap(posterData)
+  const blank = inspect(empty)
+  empty.close()
+  assets.set('fixture.jpg', 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="1200" height="800" fill="#fff6ce"/></svg>'))
+  const photo = await createImageBitmap(await makePoster(D, 'fixture'))
+  const illustrated = inspect(photo)
+  photo.close()
   modal.close()
+  return { blank, illustrated }
+}
+
+async function depthMotion() {
+  if (motionQuery.matches) return null
+  const wall = $('#wall')
+  const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+  document.documentElement.dataset.motion = 'on'
+  wall.src = assets.get('fixture.jpg')
+  wall.hidden = false
+  await wall.decode()
+  const title = stage.querySelector('h1')
+  const initial = title.getBoundingClientRect()
+  const samples = []
+  for (const edge of [1, 0]) {
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse',
+      clientX: edge * innerWidth, clientY: edge * innerHeight }))
+    await frame()
+    for (const animation of wall.getAnimations()) animation.finish()
+    const { left, top, bottom, right } = wall.getBoundingClientRect()
+    const current = title.getBoundingClientRect()
+    const copy = freezeBackdrop()
+    const frozen = copy.querySelector('img').getBoundingClientRect()
+    samples.push({
+      shift: getComputedStyle(wall).translate,
+      covers: left <= 0 && top <= 0 && bottom >= innerHeight && right >= innerWidth,
+      still: current.left === initial.left && current.top === initial.top,
+      matches: Math.abs(left - frozen.left) < 1 && Math.abs(top - frozen.top) < 1
+    })
+    copy.remove()
+  }
+  document.documentElement.dispatchEvent(new PointerEvent('pointerleave'))
+  await frame()
+  for (const animation of wall.getAnimations()) animation.finish()
+  const centered = getComputedStyle(wall).translate === 'none'
+  wall.hidden = true
+  document.documentElement.dataset.motion = 'off'
+  return { samples, centered }
+}
+
+async function measure() {
   await new Promise(requestAnimationFrame)
   const over = el => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]
   const results = []
@@ -122,6 +196,12 @@ async function verify() {
   assert.deepEqual(await run(openingAndPreview), {
     selected: '2026', years: [2026, 2025, 2024], waiting: true, note: '', selection: 'none', image: 1200, save: true
   })
+  assert.deepEqual(await run(posterSeams), { blank: [], illustrated: [] })
+  const depth = await run(depthMotion)
+  if (depth) {
+    assert.deepEqual(depth.samples.map(sample => sample.shift), ['10px 7px', '-10px -7px'])
+    assert.ok(depth.centered && depth.samples.every(s => s.covers && s.still && s.matches), JSON.stringify(depth))
+  }
   let cases = 0
   for (const [width, height] of [[900, 600], [1120, 680], [1280, 720], [1600, 768], [1920, 865], [2560, 861], [1366, 621], [1920, 692], [1440, 900], [1920, 650], [1920, 1080]]) {
     win.setContentSize(width, height)
@@ -139,7 +219,7 @@ async function verify() {
     const { edge, opacity, visible, clip, cleared } = motion[0]
     assert.ok(edge > 0 && opacity === '0' && visible && clip === 'none' && cleared, JSON.stringify(motion))
   }
-  console.log(JSON.stringify({ cases, motion, preview: 'ok' }))
+  console.log(JSON.stringify({ cases, motion, depth, preview: 'ok', seams: 'ok' }))
   win.destroy()
 }
 
