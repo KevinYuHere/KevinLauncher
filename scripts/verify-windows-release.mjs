@@ -197,6 +197,7 @@ function assertLightUpdatePolicy(files, version, label, critical) {
   const policy = JSON.parse(files['theme-policy.json'].toString('utf8'))
   assert.equal(policy.version, version, label + '的发布策略必须属于 ' + version)
   assert.equal(policy.critical, true, label + '的发布策略必须标记 critical=true')
+  if (version === '3.1.6') assert.equal(policy.intro?.action, 'annualReport', label + '缺少年度游戏报告邀请')
 }
 
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
@@ -1181,17 +1182,26 @@ async function checkProfile(data, fixture, history) {
   assert.deepEqual(JSON.parse(await readFile(join(data, 'playtime.json'), 'utf8')), history)
 }
 
-async function seedProfile(target, data, version, { expectNoIntro = false } = {}) {
+// Only the annual invitation is eligible without an upgrade receipt.
+async function verifyFreshIntro(ui, data, version, intro, restarted) {
+  if (!intro) return
+  if (intro.action === 'annualReport') {
+    if (restarted) await assertFeatureIntroConsumed(ui, data, version, '全新安装')
+    else await captureFeatureIntro(ui, data, version, intro, '全新安装首次启动')
+    return
+  }
+  await assertNoFeatureIntro(ui, restarted ? '全新安装重新启动' : '全新安装首次启动')
+  assert.equal(await featureIntroApplied(data, version), false, '全新安装不应记录仅升级时显示的介绍')
+}
+
+async function seedProfile(target, data, version, { freshIntro } = {}) {
   const entry = join(target, windowsLayout.entry)
   const ui = live && legacyLiveSource ? await launchLiveLegacy(entry) : await launchVerifiedLegacy({}, entry)
   assert.equal(await ui.run('window.api.appVersion()'), version)
   assert.deepEqual(await ui.run('window.api.listApps()'), [])
   const fixture = await ui.run('window.api.addApp({ name: "Windows 验收夹具", launchMethods: [] })')
   assert.equal(typeof fixture.id, 'string')
-  if (expectNoIntro) {
-    await assertNoFeatureIntro(ui, '全新安装首次启动')
-    assert.equal(await featureIntroApplied(data, version), false, '全新安装首次启动不应记录功能介绍')
-  }
+  await verifyFreshIntro(ui, data, version, freshIntro, false)
   await ui.close()
   const end = new Date()
   const history = { version: 1, sessions: [{
@@ -1361,7 +1371,7 @@ function freshHudSettings(app) {
 }
 
 async function startInstalled(target, version, fixture, {
-  savedSession, data, intro, migration, expectNoIntro = false
+  savedSession, data, intro, migration, freshIntro
 } = {}) {
   windowsExecutable.assertExecutionLevel(join(target, windowsLayout.entry), 'requireAdministrator')
   windowsExecutable.assertExecutionLevel(join(target, windowsLayout.runtime), 'asInvoker')
@@ -1418,10 +1428,7 @@ async function startInstalled(target, version, fixture, {
       migration: migrationProof
     }
   }
-  if (expectNoIntro) {
-    await assertNoFeatureIntro(ui, '全新安装启动')
-    assert.equal(await featureIntroApplied(data, version), false, '全新安装启动不应记录功能介绍')
-  }
+  await verifyFreshIntro(ui, data, version, freshIntro, true)
   await ui.close()
   return { featureIntro, migration: migrationProof }
 }
@@ -1654,21 +1661,17 @@ async function verifyFreshBeta() {
   const { target, selections } = await install(installer, 'fresh', source.version)
   const data = sandboxData('fresh')
   console.log('Installed the selected Beta paths: ' + JSON.stringify({ ...selections, program: target, data }))
-  // A fresh install has no upgrade proof, so a bundled introduction must not appear.
-  const intro = await installedFeatureIntro(target, source.version)
-  const { fixture, history } = await seedProfile(target, data, source.version, {
-    expectNoIntro: Boolean(intro)
-  })
-  await startInstalled(target, source.version, fixture)
-  if (intro) assert.equal(await featureIntroApplied(data, source.version), false,
-    '全新安装启动不应记录功能介绍')
+  const freshIntro = await installedFeatureIntro(target, source.version)
+  const { fixture, history } = await seedProfile(target, data, source.version, { freshIntro })
+  await startInstalled(target, source.version, fixture, { data, freshIntro })
   await comparePayload(target)
   const integration = await verifyBetaIntegration(target, data, selections)
   console.log('Installed Windows Beta integration: ' + JSON.stringify(integration))
   await uninstallFresh(target, data, fixture, history)
   const proof = {
     ...integration, installedPayloadMatched: true, uninstalledWithDataPreserved: true,
-    ...(intro ? { featureIntroAbsentOnFreshInstall: true } : {})
+    ...(freshIntro?.action === 'annualReport' ? { featureIntroOnce: true }
+      : freshIntro ? { featureIntroAbsentOnFreshInstall: true } : {})
   }
   console.log('Fresh Windows Beta verification: ' + JSON.stringify(proof))
   return proof
@@ -2382,13 +2385,8 @@ try {
       const freshData = sandboxData('fresh')
       const freshIntro = await installedFeatureIntro(fresh, source.version)
       const { fixture: freshFixture, history: freshHistory } =
-        await seedProfile(fresh, freshData, source.version, { expectNoIntro: Boolean(freshIntro) })
-      await startInstalled(fresh, source.version, freshFixture, {
-        data: freshData,
-        expectNoIntro: Boolean(freshIntro)
-      })
-      if (freshIntro) assert.equal(await featureIntroApplied(freshData, source.version), false,
-        '全新安装启动不应记录功能介绍')
+        await seedProfile(fresh, freshData, source.version, { freshIntro })
+      await startInstalled(fresh, source.version, freshFixture, { data: freshData, freshIntro })
       await comparePayload(fresh)
       console.log('Verified fresh install, startup and byte-for-byte app payload')
       await uninstallFresh(fresh, freshData, freshFixture, freshHistory)

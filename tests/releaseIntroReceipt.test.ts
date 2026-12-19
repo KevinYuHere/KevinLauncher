@@ -78,8 +78,8 @@ beforeEach(async () => {
 })
 
 describe('annual report invitation', () => {
-  const current = '3.1.6-beta.6'
-  const versions = ['3.1.6-beta.2','3.1.6-beta.3','3.1.6-beta.4','3.1.6-beta.5',current]
+  const current = '3.1.6'
+  const versions = ['3.1.6-beta.2','3.1.6-beta.3','3.1.6-beta.4','3.1.6-beta.5','3.1.6-beta.6',current]
   it.each([true,false].flatMap(upgraded => versions.map(version => ({upgraded,version}))))(
     'offers the report once on $version with upgrade proof $upgraded', async ({upgraded,version}) => {
     const invitation = JSON.parse(readFileSync('resources/release-policies/'+version+'.json','utf8'))

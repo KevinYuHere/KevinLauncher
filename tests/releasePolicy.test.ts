@@ -30,14 +30,25 @@ afterEach(async () => {
 
 it.each([
   ['3.1.4', '3.1.4-beta.3'],
-  ['3.1.5', '3.1.5-beta.5'],
-  ['3.1.6', '3.1.6-beta.1']
+  ['3.1.5', '3.1.5-beta.5']
 ])('marks %s itself critical without a new intro, theme change or Beta policy', async (version, beta) => {
   const selected = await selectReleasePolicy(root, version)
   expect(selected).toMatchObject({ kind: 'exact', critical: true })
   expect(selected?.policy).toEqual({ version, critical: true })
   expect(normalizeReleaseUpgradePolicy(selected?.policy)).toBeNull()
   expect(await selectReleasePolicy(root, beta)).toBeNull()
+})
+
+it('marks 3.1.6 critical and carries the same one-time annual invitation as the preview builds', async () => {
+  const selected = await selectReleasePolicy(root, '3.1.6')
+  const preview = await selectReleasePolicy(root, '3.1.6-beta.6')
+  expect(selected).toMatchObject({ kind: 'exact', critical: true, policy: { version: '3.1.6', critical: true } })
+  const policy = normalizeReleaseUpgradePolicy(selected?.policy)
+  const intro = normalizeReleaseUpgradePolicy(preview?.policy)?.intro
+  expect(intro?.action).toBe('annualReport')
+  expect(policy?.theme).toBeNull()
+  expect(policy?.intro).toEqual({ ...intro, alsoShownIn: [...(intro?.alsoShownIn ?? []), '3.1.6-beta.6'] })
+  expect(await selectReleasePolicy(root, '3.1.6-beta.1')).toBeNull()
 })
 
 describe('stable 3.1.0 release policy', () => {

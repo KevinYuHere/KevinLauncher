@@ -139,6 +139,9 @@ test('3.1.x stable acceptance pins each published predecessor and its critical p
     checkPolicy(files(await readCandidate('release-policies')), candidate, candidate + ' 应用包', true)
   }
   expect(() => checkPolicy(
+    files({ version: '3.1.6', critical: true }), '3.1.6', '3.1.6 应用包', true
+  )).toThrow('年度游戏报告邀请')
+  expect(() => checkPolicy(
     files({ version: '3.1.3', critical: true }), '3.1.3', '3.1.3 应用包', true
   )).not.toThrow()
   for (const invalid of [
@@ -150,6 +153,21 @@ test('3.1.x stable acceptance pins each published predecessor and its critical p
   }
   // The retained 3.1.1 path is non-critical and needs no release policy marker.
   expect(() => checkPolicy({}, '3.1.1', '3.1.1 应用包', false)).not.toThrow()
+})
+
+test('fresh Windows acceptance checks the annual invitation once and excludes upgrade-only introductions', async () => {
+  const source = await readVerifier()
+  const calls: string[] = []
+  const verify = new Function('assert', 'captureFeatureIntro', 'assertFeatureIntroConsumed', 'assertNoFeatureIntro',
+    'featureIntroApplied', 'return (async ' + extractFunction(source, 'verifyFreshIntro') + ')')(
+    assert, () => calls.push('shown'), () => calls.push('consumed'), () => calls.push('absent'), () => false
+  )
+  for (const intro of [null, { title: 'upgrade' }, { action: 'annualReport' }]) {
+    for (const restarted of [false, true]) await verify({}, 'data', '3.1.6', intro, restarted)
+  }
+  expect(calls).toEqual(['absent', 'absent', 'shown', 'consumed'])
+  expect(source).toContain('await verifyFreshIntro(ui, data, version, freshIntro, false)')
+  expect(source).toContain('await verifyFreshIntro(ui, data, version, freshIntro, true)')
 })
 
 test('3.1.2 gate reads the parsed candidate and compares published with installed resources', async () => {
