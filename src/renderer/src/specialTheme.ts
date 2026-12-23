@@ -1,7 +1,7 @@
 import {
   SPECIAL_AREAS,
   resolveAreaTheme,
-  specialThemeDefinition,
+  type SpecialThemeDefinition,
   type ThemeAssignments
 } from '@shared/specialTheme'
 import type { SpecialThemeId } from '@shared/types'
@@ -14,7 +14,7 @@ const TOKEN_PROPERTIES = new Set<string>()
  * decides what each area looks like, so adding a theme or an area never needs a
  * component change.
  */
-export function applySpecialTheme(assignments: ThemeAssignments | undefined): void {
+export function applySpecialTheme(assignments: ThemeAssignments | undefined, definitions: SpecialThemeDefinition[] = []): void {
   const root = document.documentElement
   const active = new Set<SpecialThemeId>()
   for (const area of SPECIAL_AREAS) {
@@ -40,14 +40,16 @@ export function applySpecialTheme(assignments: ThemeAssignments | undefined): vo
   const motionKeys = ['jelly', 'dialogIn', 'dialogOut', 'popupIn', 'popupOut', 'page', 'toast']
   for (const key of motionKeys) delete root.dataset[`motion${key[0].toUpperCase()}${key.slice(1)}`]
 
-  const definition = ids
-    .map((id) => specialThemeDefinition(id))
-    .find((theme) => theme.id !== 'default')
-  if (!definition) return
-  for (const [property, value] of Object.entries(definition.tokens)) {
-    root.style.setProperty(property, value)
-    TOKEN_PROPERTIES.add(property)
+  const definition = definitions.find(theme => active.has(theme.id))
+  // A classic click or launch work can run over any theme. Its drawing tokens
+  // must be available even if none of the page areas uses its theme.
+  for (const theme of definitions) {
+    for (const [property, value] of Object.entries(theme.tokens)) {
+      root.style.setProperty(property, value)
+      TOKEN_PROPERTIES.add(property)
+    }
   }
+  if (!definition) return
   for (const [key, value] of Object.entries(definition.motion)) {
     root.dataset[`motion${key[0].toUpperCase()}${key.slice(1)}`] = value
   }

@@ -1,0 +1,8 @@
+{
+  "name": "星港漫游",
+  "uninstallNames": ["星港漫游"],
+  "markers": ["Starport_Data"],
+  "launchExecutable": "StarportLauncher.exe",
+  "monitorExecutable": "Bin/Starport.exe",
+  "screenshotDirectory": "Screenshots"
+}

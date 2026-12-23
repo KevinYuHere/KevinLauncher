@@ -1,0 +1,7 @@
+{
+  "targets": {
+    "launchButton": { "shape": "crystal", "cut": 6, "rim": 1 },
+    "cards": { "shape": "native", "radius": 12, "cut": 4 },
+    "titlebar": { "shape": "native", "rim": 1 }
+  }
+}

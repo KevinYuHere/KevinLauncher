@@ -1,18 +1,22 @@
 import { promises as fs, createReadStream, createWriteStream } from 'fs'
 import { pipeline } from 'stream/promises'
-import { gamePath, retryHoYo } from './hoyoFiles'
+import { gamePath, requirePlainGamePath, retryHoYo } from './hoyoFiles'
 import { join, dirname } from 'path'
-import { execFile } from 'child_process'
-import { promisify } from 'util'
 import { fields } from './sophonProto'
 import type { HardLinkService } from '../services/hardLinkService'
 import { forEachResource, resourceProgress } from './hoyoSchedule'
 import { cacheHoYoResource } from './hoyoResourceCache'
+import { removeGameFile, removeOutdatedFiles } from './hoyoCleanup'
 import { md5File } from '../services/hash'
+import { allowGameFileWrite } from '../services/writableGameFile'
+import { stagedWrites } from '../services/diskSpace'
+import { runTaskProcess } from '../services/taskProcess'
+import { sophonTemporaryFile, temporaryGameFile } from './hoyoTemp'
+import { hpatchzArgs } from './hoyoPatchArgs'
 import { downloadGameFile, downloadManifest, getHoYoMetadata, hoyoFetch } from './hoyoNetwork'
 
-const exec = promisify(execFile)
 const CHUNK_API = 'https://downloader-api.mihoyo.com/downloader/sophon_chunk/api'
+const LDIFF = 'ldiff'
 
 export class PatchBuildNotFound extends Error {}
 
@@ -70,7 +74,7 @@ export async function getPatchBuild(branch: {
   const url =
     `${CHUNK_API}/getPatchBuild?branch=${encodeURIComponent(branch.branch)}` +
     `&package_id=${encodeURIComponent(branch.packageId)}&password=${encodeURIComponent(branch.password)}`
-  return getHoYoMetadata(`GameSophonPatchBuild_${branch.packageId}`,
+  return getHoYoMetadata(`GameSophonPatchBuild_${JSON.stringify([branch.packageId, branch.branch])}`,
     async token => parsePatchBuild(await hoyoFetch(url, { signal: token, method: 'POST' })), signal)
 }
 
@@ -117,8 +121,6 @@ async function parsePatchBuild(res: Response): Promise<PatchBuild> {
     }))
   }
 }
-
-
 
 const str = (b: Uint8Array): string => Buffer.from(b).toString('utf8')
 
@@ -198,12 +200,54 @@ function parsePatchProto(buf: Uint8Array): PatchProto {
   return proto
 }
 
-async function fileMatches(path: string, size: number, md5: string): Promise<boolean> {
+/**
+ * Resource names come from remote manifests. Turn them into one strict form
+ * before any path comparison and keep the original case for actual I/O:
+ * forward slashes, no empty/`.`/`..` segments, and Windows-equivalent keys.
+ */
+function resourceSegments(name: string): string[] {
+  if (typeof name !== 'string' || !name || name.includes('\0') || name.includes(':') || /^[\\/]/.test(name)) {
+    throw new Error('无效的游戏资源路径')
+  }
+  const segments: string[] = []
+  for (const part of name.replaceAll('\\', '/').split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..' || /[<>:"|?*\u0000-\u001f]/.test(part) || /[. ]$/.test(part) ||
+        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)) {
+      throw new Error('无效的游戏资源路径')
+    }
+    segments.push(part)
+  }
+  if (!segments.length) throw new Error('无效的游戏资源路径')
+  return segments
+}
+
+function resourcePath(name: string): string {
+  return resourceSegments(name).join('/')
+}
+
+/** Windows paths are case-insensitive and accept either separator. */
+function resourceKey(name: string): string {
+  return resourceSegments(name).map(part => part.toLowerCase()).join('/')
+}
+
+function blobPath(dir: string, name: string): string {
+  return gamePath(join(dir, LDIFF), resourcePath(name))
+}
+
+function slicePath(dir: string, name: string, offset: number): string {
+  return gamePath(join(dir, LDIFF), resourcePath(name + '_' + offset))
+}
+
+async function fileMatches(path: string, size: number, md5: string, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted()
   try {
     const stat = await fs.stat(path)
-    if (stat.size !== size) return false
-    if (!md5) return true
-    return (await md5File(path)) === md5.toLowerCase()
+    if (!stat.isFile() || stat.size !== size) return false
+    if (!md5) return false
+    const actual = await md5File(path, signal, size)
+    signal?.throwIfAborted()
+    return actual === md5.toLowerCase()
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
     throw error
@@ -211,10 +255,179 @@ async function fileMatches(path: string, size: number, md5: string): Promise<boo
 }
 
 
-
 interface PatchTask { category: PatchCategory; asset: PatchAsset; chunk: PatchChunk; mode: number }
 
-export async function collectPatchFiles(build: PatchBuild, version: string, blacklist: string[], signal: AbortSignal) {
+interface PatchGroup {
+  name: string
+  size: number
+  md5: string
+  category: PatchCategory
+  tasks: PatchTask[]
+}
+
+function groupPatchTasks(tasks: readonly PatchTask[]): { groups: PatchGroup[]; byTask: Map<PatchTask, PatchGroup> } {
+  const groups = new Map<string, PatchGroup>()
+  const byTask = new Map<PatchTask, PatchGroup>()
+  for (const task of tasks) {
+    const { asset, chunk } = task
+    if (typeof asset.assetName !== 'string' || typeof asset.md5 !== 'string' ||
+        !Number.isSafeInteger(asset.size) || asset.size < 0 ||
+        typeof chunk.patchName !== 'string' || typeof chunk.patchFileMd5 !== 'string' ||
+        !Number.isSafeInteger(chunk.patchFileSize) || chunk.patchFileSize < 0 ||
+        !Number.isSafeInteger(chunk.patchOffset) || chunk.patchOffset < 0 ||
+        !Number.isSafeInteger(chunk.patchLength) || chunk.patchLength < 0 ||
+        !Number.isSafeInteger(chunk.patchOffset + chunk.patchLength) ||
+        chunk.patchOffset + chunk.patchLength > chunk.patchFileSize) {
+      throw new Error('无效的补丁范围')
+    }
+    resourceKey(asset.assetName)
+    resourceKey(chunk.patchName)
+    if (chunk.originalFileName) resourceKey(chunk.originalFileName)
+    const key = resourceKey(chunk.patchName)
+    let group = groups.get(key)
+    if (!group) {
+      group = { name: chunk.patchName, size: chunk.patchFileSize, md5: chunk.patchFileMd5, category: task.category, tasks: [] }
+      groups.set(key, group)
+    } else if (group.size !== chunk.patchFileSize ||
+      group.md5.toLowerCase() !== chunk.patchFileMd5.toLowerCase()) {
+      throw new Error('补丁文件元数据不一致')
+    }
+    group.tasks.push(task)
+    byTask.set(task, group)
+  }
+  for (const group of groups.values()) {
+    const ranges = new Map<number, number>()
+    for (const { chunk } of group.tasks) {
+      const length = ranges.get(chunk.patchOffset)
+      if (length !== undefined && length !== chunk.patchLength) throw new Error('补丁文件范围不一致')
+      ranges.set(chunk.patchOffset, chunk.patchLength)
+    }
+  }
+  return { groups: [...groups.values()], byTask }
+}
+
+/**
+ * A normalized target must not be written by two tasks. Case-only variants are
+ * the same Windows file, so identical metadata is deduplicated and different
+ * content is rejected instead of letting task order decide the winner.
+ */
+function uniquePatchTasks(tasks: readonly PatchTask[]): PatchTask[] {
+  const byTarget = new Map<string, PatchTask>()
+  const result: PatchTask[] = []
+  for (const task of tasks) {
+    if (typeof task.asset.assetName !== 'string' || typeof task.asset.md5 !== 'string' ||
+        !Number.isSafeInteger(task.asset.size) || task.asset.size < 0) {
+      throw new Error('无效的补丁范围')
+    }
+    const key = resourceKey(task.asset.assetName)
+    const previous = byTarget.get(key)
+    if (previous) {
+      if (previous.asset.size !== task.asset.size ||
+          previous.asset.md5.toLowerCase() !== task.asset.md5.toLowerCase()) {
+        throw new Error('补丁目标元数据不一致')
+      }
+      continue
+    }
+    byTarget.set(key, task)
+    result.push(task)
+  }
+  return result
+}
+
+
+function checkedWork(work: string | undefined): string | undefined {
+  if (work !== undefined && !/^[a-f0-9]{64}$/.test(work)) throw new Error('游戏更新工作目录无效')
+  return work
+}
+
+
+async function legacyPrefixLength(dir: string, group: PatchGroup, chunk: PatchChunk,
+  signal: AbortSignal
+): Promise<number> {
+  signal.throwIfAborted()
+  const path = slicePath(dir, group.name, chunk.patchOffset)
+  const info = await fs.lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  // Public legacy files can seed a partial transfer, but have no authenticated digest.
+  if (!info?.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size >= chunk.patchLength) return 0
+  await requirePlainGamePath(dir, path)
+  return info.size
+}
+
+
+/** Hash each relevant file at most once per plan, but never cache cancellations or failures. */
+class PatchVerifier {
+  private readonly targets = new Map<string, Promise<boolean>>()
+  private readonly sources = new Map<string, Promise<boolean>>()
+  private readonly blobs = new Map<string, Promise<boolean>>()
+
+  constructor(private readonly dir: string, private readonly signal: AbortSignal) {}
+
+  private once<T>(values: Map<string, Promise<T>>, key: string, work: () => Promise<T>): Promise<T> {
+    const existing = values.get(key)
+    if (existing) return existing
+    const pending = work()
+    values.set(key, pending)
+    void pending.catch(() => {
+      if (values.get(key) === pending) values.delete(key)
+    })
+    return pending
+  }
+
+  target(task: PatchTask): Promise<boolean> {
+    const { asset } = task
+    if (!asset.md5) return Promise.resolve(false)
+    const key = resourceKey(asset.assetName) + '\0' + asset.size + '\0' + asset.md5.toLowerCase()
+    return this.once(this.targets, key, async () => {
+      this.signal.throwIfAborted()
+      const path = gamePath(this.dir, resourcePath(asset.assetName))
+      await requirePlainGamePath(this.dir, path)
+      return fileMatches(path, asset.size, asset.md5, this.signal)
+    })
+  }
+
+  source(task: PatchTask): Promise<boolean> {
+    const { chunk } = task
+    if (!chunk.originalFileName || !chunk.originalFileMd5) return Promise.resolve(false)
+    const key = resourceKey(chunk.originalFileName) + '\0' + chunk.originalFileLength + '\0' + chunk.originalFileMd5.toLowerCase()
+    return this.once(this.sources, key, async () => {
+      this.signal.throwIfAborted()
+      const path = gamePath(this.dir, resourcePath(chunk.originalFileName))
+      await requirePlainGamePath(this.dir, path)
+      return fileMatches(path, chunk.originalFileLength, chunk.originalFileMd5, this.signal)
+    })
+  }
+
+  blob(group: PatchGroup): Promise<boolean> {
+    if (!group.md5) return Promise.resolve(false)
+    const key = resourceKey(group.name) + '\0' + group.size + '\0' + group.md5.toLowerCase()
+    return this.once(this.blobs, key, async () => {
+      this.signal.throwIfAborted()
+      const path = blobPath(this.dir, group.name)
+      await requirePlainGamePath(this.dir, path)
+      return fileMatches(path, group.size, group.md5, this.signal)
+    })
+  }
+
+}
+
+async function targetNeeded(verifier: PatchVerifier, task: PatchTask): Promise<boolean> {
+  return !(await verifier.target(task))
+}
+
+async function sourceReady(verifier: PatchVerifier, task: PatchTask): Promise<boolean> {
+  if (!task.chunk.originalFileName) return true
+  return verifier.source(task)
+}
+
+function rangeKey(name: string, offset: number, length: number): string {
+  return resourceKey(name) + '\0' + offset + '\0' + length
+}
+
+export async function collectPatchFiles(build: PatchBuild, version: string, blacklist: string[], signal: AbortSignal,
+  onManifest?: () => void) {
   const tasks: PatchTask[] = []
   const deletes: string[] = []
   await forEachResource(build.categories, signal, async (category, token) => {
@@ -234,90 +447,235 @@ export async function collectPatchFiles(build: PatchBuild, version: string, blac
     }
     const removed = manifest.unusedAssets.find(item => item.versionTag === version)
     for (const file of removed?.files ?? []) deletes.push(file.fileName)
+    onManifest?.()
   }, false)
   return { tasks, deletes }
 }
 
-async function patchSlice(dir: string, task: PatchTask, signal: AbortSignal, onProgress: (bytes: number) => void): Promise<string> {
-  const { chunk, category } = task
-  const blob = gamePath(dir, chunk.patchName)
-  const slice = blob + '_' + chunk.patchOffset
-  const end = chunk.patchOffset + chunk.patchLength - 1
-  await fs.mkdir(dirname(blob), { recursive: true })
-  if (await fileMatches(blob, chunk.patchFileSize, chunk.patchFileMd5)) {
-    await fs.rm(slice, { force: true })
-    if (chunk.patchLength === 0) await fs.writeFile(slice, '')
-    else await pipeline(createReadStream(blob, { start: chunk.patchOffset, end }), createWriteStream(slice), { signal })
-    return slice
+export interface PatchEstimateOptions {
+  /** Also look for resumable files created by 3.1.5 in this job's workspace. */
+  work?: string
+  /** Exact remaining bytes from the target CHUNK manifest for targets whose base cannot be patched. */
+  repair?: (targets: readonly string[], signal: AbortSignal) => Promise<number>
+  /** Reports targets that only the final CHUNK verification can estimate and repair. */
+  onNeedsVerification?: (targets: readonly string[]) => void
+}
+
+async function trustedTemporaryPrefix(dir: string, work: string, group: PatchGroup,
+  signal: AbortSignal
+): Promise<number> {
+  try {
+    const path = await sophonTemporaryFile(dir, work, 'cache-downloads', blobPath(dir, group.name))
+    signal.throwIfAborted()
+    const info = await fs.lstat(path)
+    if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > group.size) return 0
+    await requirePlainGamePath(dir, path)
+    if (info.size === group.size) {
+      if (!group.md5) return 0
+      return (await md5File(path, signal)).toLowerCase() === group.md5.toLowerCase() ? info.size : 0
+    }
+    return info.size
+  } catch (error) {
+    signal.throwIfAborted()
+    // An unreadable or unusual temporary file is not a trusted prefix. Count
+    // the whole resource instead of failing the estimate or the disk check.
+    return 0
   }
-  const url = category.diffUrlPrefix + '/' + chunk.patchName + category.diffSuffix
-  await downloadGameFile({ url, path: slice, size: chunk.patchLength, offset: chunk.patchOffset, signal, onProgress })
-  return slice
+}
+
+/**
+ * Estimate the bytes this patch would transfer, without writing anything to the
+ * game directory. Predownload needs one whole diff file per unique blob.
+ * A normal update needs just the ranges for missing targets, reusing complete
+ * ldiff files and the corresponding range prefixes.
+ *
+ * A target whose base no longer verifies cannot be produced by its patch. It is
+ * reported for final CHUNK verification instead of being counted as free: the
+ * caller may supply the exact target-chunk estimate, or the conservative target
+ * size is used so a damaged install never looks like a zero-byte update.
+ */
+export async function estimatePatchTransfer(build: PatchBuild, version: string, dir: string,
+  blacklist: string[], predownload: boolean, signal: AbortSignal,
+  options?: string | PatchEstimateOptions): Promise<number> {
+  const settings: PatchEstimateOptions = typeof options === 'string' ? { work: options } : options ?? {}
+  const work = checkedWork(settings.work)
+  signal.throwIfAborted()
+  const { tasks: collected } = await collectPatchFiles(build, version, blacklist, signal)
+  const tasks = uniquePatchTasks(collected)
+  const { groups } = groupPatchTasks(tasks)
+  const verifier = new PatchVerifier(dir, signal)
+  let bytes = 0
+  const repairs = new Map<string, PatchTask>()
+  for (const group of groups) {
+    signal.throwIfAborted()
+    if (predownload) {
+      if (!await verifier.blob(group)) {
+        bytes += group.size - (work ? await trustedTemporaryPrefix(dir, work, group, signal) : 0)
+      }
+      continue
+    }
+    const ranges = new Map<string, PatchChunk>()
+    for (const task of group.tasks) {
+      signal.throwIfAborted()
+      if (!await targetNeeded(verifier, task)) continue
+      if (!await sourceReady(verifier, task)) {
+        repairs.set(resourceKey(task.asset.assetName), task)
+        continue
+      }
+      const { patchOffset, patchLength } = task.chunk
+      ranges.set(rangeKey(group.name, patchOffset, patchLength), task.chunk)
+    }
+    if (!ranges.size || await verifier.blob(group)) continue
+    for (const chunk of ranges.values()) {
+      signal.throwIfAborted()
+      bytes += chunk.patchLength - await legacyPrefixLength(dir, group, chunk, signal)
+    }
+  }
+  if (repairs.size) {
+    const targets = [...repairs.values()].map(task => task.asset.assetName)
+    settings.onNeedsVerification?.(targets)
+    if (settings.repair) {
+      const exact = await settings.repair(targets, signal)
+      if (!Number.isFinite(exact) || exact < 0) throw new Error('无法统计待修复资产的剩余大小')
+      bytes += exact
+    } else {
+      // Exact compressed chunks require the target build manifest. Until the
+      // caller supplies it, never claim these targets need no traffic.
+      for (const task of repairs.values()) bytes += Math.max(1, task.asset.size, task.chunk.patchLength)
+    }
+  }
+  signal.throwIfAborted()
+  return bytes
+}
+
+interface PatchApplyContext {
+  dir: string
+  work?: string
+  withSpace: ReturnType<typeof stagedWrites>
+  links?: HardLinkService
+  hpatchz: string
+  group: PatchGroup
+  task: PatchTask
+  signal: AbortSignal
+  count: (bytes: number) => void
+}
+
+/** A complete archive supplies just the range consumed by the native patcher. */
+async function extractRange(blob: string, output: string, chunk: PatchChunk, signal: AbortSignal): Promise<void> {
+  if (!chunk.patchLength) {
+    await fs.writeFile(output, '', { flag: 'wx' })
+    return
+  }
+  await pipeline(
+    createReadStream(blob, { start: chunk.patchOffset, end: chunk.patchOffset + chunk.patchLength - 1 }),
+    createWriteStream(output, { flags: 'wx' }), { signal })
+}
+
+async function applyPatchTask({ dir, work, links, hpatchz, group, task, signal, count, withSpace }: PatchApplyContext): Promise<void> {
+  const { asset, chunk } = task
+  const target = gamePath(dir, resourcePath(asset.assetName))
+  const source = chunk.originalFileName ? gamePath(dir, resourcePath(chunk.originalFileName)) : undefined
+  const separate = source && source.toLowerCase() !== target.toLowerCase()
+  await requirePlainGamePath(dir, target)
+  if (links && await links.tryLink(target, asset.size, asset.md5, signal)) {
+    if (separate) await removeGameFile(dir, source, links)
+    return
+  }
+  if (await fileMatches(target, asset.size, asset.md5, signal)) {
+    void links?.insert(target, asset.size, asset.md5)
+    return
+  }
+  if (source) {
+    await requirePlainGamePath(dir, source)
+    if (!await fileMatches(source, chunk.originalFileLength, chunk.originalFileMd5, signal)) {
+      if (separate) await removeGameFile(dir, source, links)
+      return
+    }
+  }
+
+  const blob = blobPath(dir, group.name)
+  await requirePlainGamePath(dir, blob)
+  const cached = await fileMatches(blob, group.size, group.md5, signal)
+  const tmp = target + '.tmp'
+  const raw = !source && (task.mode === 0 || task.mode === 1)
+  const range = cached
+    ? work ? temporaryGameFile(dir, work, 'patch-slices', target) : tmp + '.slice'
+    : slicePath(dir, group.name, chunk.patchOffset)
+  await requirePlainGamePath(dir, tmp)
+  await requirePlainGamePath(dir, range)
+  await withSpace(asset.size + (cached && raw ? 0 : chunk.patchLength), async () => {
+    if (!cached) {
+      const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
+      await retryHoYo(() => downloadGameFile({
+        url, path: range, size: chunk.patchLength, offset: chunk.patchOffset, signal, onProgress: count
+      }), signal)
+    }
+    signal.throwIfAborted()
+    await fs.mkdir(dirname(target), { recursive: true })
+    await allowGameFileWrite(tmp)
+    await fs.rm(tmp, { force: true })
+    try {
+      if (cached) {
+        if (!raw) {
+          await fs.mkdir(dirname(range), { recursive: true })
+          await fs.rm(range, { force: true })
+        }
+        await extractRange(blob, raw ? tmp : range, chunk, signal)
+      } else if (raw) {
+        await fs.copyFile(range, tmp)
+      }
+      if (!raw) await runTaskProcess(hpatchz, hpatchzArgs(source ?? '', range, tmp), { signal })
+      signal.throwIfAborted()
+      // A patch exception above leaves the base intact. After successful
+      // generation, even an invalid result is handled by the repair step.
+      if (source) await removeGameFile(dir, source, links)
+      if (!await fileMatches(tmp, asset.size, asset.md5, signal)) return
+      await allowGameFileWrite(target)
+      await fs.rename(tmp, target)
+      void links?.insert(target, asset.size, asset.md5)
+    } finally {
+      await fs.rm(tmp, { force: true }).catch(() => undefined)
+      if (cached && !raw) await fs.rm(range, { force: true }).catch(() => undefined)
+    }
+  })
 }
 
 export async function runSophonPatch(build: PatchBuild, version: string, dir: string, predownload: boolean,
   hpatchz: string, blacklist: string[], progress: (done: number, total: number) => void, signal: AbortSignal,
-  links?: HardLinkService, prepared?: Awaited<ReturnType<typeof collectPatchFiles>>, finished = new Set<string>()): Promise<void> {
-  const { tasks, deletes } = prepared ?? await collectPatchFiles(build, version, blacklist, signal)
-  const cache = join(dir, 'ldiff')
-
+  links?: HardLinkService, prepared?: Awaited<ReturnType<typeof collectPatchFiles>>, finished = new Set<string>(),
+  work?: string, concurrency?: number
+): Promise<void> {
+  const checked = checkedWork(work)
+  const { tasks: collected, deletes } = prepared ?? await collectPatchFiles(build, version, blacklist, signal)
+  const tasks = uniquePatchTasks(collected)
+  const { groups, byTask } = groupPatchTasks(tasks)
+  const withSpace = stagedWrites(dir, !!checked)
   if (predownload) {
-    const unique = new Map<string, PatchTask>()
-    for (const task of tasks) if (!unique.has(task.chunk.patchName)) unique.set(task.chunk.patchName, task)
-    const total = [...unique.values()].reduce((sum, t) => sum + t.chunk.patchFileSize, 0)
+    const total = groups.reduce((sum, group) => sum + group.size, 0)
     const report = resourceProgress(total, progress)
-    await forEachResource([...unique.values()], signal, async ({ category, chunk }, token) => {
-      const count = (n: number) => report(chunk.patchName, n)
-      if (!finished.has(chunk.patchName)) {
-        await cacheHoYoResource(gamePath(cache, chunk.patchName), category.diffUrlPrefix + '/' + chunk.patchName + category.diffSuffix,
-          chunk.patchFileSize, chunk.patchFileMd5, links, token, count)
-        finished.add(chunk.patchName)
+    await forEachResource(groups, signal, async (group, token) => {
+      if (!finished.has(group.name)) {
+        const path = blobPath(dir, group.name)
+        const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
+        await cacheHoYoResource(dir, path, url, group.size, group.md5,
+          links, token, n => report(group.name, n), checked, undefined, withSpace)
+        finished.add(group.name)
       }
-      count(chunk.patchFileSize)
-    })
+      report(group.name, group.size)
+    }, true, concurrency)
     return
   }
-  const total = tasks.reduce((sum, task) => sum + task.chunk.patchLength, 0)
-  const count = resourceProgress(total, progress)
+
+  const count = resourceProgress(tasks.reduce((sum, task) => sum + task.chunk.patchLength, 0), progress)
   await forEachResource(tasks, signal, async (task, token) => {
     const { asset, chunk } = task
-    const target = gamePath(dir, asset.assetName)
-    const source = chunk.originalFileName ? gamePath(dir, chunk.originalFileName) : null
-    const removeSource = async (invalidate = true) => {
-      if (source) {
-        await fs.rm(source, { force: true })
-        if (invalidate) links?.deleteFile(source)
-      }
-    }
     if (!finished.has(asset.assetName)) {
-      const linked = links && await links.tryLink(target, asset.size, asset.md5, token)
-      if (linked) {
-        if (source && target.toLowerCase() !== source.toLowerCase()) await removeSource()
-      } else if (await fileMatches(target, asset.size, asset.md5)) {
-        void links?.insert(target, asset.size, asset.md5)
-      } else if (!source || await fileMatches(source, chunk.originalFileLength, chunk.originalFileMd5)) {
-        const slice = await retryHoYo(() => patchSlice(cache, task, token, n => count(asset.assetName, n)), token)
-        const temp = target + '.tmp'
-        await fs.mkdir(dirname(target), { recursive: true })
-        try {
-          await fs.rm(temp, { force: true })
-          if (!source && (task.mode === 0 || task.mode === 1)) await fs.copyFile(slice, temp)
-          else await exec(hpatchz, ['-f', source ?? '', slice, temp], { windowsHide: true, signal: token })
-          await removeSource(false)
-          if (await fileMatches(temp, asset.size, asset.md5)) {
-            await fs.rename(temp, target)
-            void links?.insert(target, asset.size, asset.md5)
-          }
-        } finally { await fs.rm(temp, { force: true }) }
-      } else if (source.toLowerCase() !== target.toLowerCase()) await removeSource()
+      await applyPatchTask({ dir, work: checked, links, hpatchz, group: byTask.get(task)!, task, signal: token,
+        count: bytes => count(asset.assetName, bytes), withSpace })
       finished.add(asset.assetName)
     }
     count(asset.assetName, chunk.patchLength)
-  })
-  for (const name of deletes) {
-    const path = gamePath(dir, name)
-    await fs.rm(path, { force: true })
-    links?.deleteFile(path)
-  }
-  if (!prepared) await fs.rm(cache, { recursive: true, force: true })
+  }, true, concurrency)
+  signal.throwIfAborted()
+  await removeOutdatedFiles(dir, deletes.map(resourcePath), links)
 }

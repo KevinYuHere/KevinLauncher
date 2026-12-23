@@ -29,4 +29,12 @@ describe('mergeGlass', () => {
     expect(next.edgeWidth).toBe(4)
     expect(next.material).toBe(DEFAULT_GLASS_APPEARANCE.material)
   })
+  it('keeps the chosen named material while tuning it and clears it on native selection', () => {
+    const work = 'studio.sea/deep'
+    const original = mergeGlass(undefined, {work})
+    expect(mergeGlass(original, {brightness:60}).work).toBe(work)
+    expect(mergeGlass(original, {material:'mica'}).work).toBeUndefined()
+    expect(mergeGlass(original, {material:'blur',work:null}).work).toBeUndefined()
+    expect(() => mergeGlass(original, {work:'studio.sea/../deep'})).toThrow()
+  })
 })

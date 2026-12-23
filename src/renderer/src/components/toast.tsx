@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 /**
  * Reusable toast queue. The store lives outside React, so any module can call
  * `showToast(...)` (no context needed) and multiple toasts stack safely.
- * Appearance is unchanged (`--glass-2` style, no material).
+ * Its glass surface follows the active material.
  */
 export interface ToastItem {
   id: number
@@ -69,13 +69,15 @@ export default function Toaster(): ReactElement {
   return (
     <div className="toast-stack" aria-live="polite">
       {list.map((item) => (
-        <div
+        <button
+          type="button"
           className={`toast${item.closing ? ' closing' : ''}`}
           key={item.id}
           onClick={() => dismissToast(item.id)}
+          aria-label={`关闭通知：${item.message}`}
         >
           {item.message}
-        </div>
+        </button>
       ))}
     </div>
   )

@@ -1,0 +1,23 @@
+{
+  "parameters": [
+    {
+      "id": "goal",
+      "scope": "module.focus",
+      "name": "每日轮数",
+      "kind": "number",
+      "min": 1,
+      "max": 20,
+      "step": 1,
+      "default": 4,
+      "bindings": [
+        {
+          "to": "module",
+          "property": "goal"
+        }
+      ],
+      "control": {
+        "kind": "slider"
+      }
+    }
+  ]
+}

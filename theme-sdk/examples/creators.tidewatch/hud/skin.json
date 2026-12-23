@@ -1,0 +1,15 @@
+{
+  "color": "#66DEC3",
+  "css": "areas/ink.css",
+  "shape": "crystal",
+  "radius": 14,
+  "rim": 1,
+  "material": "lagoon",
+  "cut": 8,
+  "svg": "assets/buoy.svg",
+  "standardControls": [
+    "radius",
+    "border",
+    "background"
+  ]
+}

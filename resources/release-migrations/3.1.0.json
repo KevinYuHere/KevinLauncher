@@ -1,0 +1,18 @@
+{
+  "schema": 3,
+  "version": "3.1.0",
+  "operations": ["discover-games", "appearance", "wallpapers"],
+  "appearance": {
+    "themeId": "creators.signal-deck",
+    "clickWork": "creators.signal-deck",
+    "launchWork": "creators.signal-deck",
+    "hudSkin": "creators.signal-deck",
+    "sceneAtmosphere": "creators.signal-deck",
+    "pageTransitionDirection": "right",
+    "launchTransitionDirection": "down"
+  },
+  "wallpapers": {
+    "video": "single",
+    "image": "smart"
+  }
+}

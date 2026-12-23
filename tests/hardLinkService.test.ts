@@ -24,13 +24,14 @@ const cleanup: string[] = []
 const active: HardLinkService[] = []
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(join(tmpdir(), 'kevin-hardlink-'))
+  root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'kevin-hardlink-')))
   cleanup.push(root)
   catalog = new GameFileCatalog(root)
 })
 
 describe('Sophon file index integration', () => {
-  it.each([false, true])('shares verified content before HTTP (cacheOnly=%s)', async (cacheOnly) => {
+  it.each(['update', 'predownload', 'repair'])('shares verified content before HTTP (%s)', async mode => {
+    const cacheOnly = mode === 'predownload'
     const fixture = await startHoyoHttpFixture()
     try {
       fixture.route('/chunk/part', { body: data })
@@ -55,12 +56,16 @@ describe('Sophon file index integration', () => {
       let firstRequests: typeof fixture.requests = []
       for (const [i, dir] of stages.entries()) {
         const links = createService(platform(), `game-${i}`)
+        const repair = mode === 'repair' && i === 1
+        // Emulate a donor becoming available between the scan and repair.
+        const lookup = repair ? vi.spyOn(links, 'tryLink').mockResolvedValueOnce(false) : undefined
         const signal = new AbortController().signal
         await withHoYoNetwork(root, 'runner', () =>
           downloadSophonBuild(build, dir, completed, signal, {
-            prepared, cacheOnly, cacheDir: cacheOnly ? join(dir, 'chunk') : undefined, links, skipUnchanged: true
+            prepared, cacheOnly, repair, cacheDir: cacheOnly ? join(dir, 'chunk') : undefined, links, skipUnchanged: true
           })
         )
+        if (lookup) expect(lookup.mock.calls.map(([path]) => path)).toEqual(Array(2).fill(join(dir, 'asset.bin')))
         await links.close()
         if (i === 0) firstRequests = fixture.requests.slice()
       }
@@ -98,7 +103,9 @@ describe('Sophon file index integration', () => {
     } finally {
       await fixture.close()
     }
-  })
+    // Windows CI spends several seconds on the local HTTP download plus native
+    // file-index and hard-link steps; keep this case well clear of the 5 s default.
+  }, 20_000)
 
   it('downloads and truncates previously linked files without changing their donor', async () => {
     const fixture = await startHoyoHttpFixture()
@@ -191,7 +198,7 @@ describe('Starward file index and hard links', () => {
     expect(native.fileIdentity).not.toHaveBeenCalled()
     const anotherConnection = new DatabaseSync(catalog.path)
     try {
-      expect(anotherConnection.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+      expect(anotherConnection.prepare('PRAGMA user_version').get()?.user_version).toBe(2)
       expect(anotherConnection.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal')
       expect(catalog.path).toBe(join(root, GAME_FILE_CATALOG_NAME))
       expect(await fs.readFile(unrelatedDatabase, 'utf8')).toBe('unrelated file')
@@ -351,6 +358,9 @@ describe.skipIf(process.platform !== 'win32')('Windows file identity transport',
     const system = new WindowsFileIdentity()
     try {
       expect(await system.driveFormat(original)).toMatch(/^(?:NTFS|ReFS)$/)
+      const penalty = await system.seekPenalty(root)
+      expect([null, true, false]).toContain(penalty)
+      expect(await system.seekPenalty(linked)).toBe(penalty)
       const [source, target] = await Promise.all([
         system.fileIdentity(original, true),
         system.fileIdentity(linked, false)

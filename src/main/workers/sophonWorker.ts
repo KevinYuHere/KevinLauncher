@@ -1,60 +1,114 @@
 import { parentPort } from 'worker_threads'
 import { join } from 'path'
-import { promises as fs } from 'fs'
 import { HardLinkService } from '../services/hardLinkService'
+import { WindowsFileIdentity } from '../services/windowsFileIdentity'
 import { withHoYoNetwork } from '../update/hoyoNetwork'
-import { prepareChunkFiles, downloadSophonBuild, type PreparedChunkFiles } from '../update/sophon'
+import { prepareChunkFiles, downloadSophonBuild, type PreparedChunkFiles, type SophonProgress } from '../update/sophon'
 import { collectPatchFiles, runSophonPatch } from '../update/sophonPatch'
+import { clearSophonCaches } from '../update/hoyoCleanup'
 import type { SophonCommand, SophonSetup } from '../update/hoyoWorker'
+import { localWork, storageConcurrency, type HoYoActivity } from '../update/hoyoSchedule'
 
 let task: SophonSetup | undefined
 let links: HardLinkService | undefined
+let concurrency: ReturnType<typeof storageConcurrency> | undefined
 let prepared: PreparedChunkFiles | undefined, verification: PreparedChunkFiles | undefined
 let patch: Awaited<ReturnType<typeof collectPatchFiles>> | undefined
-const applied = new Set<string>(), verified = new Set<string>()
+const applied = new Set<string>(), verified = new Set<string>(), pendingRepair = new Set<string>()
 let controller: AbortController | undefined
 
 async function execute(message: SophonCommand, signal: AbortSignal): Promise<void> {
-  if (message.type === 'dispose') { await links?.close(); return }
-  if (message.type === 'prepare') {
-    task = message.setup
-    links = new HardLinkService(task.userData, task.gameId)
-  }
-  if (!task || !links) throw new Error('游戏更新上下文缺失')
-  const { dir, plan, version, predownload, hpatchz, blacklist } = task
-  const opts = { links, categoriesSelected: true, blacklist, skipUnchanged: true }
-  const target = plan.kind === 'chunk' ? plan.build : plan.mainBuild
-  const report = (done: number, total: number) => parentPort?.postMessage({ type: 'progress', done, total })
-  const notify = (p: { downloaded: number; total: number }) => report(p.downloaded, p.total)
-  if (message.type === 'prepare') {
-    const preparations = [
-      plan.kind === 'patch'
-        ? collectPatchFiles(plan.patch, version, blacklist, signal).then(result => { patch = result })
-        : prepareChunkFiles(target, { ...opts, localBuild: plan.localBuild }, signal).then(result => { prepared = result })
-    ]
-    if (!predownload) preparations.push(prepareChunkFiles(target, opts, signal).then(result => { verification = result }))
-    const results = await Promise.allSettled(preparations)
-    for (const result of results) if (result.status === 'rejected') throw result.reason
+  if (message.type === 'dispose' || message.type === 'park') {
+    await links?.close()
+    links = undefined
+    prepared = undefined
+    verification = undefined
+    patch = undefined
     return
   }
+  if (message.type === 'prepare') task = message.setup
+  if (!task) throw new Error('游戏更新上下文缺失')
+  if (!links) {
+    const platform = new WindowsFileIdentity()
+    links = new HardLinkService(task.userData, task.gameId, platform)
+    concurrency ??= storageConcurrency(await platform.seekPenalty(task.dir))
+    signal.throwIfAborted()
+  }
+  const { dir, plan, version, predownload, hpatchz, blacklist, work } = task
+  let last = 0
+  const activity: HoYoActivity = {
+    phase(message, phase, mainProgress) {
+      last = 0
+      parentPort?.postMessage({ type: 'phase', message, phase, mainProgress })
+    },
+    progress(done, total, fraction) {
+      const now = Date.now()
+      if (done !== total && now - last < 200) return
+      last = now
+      parentPort?.postMessage({ type: 'progress', done, total, fraction })
+    }
+  }
+  const opts = { links, categoriesSelected: true, blacklist, skipUnchanged: true, work, activity, concurrency: concurrency?.download }
+  const target = plan.kind === 'chunk' ? plan.build : plan.mainBuild
+  const report = (done: number, total: number) => parentPort?.postMessage({ type: 'progress', done, total })
+  const notify = (p: SophonProgress) => {
+    // Completion may also include reused chunks. Never publish those as traffic.
+    if (p.currentFile || !p.downloaded) activity.progress(p.downloaded, p.total, p.fraction)
+  }
+  if (!prepared && !patch) {
+    // Build every list this command needs first, then publish them together.
+    // If either fetch fails, a retry starts from scratch instead of skipping
+    // the verification manifest required by the next step.
+    let nextPatch: Awaited<ReturnType<typeof collectPatchFiles>> | undefined
+    let nextPrepared: PreparedChunkFiles | undefined
+    let nextVerification: PreparedChunkFiles | undefined
+    const total = plan.kind === 'patch'
+      ? plan.patch.categories.length + (predownload ? 0 : target.categories.length)
+      : target.categories.length + (plan.localBuild?.categories.length ?? 0)
+    const advance = localWork(activity, '正在准备更新清单…', total, message.type === 'verify' ? 1 : 0)
+    const onManifest = () => advance(1)
+    if (plan.kind === 'patch') {
+      const [patchResult, verificationResult] = await Promise.all([
+        collectPatchFiles(plan.patch, version, blacklist, signal, onManifest),
+        predownload ? Promise.resolve(undefined) : prepareChunkFiles(target, opts, signal, onManifest)
+      ])
+      nextPatch = patchResult
+      nextVerification = verificationResult
+    } else {
+      const result = await prepareChunkFiles(target, { ...opts, localBuild: plan.localBuild }, signal, onManifest)
+      nextPrepared = result
+      // Verification reads the same target manifest, including assets
+      // unchanged from the local build. It needs no local-file shortcuts.
+      if (!predownload) nextVerification = { files: result.files, oldFiles: new Map(), oldChunks: new Map() }
+    }
+    patch = nextPatch
+    prepared = nextPrepared
+    verification = nextVerification
+  }
+  if (message.type === 'prepare') return
+  if (plan.kind === 'patch' && !predownload && (message.type === 'update' || message.type === 'verify') && !verification) {
+    throw new Error('游戏更新目标清单缺失')
+  }
   if (message.type === 'verify') {
-    await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared: verification, repair: true, finished: verified })
+    await downloadSophonBuild(target, dir, notify, signal, {
+      ...opts, prepared: verification, repair: true, finished: verified, pendingRepair
+    })
     return
   }
   if (plan.kind === 'patch') {
-    await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, report, signal, links, patch, applied)
+    if (predownload) activity.phase('正在预下载差量包…', 'downloading')
+    else activity.phase('正在应用游戏补丁…', 'extracting')
+    await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, predownload ? report : activity.progress, signal,
+      links, patch, applied, work, predownload ? concurrency?.download : concurrency?.patch)
   } else {
+    activity.phase(predownload ? '正在预下载游戏资源…' : '正在更新游戏资源…', 'downloading')
     await downloadSophonBuild(target, dir, notify, signal, { ...opts, prepared, originDir: dir, localBuild: plan.localBuild,
-      cacheDir: join(dir, 'chunk'), cacheOnly: predownload, finished: applied })
+      cacheDir: join(dir, 'chunk'), cacheOnly: predownload, verifyAfterUpdate: !predownload, finished: applied })
   }
-  if (!predownload) for (const name of ['chunk', 'ldiff']) {
-    const folder = join(dir, name)
-    try {
-      if ((await fs.stat(folder)).isDirectory()) {
-        await fs.rm(folder, { recursive: true })
-        links.deleteFolder(folder)
-      }
-    } catch { /* best-effort post-update cleanup */ }
+  if (!predownload) {
+    signal.throwIfAborted()
+    activity.phase('正在清理旧版本文件…', 'checking', 1)
+    await clearSophonCaches(dir, links)
   }
 }
 

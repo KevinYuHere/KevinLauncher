@@ -21,3 +21,10 @@ export function directoriesOverlap(a: string, b: string): boolean {
   if (left === right) return true
   return left.startsWith(`${right}\\`) || right.startsWith(`${left}\\`)
 }
+
+/** The program must be disjoint from BOTH sides of an optional data move.
+ * UI previews have only the selection. Main-process callers pass real paths. */
+export function programDataOverlap(program: string, data: string, current?: string): boolean {
+  return directoriesOverlap(program, data) ||
+    (current !== undefined && current !== data && directoriesOverlap(program, current))
+}

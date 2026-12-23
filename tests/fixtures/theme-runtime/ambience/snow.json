@@ -1,0 +1,8 @@
+{
+  "name": "测试落雪",
+  "kind": "snow",
+  "density": 24,
+  "accumulation": "dynamic",
+  "thickness": 5,
+  "seconds": 20
+}

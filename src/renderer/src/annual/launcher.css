@@ -1,0 +1,168 @@
+/* Report-specific adjustments to the story layout. */
+.turns button:disabled,.segments button:disabled,.end-cta button:disabled { cursor: default; opacity: .5 }
+#stage { scrollbar-width: thin; scrollbar-color: #dcd7ff52 transparent }
+.scene, .scene > *, .barname, .orbit-text, .profile-title, .ribbon button span { min-width: 0; overflow-wrap: anywhere }
+.cal-top,.visitors,.gametabs,.solo-list,.which-day { flex-wrap: wrap }
+.cal-top button { min-width: 3.25rem; white-space: nowrap }
+.artpick { min-width: 0; max-width: 48vw; overflow-x: auto; scrollbar-width: thin; padding: 5px }
+.artpick > * { flex-shrink: 0 }
+.join-list { max-height: 66vh; overflow-y: auto; scrollbar-width: thin; scrollbar-color:#dcd7ff52 transparent }
+.join-list { gap: clamp(16px, 3vh, 32px) }
+.windows button:only-of-type { max-width: 65% }
+.windows { justify-content: center }
+.profile-choices { max-height: 24vh; overflow-y: auto; scrollbar-width: thin; padding: 6px }
+.windows:has(button:nth-of-type(7)) { gap: 6px }
+.windows:has(button:nth-of-type(7)) button:not([aria-pressed=true]) { flex-grow: .55 }
+@media(max-height:660px) {
+  .join-list { gap: 15px }
+  .ribbon { margin-top: 10px }
+  .scene .lead h1 { margin-block: 14px }
+  .scene .lead p { margin-top: 10px; line-height: 1.65 }
+  .scene .data-pane { padding: 18px }
+  .scene .cal-top { padding-bottom: 7px }
+  .cal-top button { padding: 5px 2px }
+  .scene .calendar { margin-block: 8px; gap: 4px }
+  .scene .calendar button { height: 29px }
+  #dayline { min-height: 44px; padding-top: 8px }
+}
+
+#poster-view .printing {
+ min-height:clamp(300px,47vh,460px);
+ padding-bottom:18px;
+ justify-content:center;
+ background:radial-gradient(ellipse at 50% 42%,#8a83d929,transparent 68%);
+}
+#poster-view .printing .year { font-size:clamp(5rem,12vh,7.2rem); margin:0 0 36px }
+#poster-view .printing h2 { font-size:1.32rem; font-weight:500; letter-spacing:.1em }
+#poster-view .printing p { padding:0; font-variant-numeric:tabular-nums; font-size:.88rem }
+#poster-view .starlane { width:min(75%,270px); margin-block:13px }
+
+/* Opening vignette: the same engraved year and orbit as the cover. */
+body[data-page=opening] #sky {
+ background:radial-gradient(ellipse 43% 64% at 50% 45%,#8279ca38,transparent),
+            radial-gradient(ellipse 52% 42% at 12% 110%,#3778e549,transparent),
+            radial-gradient(ellipse 45% 62% at 98% 3%,#655ba341,transparent),
+            linear-gradient(150deg,#090e22,#171935 56%,#0a0c20);
+}
+.opening {
+ width:100%;
+ margin:auto;
+ display:flex;
+ flex-direction:column;
+ align-items:center;
+ text-align:center;
+ isolation:isolate;
+}
+.opening .super {
+ margin:0;
+ font-size:clamp(.65rem,1.3vh,.84rem);
+ letter-spacing:.42em;
+ color:#dbd7f5;
+}
+.opening .super::before,.opening .super::after {
+ content:'';
+ width:clamp(36px,6vw,105px);
+ height:1px;
+ background:linear-gradient(90deg,transparent,#b6c3ee96);
+}
+.opening .super::after { transform:scaleX(-1) }
+.opening .year {
+ margin:clamp(22px,4vh,54px) 0;
+ font-size:clamp(6rem,min(16vw,21vh),17rem);
+}
+.opening .orbit { width:134%; left:-16%; top:-12% }
+.opening h1 {
+ font-size:clamp(1.45rem,min(2.2vw,4vh),2.6rem);
+ font-weight:500;
+ letter-spacing:.16em;
+ padding-left:.16em;
+}
+.opening p { color:var(--mute); letter-spacing:.08em; font-size:clamp(.86rem,1.7vh,1.1rem) }
+.starlane {
+ display:grid;
+ place-items:center;
+ position:relative;
+ margin:clamp(14px,2.4vh,26px) 0;
+ width:min(36vw,380px);
+ height:16px;
+ color:#fff0cb;
+}
+.starlane::before {
+ content:'';
+ width:100%;
+ height:1px;
+ background:linear-gradient(90deg,transparent,#b7b0f3b8 39%,#fff6df,#b7b0f3b8 61%,transparent);
+}
+.starlane .spark {
+ position:absolute;
+ width:16px;
+ height:16px;
+ filter:drop-shadow(0 0 7px #fae1a2);
+}
+@media(prefers-reduced-motion:no-preference){
+ .opening .starlane .spark { animation:shuttle 3.8s ease-in-out infinite alternate }
+ .opening .orbit-star { animation:pulse-star 1.8s ease-in-out infinite alternate }
+ .opening .orbit ellipse { stroke-dasharray:124 58 716 58; animation:orbit-trace 11s linear infinite }
+}
+@keyframes shuttle { from{left:10%;transform:rotate(0)} to{left:calc(90% - 16px);transform:rotate(180deg)} }
+@keyframes pulse-star { from{opacity:.54;transform:scale(.76)} to{opacity:1;transform:scale(1.15)} }
+@keyframes orbit-trace { to{stroke-dashoffset:-956} }
+
+/* Controls live in the report, including while its local snapshot is loading. */
+.report-tools { display:flex; gap:clamp(12px,1.55vw,26px); align-items:center }
+.report-tools button { font-size:.98rem; font-weight:500; letter-spacing:.035em; min-height:40px }
+.report-tools .brand { gap:9px }
+.report-tools .brand img { width:28px; height:28px; border-radius:8px }
+.report-tools .brand svg { width:18px; transition:transform .22s }
+.report-tools .brand:hover svg { transform:translateX(-3px) }
+.report-tools button:hover { color:var(--accent) }
+#report-year { color:var(--sub); gap:5px; font-variant-numeric:tabular-nums }
+#report-year::before { content:''; width:1px; height:16px; margin-right:clamp(7px,1.2vw,21px); background:var(--line) }
+#report-year svg { width:16px }
+#report-year:hover { color:var(--paper) }
+#report-year[hidden],body[data-page=opening] nav,body[data-page=empty] nav { display:none }
+.chapters.years { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px }
+.chapters.years:not(:has(> :nth-child(4))) { grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:1fr }
+.chapters.years button {
+ border:1px solid transparent;
+ border-radius:14px;
+ justify-content:center;
+ padding:14px 3px;
+ font-variant-numeric:tabular-nums;
+ outline-offset:-2px;
+}
+.chapters.years button[aria-current] { background:var(--accent);color:#18172b }
+@media(max-width:660px){
+ .report-tools .brand img { display:none }
+ .report-tools .brand { gap:2px }
+ .report-tools button { font-size:.85rem }
+ .chapters.years { grid-template-columns:repeat(3,minmax(0,1fr)) }
+}
+@media(max-height:860px) and (min-width:851px){
+ .scene-visits .visits-pane { padding:clamp(16px,3.1vh,26px) }
+ .scene-visits .visitors .game-ico { width:32px }
+ .scene-visits .visitors button { gap:6px }
+ .scene-visits .visitors { row-gap:12px }
+ .scene-visits .visit-key { margin-top:14px }
+ .scene-visits .visit-calendar { margin-top:14px; row-gap:6px; --pitch:3.65vh }
+}
+@media(max-height:690px) and (min-width:851px){
+ .scene-duration .ranking { margin-top:12px }
+ .scene-duration .ranking .game-ico { width:32px; height:32px }
+}
+
+.scene-longest { padding-block: 4px }
+.scene-longest .peak-time { margin-block: 6px }
+.scene-longest .legend { margin-block: 9px }
+.scene-gallery .album { padding-block: 3px }
+@media (max-height: 660px) {
+  .scene-gallery #photo-card > span { padding: 9px 4px 3px }
+  .scene-gallery .film { margin-block: 17px 9px }
+  .scene-draws .month-bars { height: 58px; margin-block: 4px 31px }
+  .scene-draws .pair { margin-block: 10px }
+  .scene-draws .lead h1 { font-size: 1.9rem; margin-block: 8px }
+  .scene-draws .lead p { font-size: .92rem; line-height: 1.45 }
+  .scene-longest .lead h1 { margin-block: 6px }
+  .scene-longest .legend { margin-block: 6px }
+  .scene-longest .peak-time em { font-size: 3.7rem }
+}

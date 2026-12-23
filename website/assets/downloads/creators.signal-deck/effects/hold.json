@@ -1,0 +1,10 @@
+{
+  "kind": "glyphs",
+  "glyphLayout": "rain",
+  "releaseLayout": "rain",
+  "tintSvg": false,
+  "count": 10,
+  "trail": false,
+  "sweepMs": 680,
+  "glyphPaint": "rain"
+}

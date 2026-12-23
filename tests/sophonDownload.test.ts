@@ -41,6 +41,9 @@ const fNum = (field: number, value: number): Buffer => Buffer.concat([tag(field,
 function encodeChunk(c: SophonChunk): Buffer {
   return Buffer.concat([
     fBytes(1, Buffer.from(c.name, 'utf8')),
+    // These manifests carry only the decompressed digest (field 2), never the
+    // compressed one: the cache has to decompress and verify length + MD5.
+    fBytes(2, Buffer.from(c.uncompressedMd5, 'utf8')),
     fNum(3, c.offset),
     fNum(4, c.size),
     fNum(5, c.sizeDecompressed)
@@ -67,7 +70,7 @@ function makeAsset(name: string, chunkNames: string[]): SophonAsset {
   for (const c of chunkNames) {
     chunks.push({
       name: c,
-      uncompressedMd5: '',
+      uncompressedMd5: md5(chunkBody(c)),
       compressedMd5: '',
       offset,
       size: zstd(chunkBody(c)).length,
@@ -86,7 +89,7 @@ let baseUrl = ''
 let server: Server
 
 // mutable server state, reset per test
-let manifestZstd = Buffer.alloc(0)
+let manifestZstd: Buffer = Buffer.alloc(0)
 let chunkBodies = new Map<string, Buffer>()
 let chunkReqs = new Map<string, number>()
 let corruptOnce = new Set<string>()
@@ -175,7 +178,7 @@ afterEach(async () => {
 })
 
 async function tmpDir(): Promise<string> {
-  const dir = await fs.mkdtemp(join(tmpdir(), 'sophon-test-'))
+  const dir = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'sophon-test-')))
   temporaryDirs.add(dir)
   return dir
 }
@@ -215,7 +218,8 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     await fs.writeFile(join(dest, 'old'), chunkBody('keep'))
     const build = makeBuild()
     const seen: [number, number][] = []
-    await downloadSophonBuild(build, dest, p => seen.push([p.downloaded, p.total]), undefined, {
+    const fractions: number[] = []
+    await downloadSophonBuild(build, dest, p => { seen.push([p.downloaded, p.total]); fractions.push(p.fraction) }, undefined, {
       originDir: dest, prepared: {
         files: [{ category: build.categories[0], asset }],
         oldChunks: new Map([['keep', { file: 'old', offset: 0 }]]), oldFiles: new Map()
@@ -223,6 +227,7 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     })
     const bytes = asset.chunks[1].size
     expect(seen[0]).toEqual([0, bytes])
+    expect(fractions[0]).toBe(0.5)
     expect(seen.at(-1)).toEqual([bytes * 2, bytes * 2])
     expect([...chunkReqs.keys()]).toEqual(['next'])
     expect(await fs.readFile(join(dest, 'new'))).toEqual(expectedContent(['keep', 'next']))
@@ -240,7 +245,7 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1])
   })
 
-  it('retries the asset when a chunk fails its md5 check', async () => {
+  it('drops the temporary file and retries the asset on a final MD5 mismatch', async () => {
     const asset = makeAsset('retry.bin', ['r1', 'r2', 'r3'])
     manifestZstd = zstd(encodeManifest([asset]))
     corruptOnce.add('r2')
@@ -249,9 +254,9 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     await downloadSophonBuild(makeBuild(), dest, () => {})
 
     expect(md5(await read(join(dest, 'retry.bin')))).toBe(asset.md5)
-    // The whole asset is re-fetched on the second attempt.
     expect(chunkReqs.get('r1')).toBe(2)
     expect(chunkReqs.get('r2')).toBe(2)
+    expect(chunkReqs.get('r3')).toBe(2)
   })
 
   it('throws after exhausting retries on a permanently bad chunk', async () => {
@@ -298,8 +303,8 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
     expect(chunkReqs.has('d2')).toBe(false)
     expect(chunkReqs.has('p1')).toBe(false)
     expect(chunkReqs.get('p2')).toBe(1)
-    // The cache is removed once the files are assembled.
-    await expect(fs.readdir(cache)).rejects.toBeTruthy()
+    // A cache without a recorded ownership entry survives assembly.
+    expect(await fs.readdir(cache)).toEqual(['p1'])
   })
 
   it('pre-download only fills the chunk cache (cacheOnly)', async () => {

@@ -1,0 +1,66 @@
+import type { ThemePack, ThemeParamValue } from '@shared/themePack'
+import { boundThemeValues } from '@shared/themeParameters'
+import { relativeLuminance } from '../contrast'
+
+const names: Record<string, string> = {
+  brand: '--brand', fg: '--fg', fg2: '--fg-2', fg3: '--fg-3',
+  'chrome-fg': '--chrome-fg', 'chrome-fg2': '--chrome-fg-2',
+  glass: '--glass', rim: '--glass-rim', sheen: '--glass-sheen'
+}
+export const paletteHostTokens = [...Object.values(names), '--chrome-fg-3', '--on-brand', '--on-brand-soft']
+
+/** The launcher palette is applied to .app; standalone surfaces inherit the root palette. */
+export function hostBrandColor(): string | undefined {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return undefined
+  const host = document.querySelector?.('.app') ?? document.documentElement
+  const value = getComputedStyle(host).getPropertyValue('--brand').trim()
+  return /^#[\da-f]{6}$/i.test(value) ? value : undefined
+}
+
+export function resolvePackPalette(pack: ThemePack | undefined, native: CSSStyleDeclaration,
+  manualBrand: boolean, manualMaterial: boolean, params: Record<string, ThemeParamValue> = {},
+  brand?: string | null) {
+  const palette = (ink: string) => /^#(?:0|1)|^rgba?\(\s*(?:[0-9]|[1-5][0-9])\s*,/i.test(
+    native.getPropertyValue(ink).trim()
+  ) ? pack?.light : pack?.dark
+  const glass = palette('--fg'), chrome = palette('--chrome-fg')
+  const overrides = pack ? boundThemeValues(pack, 'theme', 'palette', params) : {}
+  // The app's own theme colour owns the brand. If the package does not publish
+  // its own palette-brand parameter, expose the host brand through `--kl-brand`
+  // as well (areas fall back to `var(--kl-brand, var(--brand))`) instead of
+  // publishing the extension palette's fixed value.
+  const authoredBrand = !!pack?.parameters.some(parameter =>
+    parameter.scope === 'theme' && parameter.kind === 'color' &&
+    parameter.bindings.some(binding => binding.to === 'palette' && binding.property === 'brand')
+  )
+  const requestedBrand = brand && /^#[\da-f]{6}$/i.test(brand) ? brand : ''
+  const hostBrand = manualBrand && !authoredBrand
+    ? requestedBrand || native.getPropertyValue('--brand').trim()
+    : ''
+  const colors: Record<string,string> = {}, properties: Record<string,string> = {}
+  for (const [key, name] of Object.entries(names)) {
+    let value = typeof overrides[key] === 'string' ? String(overrides[key]) : (key.startsWith('chrome-') ? chrome : glass)?.[key]
+    if (!value) continue
+    if (key === 'brand' && /^#[\da-f]{6}$/i.test(hostBrand)) value = hostBrand
+    colors[key] = value
+    if ((key === 'brand' && manualBrand) || (manualMaterial && ['glass','rim','sheen'].includes(key))) continue
+    properties[name] = key === 'rim' ? 'inset 0 1px 0 ' + value :
+      key === 'sheen' ? 'linear-gradient(' + value + ', transparent)' : value
+  }
+  if (properties['--brand']) {
+    const value = properties['--brand']
+    const [r,g,b] = [1,3,5].map(start => parseInt(value.slice(start,start + 2), 16))
+    const bright = relativeLuminance({r,g,b}) > 0.5
+    properties['--on-brand'] = bright ? '#10131a' : '#ffffff'
+    properties['--on-brand-soft'] = bright ? 'rgba(16,19,26,0.6)' : 'rgba(255,255,255,0.6)'
+  }
+  if (properties['--fg']) {
+    properties['--fg-2'] ??= 'color-mix(in srgb, var(--fg) 75%, transparent)'
+    properties['--fg-3'] ??= 'color-mix(in srgb, var(--fg) 55%, transparent)'
+  }
+  if (properties['--chrome-fg']) {
+    properties['--chrome-fg-2'] ??= 'color-mix(in srgb, var(--chrome-fg) 73%, transparent)'
+    properties['--chrome-fg-3'] = 'color-mix(in srgb, var(--chrome-fg) 55%, transparent)'
+  }
+  return {colors, properties}
+}

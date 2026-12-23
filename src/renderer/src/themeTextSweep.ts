@@ -46,10 +46,10 @@ export function sweepAfterPageSlide(root: HTMLElement): () => void {
   }
 }
 
-export function sweepPageText(): void {
+export function sweepPageText(preview?: HTMLElement): void {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  document.querySelectorAll('.theme-text-sweep').forEach((el) => el.remove())
-  const root = document.querySelector('.stage')
+  if (!preview) document.querySelectorAll('.theme-text-sweep').forEach((el) => el.remove())
+  const root = preview ?? document.querySelector('.stage')
   if (!root) return
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   let node = walker.nextNode()
@@ -85,11 +85,14 @@ export function sweepPageText(): void {
         (rect) =>
           rect.width > 5 &&
           rect.height > 5 &&
-          rect.bottom > 0 &&
-          rect.top < window.innerHeight
+          (preview || (rect.bottom > 0 && rect.top < window.innerHeight))
       )
       for (const rect of rects) {
         if (lines.length >= 24) break
+        if (preview) {
+          lines.push({ rect, label: raw.slice(first, end).trim().slice(0, 60) })
+          continue
+        }
         if (!visibleInAncestors(parent, rect)) continue
         // Also verify the rendered point belongs to this text line; this catches
         // text covered by another surface even when its layout rect exists.
@@ -118,7 +121,13 @@ export function sweepPageText(): void {
     const line = document.createElement('span')
     line.className = 'theme-text-sweep-line'
     fill.appendChild(line)
-    document.body.appendChild(fill)
+    if (preview) {
+      const box = preview.getBoundingClientRect()
+      fill.style.position = 'absolute'
+      fill.style.left = (rect.left - box.left) + 'px'
+      fill.style.top = (rect.top - box.top) + 'px'
+      preview.appendChild(fill)
+    } else document.body.appendChild(fill)
     const duration = Math.min(1000, Math.max(220, rect.width / 1.05))
     const delay = Math.min(260, lineIndex * 26)
     const anim = fill.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], {

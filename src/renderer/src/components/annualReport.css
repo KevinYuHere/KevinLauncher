@@ -1,0 +1,31 @@
+.annual-view {
+  position: fixed;
+  inset: 0;
+  z-index: 42;
+  /* The underlying Electron title bar remains a native drag region even when inert. */
+  -webkit-app-region: no-drag;
+  background: #100f24;
+  opacity: 0;
+  transform: scale(1.045);
+  transition: opacity .26s ease-in, transform .26s cubic-bezier(.45, 0, .8, .5);
+}
+.annual-view[data-open="true"] {
+  opacity: 1;
+  transform: none;
+  transition: opacity .36s ease-out, transform .48s cubic-bezier(.22, .75, .22, 1);
+}
+.annual-view[data-open="false"] iframe {
+  pointer-events: none;
+}
+.annual-view iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .annual-view, .annual-view[data-open="true"] {
+    transition: none;
+    transform: none;
+  }
+}

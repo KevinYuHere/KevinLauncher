@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.0.0-beta.20",
+  "id": "creators.timer",
+  "version": "1.0.0",
+  "name": "专注时钟",
+  "author": "KevinLauncher",
+  "license": "MIT",
+  "capabilities": [
+    "modules",
+    "pages",
+    "patches",
+    "parameters"
+  ]
+}

@@ -5,6 +5,7 @@ import {
   type GlassMaterial,
   type GlassPatch
 } from '@shared/types'
+import { isMaterialWorkId } from '@shared/themeChoice'
 
 /**
  * Valid glass materials, derived from the material-preset registry. Deriving
@@ -26,7 +27,10 @@ export function mergeGlass(
     value != null ? clamp(value, lo, hi) : fallback
   const material =
     patch.material && GLASS_MATERIALS.includes(patch.material) ? patch.material : base.material
+  const work = 'work' in patch ? patch.work : material === base.material ? base.work : null
+  if (work != null && !isMaterialWorkId(work)) throw Error('扩展材质标识无效')
   return {
+    ...(work ? {work} : {}),
     brightness: pick(patch.brightness, 0, 100, base.brightness),
     opacity: pick(patch.opacity, 0, 100, base.opacity),
     material,
