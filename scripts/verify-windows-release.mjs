@@ -1790,7 +1790,16 @@ async function verifyPublishedOverlay() {
   if (!beta && previous.manifest.version === '2.0.5') {
     verifiedLegacyEntry = join(existing, windowsLayout.entry)
   }
-  if (beta) await loadPublishedLegacyPayload(existing, previousInstaller, previous)
+  if (beta) {
+    await loadPublishedLegacyPayload(existing, previousInstaller, previous)
+    // Keep the disposable tray fixture on v2.0.5 while the installer opens.
+    // A live critical update can otherwise relaunch it before the overlay.
+    // Only its automatic check is cached. The candidate rejects other versions' caches.
+    await writeFile(join(upgradeData, 'update-check.json'), JSON.stringify({
+      forVersion: previous.manifest.version,
+      channels: { stable: { auto: Date.now(), info: null } }
+    }), { flag: 'wx' })
+  }
   const oldEntry = join(existing, windowsLayout.entry)
   const data = upgradeData
   const { fixture, history } = await seedProfile(existing, data, previous.manifest.version)

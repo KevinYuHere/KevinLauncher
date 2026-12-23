@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -118,6 +119,14 @@ async function saveArchive(name: string, payload: unknown): Promise<string> {
 }
 
 describe('application delta updates', () => {
+  it('loads the Beta payload builder and its TypeScript dependencies in plain Node', async () => {
+    const base = await writeTree('base', { 'package.json': JSON.stringify({ version: FROM }) })
+    const output = execFileSync(process.execPath, ['scripts/build-beta-update.mjs', '--inventory', base, FROM], {
+      encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+    })
+    expect(JSON.parse(output)).toEqual(await inventoryAppTree(base, FROM))
+  })
+
   it('builds a compact deterministic delta, reuses content and verifies the applied tree', async () => {
     const shared = randomBytes(24 * 1024)
     const unchanged = randomBytes(8 * 1024)

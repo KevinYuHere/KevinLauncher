@@ -1,9 +1,9 @@
-import { lstatOrNull } from './directoryPath'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gunzipSync, gzipSync } from 'node:zlib'
+import { lstatOrNull } from './directoryPath.ts'
 import { sha256Bytes, sha256File } from './hash.ts'
 import { isSha256, SAFE_VERSION } from './appUpdateManifest.ts'
 
