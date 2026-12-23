@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -66,6 +67,7 @@ test('Beta stages a source archive without Git and leaves out local-only configu
   for (const input of inputs) await fs.mkdir(join(root, input), { recursive: true })
   const files = [
     '.github/workflows/release.yml',
+    '.github/workflows/publish-beta.yml',
     'electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts',
     'theme-policy.json', 'tsconfig.test.json', 'shell/out/main.js', 'theme-sdk/official.classics.kltheme',
     ...Object.keys(wallpaperAssets).map(name => models + name),
@@ -91,7 +93,8 @@ test('Beta staging includes only the shipped packs and no retired Frostcrown arc
   const root = await temp()
   for (const dir of ['.github/workflows', 'scripts', 'src', 'resources', 'shell', 'tests'])
     await fs.mkdir(join(root, dir), { recursive: true })
-  for (const file of ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts', '.github/workflows/release.yml'])
+  for (const file of ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts',
+    '.github/workflows/release.yml', '.github/workflows/publish-beta.yml'])
     await fs.writeFile(join(root, file), file)
   await fs.cp(join(process.cwd(), 'theme-sdk'), join(root, 'theme-sdk'), { recursive: true })
   const source = join(root, 'staged')
@@ -251,6 +254,35 @@ test('official Windows acceptance runs the genuine fresh install before the publ
   expect(freshBlock).toContain('await uninstallFresh(fresh, freshData, freshFixture, freshHistory)')
   expect(freshBlock).not.toContain('verifyPublishedOverlay')
 })
+
+// jq is preinstalled on the Ubuntu runner that publishes Beta releases.
+test.skipIf(!(process.platform === 'linux' && process.env.GITHUB_ACTIONS) &&
+  spawnSync('jq', ['--version'], { windowsHide: true }).status !== 0)(
+  'Beta publishing compares primary and alternate host fingerprints on both sides', async () => {
+    const workflow = await fs.readFile(new URL('../.github/workflows/publish-beta.yml', import.meta.url), 'utf8')
+    const filter = workflow.match(/compatibility_filter='([^']+)'/)?.[1]
+    if (!filter) throw new Error('Missing Beta compatibility filter')
+    const canonical = (input: object, manifest = false) => {
+      const result = spawnSync('jq', ['-ceS', (manifest ? '.compatibility | ' : '') + filter], {
+        input: JSON.stringify(manifest ? { compatibility: input } : input), encoding: 'utf8', windowsHide: true
+      })
+      if (result.status !== 0) throw new Error(result.stderr)
+      return result.stdout.trim()
+    }
+    const base = { shellProtocol: 2, installProtocol: 3, dataSchema: 1, hostSha256: 'a'.repeat(64) }
+    const alternate = 'b'.repeat(64)
+    const target = { ...base, hostSha256Alternates: [alternate] }
+    const expected = canonical(target, true)
+    expect(canonical(base)).toBe(canonical(base, true))
+    expect(canonical({ ...base, hostSha256Alternates: [alternate.toUpperCase()] })).toBe(expected)
+    expect(canonical(base)).not.toBe(expected)
+    expect(canonical({ ...target, installProtocol: 4 })).not.toBe(expected)
+    expect(canonical({ ...target, hostSha256Alternates: ['c'.repeat(64)] })).not.toBe(expected)
+    expect(canonical({ ...target, hostSha256: alternate, hostSha256Alternates: [base.hostSha256] })).not.toBe(expected)
+    expect(() => canonical({ ...target, hostSha256Alternates: [base.hostSha256] })).toThrow(/Duplicate/)
+    expect(() => canonical({ ...target, hostSha256Alternates: ['bad'] })).toThrow(/Invalid/)
+  }
+)
 
 test('official release uses only the exact successful main push CI', () => {
   const head = '1234567890abcdef1234567890abcdef12345678'

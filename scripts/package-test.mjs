@@ -12,8 +12,8 @@ import { isWallpaperBuildInput } from './verify-wallpaper-host.mjs'
 const betaPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-beta\.[1-9]\d*$/
 const sourceDirectories = ['scripts', 'src', 'resources', 'shell', 'tests', 'theme-sdk']
 const buildConfigs = ['electron-builder.yml', 'electron.vite.config.ts', 'vitest.config.ts']
-// The isolated suite reads the authoritative release workflow in its pipeline tests.
-const workflowFixtures = ['.github/workflows/release.yml']
+// The isolated suite reads the authoritative release workflows in its pipeline tests.
+const workflowFixtures = ['.github/workflows/release.yml', '.github/workflows/publish-beta.yml']
 const excludedInputs = /^(?:\.env(?:\.|$)|\.git$|\.DS_Store$|node_modules$|__pycache__$)|\.(?:local|log)$/i
 
 function compareCoreVersions(a, b) {
