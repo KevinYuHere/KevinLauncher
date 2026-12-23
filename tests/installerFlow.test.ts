@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { installLauncher } from '../src/main/services/installerFlow'
 import type { SpaceNeed } from '../src/main/services/diskSpace'
-import { GAME_FILE_CATALOG_NAME } from '../src/shared/paths'
+import { programDataOverlap, GAME_FILE_CATALOG_NAME } from '../src/shared/paths'
 
 const fixture = vi.hoisted(() => ({
   root: '', current: '', target: '', version: '3.1.0', previous: null as string | null, closing: vi.fn(async () => true),
@@ -80,4 +80,19 @@ it('charges the target volume for the new snapshot and retained file index befor
   expect(fixture.capacity.mock.calls.at(-1)?.[0]).toEqual([{path: fixture.target, bytes: staged}])
   expect(fixture.committed).not.toHaveBeenCalled()
   expect(await readFile(join(fixture.current, 'config.json'), 'utf8')).toBe(config)
+})
+
+it('checks both existing and target data roots before staging any program files', async () => {
+  await expect(installLauncher(join(fixture.current, 'app'), fixture.target, vi.fn())).rejects.toThrow('用户数据目录不能与安装目录')
+  const program = join(fixture.root, 'KevinLauncher')
+  await expect(installLauncher(program, join(program, 'data'), vi.fn())).rejects.toThrow('用户数据目录不能与安装目录')
+  expect(fixture.closing).not.toHaveBeenCalled()
+  expect(fixture.committed).not.toHaveBeenCalled()
+})
+
+it('recognizes program/data containment across separator and case changes but not prefix siblings', () => {
+  expect(programDataOverlap('C:/Apps/KL', 'c:\\apps\\kl\\')).toBe(true)
+  expect(programDataOverlap('C:/Apps/KL', 'c:\\apps')).toBe(true)
+  expect(programDataOverlap('C:/Apps/KL', 'C:/Apps/KL data')).toBe(false)
+  expect(programDataOverlap('C:/Apps/KL', 'D:/data', 'c:/apps/kl/sub')).toBe(true)
 })

@@ -25,7 +25,9 @@ import { HomeExtensionModules } from '../theme/moduleRuntime'
 import { useLongPress } from '../drag/useLongPress'
 import { pushOut2D, type Rect, type Size } from '../drag/resolve'
 import { showToast } from './toast'
-import DownloadButton, { type DownloadTone, type RingTone } from './DownloadButton'
+import DownloadButton from './DownloadButton'
+import { defaultLaunchMethod } from '@shared/appEntry'
+import { gameControls, isIdentityVApp } from '../gameControls'
 import LaunchDrawer, { type DrawerOption } from './LaunchDrawer'
 import ScrollText from './ScrollText'
 import Icon from './Icon'
@@ -33,19 +35,6 @@ import Ring from './Ring'
 import { formatBytes, formatEta, formatSpeed } from '../format'
 import { useDownloadSpeed } from '../useDownloadSpeed'
 import { homeModuleTextureKey } from '../theme/textureSession'
-
-/** Identity V's independent idv-login update control (never the game module). */
-export function isIdentityVApp(entry: Pick<AppEntry, 'addonId'> | null | undefined): boolean {
-  return entry?.addonId === 'identityv'
-}
-
-/**
- * A cached installer is only *downloaded*; the UI must not claim it is
- * installed. Without a verified cached package this is an update action.
- */
-export function identityVUpdateLabel(info: UpdateInfo | undefined): string {
-  return info?.installerReady ? '打开安装包' : '更新第三方启动器'
-}
 
 interface HomeViewProps {
   entry: AppEntry
@@ -253,25 +242,9 @@ export default function HomeView({
   const elapsed = (elapsedSec ?? 0) * 1000 + liveElapsed
 
   const status = updateStatus
-  const checking = status?.phase === 'checking'
-  const active =
-    !!status && (status.phase === 'checking' || status.phase === 'downloading' || status.phase === 'extracting')
-  const extracting = status?.phase === 'extracting'
-  const paused = status?.phase === 'paused'
-  const progress = status?.progress ?? 0
-  const stagePercent = Math.floor(progress * 100)
+  const { primary, independent, preAvailable, progress, percent: stagePercent, paused, checking, extracting } =
+    gameControls({ identityV: isIdentityVApp(entry), starting, running, info: updateInfo, status })
   const localStep = checking || (extracting && !status?.totalBytes)
-  const preActive = (active || paused) && status?.mode === 'preDownload'
-  const mainActive = (active || paused) && status?.mode === 'update'
-  const preDone = status?.phase === 'done' && status?.mode === 'preDownload'
-  const preAvailable =
-    !active && !paused && !preDone && !updateInfo?.preDownloadFinished && !!updateInfo?.preDownloadVersion
-  const updateAvailable = !!updateInfo?.hasUpdate
-  const identityV = isIdentityVApp(entry)
-  const installerReady = identityV && updateInfo?.installerReady === true
-  const idvUpdating = identityV && mainActive
-  const idvFailed = identityV && status?.phase === 'error' && status.mode === 'update'
-  const showIdvUpdate = identityV && (idvUpdating || idvFailed || installerReady || updateAvailable)
 
   const remaining =
     speed > 0 && status && status.totalBytes > 0
@@ -632,74 +605,12 @@ export default function HomeView({
     </>
   )
 
-  // One launch-button shape for every mode (see DownloadButton): the cap ring
-  // shows real progress with a pause / play state icon, and the label sits a
-  // fixed gap to its right. In the idle state the button shows the default
-  // launch method's name (the button is the "default" choice of the picker).
-  const defaultMethod =
-    entry.launchMethods.find((m) => m.id === entry.defaultLaunchMethodId) ??
-    entry.launchMethods[0] ??
-    null
-  const launchIcon =
-    !identityV && !active && !paused && preAvailable ? <Icon name="update" size={16} /> : undefined
-  let launchLabel = '启动'
-  let launchTone: DownloadTone = 'plain'
-  let launchProgress: number | null = null
-  let launchRing: RingTone = 'pre'
-  let launchClick: () => void = onLaunch
-  // The cap circle is the update / pre-download control. A pre-download merely
-  // being *available* must never replace the launch action (that made the launch
-  // button dead whenever a pre-download existed).
-  let circleClick: (() => void) | undefined
-  // Identity V is different by user request: the launch button always starts
-  // the selected idv-login, even while an update is available, downloading or
-  // has produced a cached installer. Its update control is a sibling button.
-  const idleLaunch = identityV
-    ? !starting && !running
-    : !starting && !running && !mainActive && !updateAvailable && !preActive
-  if (starting) {
-    launchLabel = '正在启动…'
-    launchClick = () => undefined
-  } else if (running) {
-    launchLabel = '停止'
-    launchTone = 'stop'
-    launchClick = onStop
-  } else if (!identityV && mainActive) {
-    launchLabel = paused ? '已暂停'
-      : checking ? (status?.mainProgress === 1 && progress ? `校验 ${stagePercent}%` : '检查中…')
-        : extracting && !progress ? '安装中…' : `${stagePercent}%`
-    launchTone = 'update'
-    launchProgress = progress
-    launchRing = 'update'
-    launchClick = onUpdateToggle
-    circleClick = onUpdateToggle
-  } else if (!identityV && updateAvailable) {
-    launchLabel = '开始更新'
-    launchTone = 'update'
-    launchClick = onUpdateToggle
-  } else if (!identityV && preActive) {
-    launchProgress = progress
-    // The ring pauses/resumes the pre-download; the main button still launches
-    // the game, exactly like an idle pre-download state.
-    circleClick = onPreDownloadToggle
-  } else if (!identityV && preAvailable) {
-    circleClick = onPreDownloadToggle
-  }
-  // While the drawer is open the button shows the default method's name.
-  if (idleLaunch && picker?.kind === 'launch') {
-    launchLabel = defaultMethod?.name?.trim() || '启动'
-  }
-
-  const idvPercent = `${Math.floor(progress * 100)}%`
-  const idvInstalling = identityV && status?.phase === 'extracting'
-  const idvChecking = identityV && checking
-  const idvButtonLabel = idvInstalling
-    ? '正在安装…'
-    : idvUpdating
-      ? paused ? `已暂停 · ${idvPercent}` : idvChecking ? `检查中 · ${idvPercent}` : `更新中 · ${idvPercent}`
-      : identityVUpdateLabel(updateInfo)
-
-  const methodPickerEnabled = idleLaunch && entry.launchMethods.length >= 2
+  const launchLabel = primary.idle && picker?.kind === 'launch'
+    ? defaultLaunchMethod(entry)?.name?.trim() || '启动'
+    : primary.label
+  const circleClick = primary.ring === 'update' ? onUpdateToggle
+    : primary.ring === 'pre' ? onPreDownloadToggle : undefined
+  const methodPickerEnabled = primary.idle && entry.launchMethods.length >= 2
   const linkedPickerEnabled = appLinked.length >= 2
 
   const drawerOptions: DrawerOption[] =
@@ -746,17 +657,19 @@ export default function HomeView({
       pickChoice('default')
       return
     }
-    launchClick()
+    if (primary.action === 'launch') onLaunch()
+    else if (primary.action === 'stop') onStop()
+    else if (primary.action === 'update') onUpdateToggle()
   }
 
   const launchControl = (
     <DownloadButton
       label={<ScrollText text={launchLabel} maxWidth={150} />}
-      tone={launchTone}
-      progress={launchProgress}
+      tone={primary.action === 'stop' || primary.action === 'update' ? primary.action : 'plain'}
+      progress={primary.progress}
       paused={paused}
-      ringTone={launchRing}
-      idleIcon={launchIcon}
+      ringTone={primary.ring ?? 'pre'}
+      idleIcon={preAvailable ? <Icon name="update" size={16} /> : undefined}
       selected={picker?.kind === 'launch' && pickHighlight === 'default'}
       onButtonClick={launchButtonClick}
       onCircleClick={circleClick}
@@ -775,28 +688,23 @@ export default function HomeView({
    * launch button (never nested inside it), and both pointer and click events
    * are stopped here so toggling the update can never start/stop the game.
    */
-  const idvUpdateControl = identityV && showIdvUpdate ? (
+  const idvUpdateControl = independent ? (
     <button
       className="linked-launch-pill glass"
-      aria-label={idvButtonLabel}
-      title={idvButtonLabel}
-      disabled={idvInstalling}
+      aria-label={independent.label}
+      title={independent.label}
+      disabled={independent.disabled}
       onPointerDown={(event) => event.stopPropagation()}
       onPointerUp={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation()
-        if (!idvInstalling) {
-          // Only the package the last check verified is sent back. While a
-          // task is running (including paused), this button controls the task
-          // and must not jump to the cached file.
-          onUpdateToggle(installerReady && !idvUpdating ? updateInfo?.installerRef : undefined)
-        }
+        if (!independent.disabled) onUpdateToggle(independent.installer)
       }}
     >
-      {idvUpdating && !idvInstalling
+      {independent.updating && !independent.disabled
         ? <Ring value={progress} size={18} stroke={2.5} />
         : <Icon name="update" size={16} />}
-      <ScrollText text={idvButtonLabel} maxWidth={160} />
+      <ScrollText text={independent.label} maxWidth={160} />
     </button>
   ) : null
 

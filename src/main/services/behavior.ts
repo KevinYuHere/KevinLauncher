@@ -4,6 +4,7 @@ import { join } from 'path'
 let closeToTray = false
 let quitting = false
 let tray: Tray | null = null
+let onBalloonClick: (() => void) | undefined
 let trayImage: NativeImage | null = null
 let getMainWindow: (() => BrowserWindow) | undefined
 
@@ -108,9 +109,20 @@ export async function ensureTray(): Promise<void> {
     ])
   )
   tray.on('click', showMainWindow)
+  tray.on('balloon-click', () => {
+    showMainWindow()
+    onBalloonClick?.()
+  })
+}
+
+export function sendTrayNotification(title: string, content: string, onClick: () => void): void {
+  if (!tray || quitting) throw new Error('Windows 托盘暂不可用，请稍后重试')
+  tray.displayBalloon({ title, content, noSound: true, respectQuietTime: true })
+  onBalloonClick = onClick
 }
 
 export function destroyTray(): void {
+  onBalloonClick = undefined
   tray?.destroy()
   tray = null
 }

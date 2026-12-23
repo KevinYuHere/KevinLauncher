@@ -252,7 +252,7 @@ app.whenReady().then(async () => {
       log('firstUseDiscovery: could not record eligibility (' + String(error) + ')')
     )
   }
-  registerIpc(mode)
+  const startReminders = registerIpc(mode)
   if (mode === 'app' && !recoveryFailed)
     await beginThemeSession().then(() => loadThemeRegistry()).catch(error => log('appearance: ' + String(error)))
   let preparedMigration: Awaited<ReturnType<typeof prepareUpgradeMigration>> | null = null
@@ -309,6 +309,7 @@ app.whenReady().then(async () => {
     }
   }
   await ensureTray()
+  startReminders?.()
   warmUpFonts()
 
   // Check GitHub Releases shortly after launch, then every 24 hours.

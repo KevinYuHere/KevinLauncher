@@ -36,6 +36,7 @@ export interface KevinHudCopySettingsProps {
   appName: string
   category?: string
   panelId?: string
+  emptyMessage?: string
   state: KevinHudCopyState
   actions: KevinHudCopyActions
 }
@@ -49,6 +50,7 @@ export default function KevinHudCopySettings({
   appName,
   category = 'HUD',
   panelId = 'kevin-hud-copy-settings',
+  emptyMessage = '还没有其他应用可以复制。添加其他应用后就可以在这里选择。',
   state,
   actions
 }: KevinHudCopySettingsProps): ReactElement {
@@ -94,7 +96,7 @@ export default function KevinHudCopySettings({
             </div>
           ) : sources !== null && sources.length === 0 ? (
             <div className="kh-copy-state" role="status">
-              <span>还没有其他应用可以复制。添加其他应用后就可以在这里选择。</span>
+              <span>{emptyMessage}</span>
               <button type="button" className="btn sm ghost" onClick={actions.onReload}>
                 重新读取
               </button>

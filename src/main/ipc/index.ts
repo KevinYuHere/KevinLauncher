@@ -1,4 +1,5 @@
 import { powerMonitor } from 'electron'
+import { registerReminderIpc } from './reminders'
 import { onBeforeShutdown } from '../services/shutdown'
 import { log } from '../services/logger'
 import type { PlaySessionRecord } from '../services/playTimeStore'
@@ -44,8 +45,9 @@ function recordSessions(records: PlaySessionRecord[], flush = false): void {
 /**
  * Registers every IPC handler and wires the cross-cutting events. Domain
  * handlers live in the sibling modules; this file only orchestrates them.
+ * The returned startup hook runs once the desktop tray is available.
  */
-export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): void {
+export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): (() => void) | undefined {
   registerInstallerIpc()
   registerWindowIpc()
   if (mode !== 'app') return
@@ -103,11 +105,13 @@ export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): void
   registerWallpaperIpc()
   registerMediaIpc()
   registerUpgradeMigrationIpc()
-  registerBackupIpc()
+  const reloadReminders = registerReminderIpc()
+  registerBackupIpc(reloadReminders)
   registerGachaIpc()
   registerGameHistoryImportIpc()
   registerUpdateIpc()
   registerAppUpdateIpc()
   registerGalleryIpc()
   registerHousekeepingIpc()
+  return reloadReminders
 }

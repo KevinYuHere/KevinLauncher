@@ -191,7 +191,7 @@ export const HOME_MODULES: {
   hideable: boolean
 }[] = [
   { id: 'info', name: '信息卡片', desc: '左下角的应用信息与累计使用时长', hideable: true },
-  { id: 'playtime', name: '使用时长', desc: '右下角显示使用时长，点击可查看统计', hideable: true },
+  { id: 'playtime', name: '使用时长', desc: '在主页查看使用时长和统计，展开设置可开启每日提醒', hideable: true },
   { id: 'wallpaper', name: '壁纸', desc: '左上角的上一张 / 下一张壁纸按钮', hideable: true },
   { id: 'linkedLaunch', name: '关联启动', desc: '一次启动多个应用的快捷按钮', hideable: true },
   { id: 'launch', name: '启动按钮', desc: '启动 / 更新 / 停止按钮（不可隐藏）', hideable: false }
@@ -317,6 +317,7 @@ export interface LinkedLaunch {
 export type AppearanceCopyGroup = 'glass' | 'wallpaper'
 
 export interface AppEntry {
+  dailyReminder?: import('./dailyReminders').DailyReminder & { since: number }
   extensionGame?: import('./extensionGames').ExtensionGameBinding
   id: string
   name: string
@@ -840,6 +841,7 @@ export type LauncherFontPatch = Partial<LauncherFontSelection>
 
 /** Launcher-wide (global) appearance + behavior settings. */
 export interface LauncherSettings {
+  reminderOptions?: import('./dailyReminders').ReminderOptions
   iconFile: string | null
   /**
    * Legacy single launcher font. Kept readable so configs and backups written
@@ -1196,6 +1198,9 @@ export interface KevinApi extends GameDiscoveryApi, GameHistoryImportApi, ThemeP
 
   annualReport(year: number): Promise<AnnualReport>
   saveAnnualReport(year: number, png: Uint8Array): Promise<boolean>
+  reminderStatus(): Promise<import('./dailyReminders').ReminderSnapshot>
+  editReminder(command: import('./dailyReminders').ReminderCommand): Promise<import('./dailyReminders').ReminderSnapshot>
+  onReminder(callback: (event: import('./dailyReminders').ReminderEvent) => void): () => void
   playTimeTotals(): Promise<Record<string, number>>
   playTimeSummary(appId: string, days?: number): Promise<PlayTimeTotals>
 

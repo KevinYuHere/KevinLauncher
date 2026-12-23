@@ -205,6 +205,14 @@ export class AppStore {
       ({ id, name, screenshotDirectory, themeWorkParams })))
   }
 
+  static reminderConfig() {
+    return this.snapshot(config => ({
+      apps: config.apps.map(({ id, name, addonId, extensionGame, dailyReminder }) =>
+        ({ id, name, game: !!(addonId || extensionGame || dailyReminder?.enabled), dailyReminder })),
+      options: config.launcher?.reminderOptions
+    }))
+  }
+
   static reload(): Promise<void> {
     return enqueue(async (file) => {
       state = undefined
@@ -433,6 +441,7 @@ function appliedVersionHistory(history: unknown, legacy?: string | null): string
 function launcherSettings(settings: LauncherConfig['launcher']): LauncherSettings {
   const fonts = resolveLauncherFonts(settings ?? {})
   return {
+    ...(settings?.reminderOptions && { reminderOptions: settings.reminderOptions }),
     iconFile: settings?.iconFile ?? null,
     fontFamily: normalizeLauncherFontFamily(settings?.fontFamily),
     fontFamilyEn: fonts.en,

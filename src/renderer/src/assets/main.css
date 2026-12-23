@@ -752,6 +752,28 @@ textarea {
   transform: translate(-50%, 0);
 }
 
+.daily-reminders .settings-action .select-box {
+  min-width: 0;
+  width: min(200px, 100%);
+}
+.daily-reminders .kh-copy .select-box {
+  width: min(310px, 36vw);
+}
+.reminder-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.daily-reminders .reminder-time .select-box {
+  width: 96px;
+  flex: 1 1 auto;
+}
+.daily-reminders .settings-name { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .daily-reminders .kh-copy .select-box { width: min(310px, 100%); }
+  .module-controls { flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
+}
 .module-controls {
   display: flex;
   align-items: center;

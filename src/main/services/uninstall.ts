@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto'
 import { promises as fs } from 'fs'
 import { basename, dirname, join, resolve } from 'path'
 import { createInterface } from 'readline'
-import { directoriesOverlap } from '@shared/paths'
+import { programDataOverlap } from '@shared/paths'
 import { assertTrialInstallDirectory, launcherExecutableName, launcherRuntimeExecutableName } from './buildIdentity'
 import { isFileSystemRoot } from './directoryPath'
 import { closeRunningInstances, readInstallInfo, uninstallIntegrationScript } from './install'
@@ -437,7 +437,7 @@ export async function prepareUninstall(options: {
   })
   if (dataDir && (isFileSystemRoot(dataDir) ||
       dataDir.toLowerCase() !== resolve(options.dataDir).toLowerCase() ||
-      directoriesOverlap(dataDir, installDir))) throw new Error('用户数据目录已改变，未执行卸载')
+      programDataOverlap(installDir, dataDir))) throw new Error('用户数据目录已改变，未执行卸载')
   const dataDirId = dataDir ? await directoryIdentity(dataDir) : undefined
   const dataParentId = dataDir ? await directoryIdentity(dirname(dataDir)) : undefined
   onProgress?.('正在等待启动器保存数据并退出…')

@@ -1,7 +1,7 @@
 import { promises as fs, type Stats } from 'fs'
 import { basename, dirname, join, sep } from 'path'
 import { loadJsonSafe, renameWithRetry, writeFileAtomic } from './atomicFile'
-import { isMediaFilename, MEDIA_DIRECTORIES } from '@shared/mediaReferences'
+import { ENDFIELD_SYNC_PATH, isImportFile, MEDIA_DIRS, ROOT_FILES } from './settingsBackupFiles'
 import { isObject, normalizeLauncherConfig, type LauncherConfig } from './configValidation'
 import { themeId, validateChoice } from '@shared/themeChoice'
 import { isSemVerVersion } from '@shared/version'
@@ -9,13 +9,10 @@ import { mediaReferences } from './mediaFiles'
 import { validateThemeModuleStore } from './themeModuleState'
 import { log } from './logger'
 import { isPlayTimeData } from './playTimeStats'
-import { ENDFIELD_SYNC_DIRECTORY, isEndfieldSyncAppId, validateEndfieldSyncState } from '../gacha/endfieldSyncState'
+import { validateEndfieldSyncState } from '../gacha/endfieldSyncState'
 
 const WORK_DIR = 'import-staging'
 const JOURNAL = 'journal.json'
-const ROOT_FILES = new Set(['config.json', 'playtime.json', 'auth.json', 'theme-choice.json', 'theme-modules.json'])
-const MEDIA_DIRS = new Set<string>(MEDIA_DIRECTORIES)
-const ENDFIELD_SYNC_PATH = join('gacha', ENDFIELD_SYNC_DIRECTORY)
 
 interface ImportEntry {
   name: string
@@ -29,21 +26,6 @@ interface Journal {
 }
 
 export class SettingsImportRecoveryError extends Error {}
-
-/** File names this importer owns. Accepts native and archive (`/`) separators. */
-export function isImportFile(name: string): boolean {
-  const [directory, file, ...children] = name.split(/[\\/]/)
-  if (!file) return ROOT_FILES.has(name.toLowerCase())
-  if (directory.toLowerCase() === 'gacha' && file.toLowerCase() === ENDFIELD_SYNC_DIRECTORY) {
-    const [leaf] = children
-    return children.length === 1 && isMediaFilename(leaf) && /\.json$/i.test(leaf) &&
-      isEndfieldSyncAppId(leaf.slice(0, -5))
-  }
-  if (children.length || !isMediaFilename(file)) return false
-  if (directory.toLowerCase()==='theme-packs') return /^[a-z][a-z0-9.-]+\.kltheme$/.test(file) && !file.startsWith('official.')
-  if (MEDIA_DIRS.has(directory.toLowerCase())) return true
-  return directory.toLowerCase() === 'gacha' && /^[a-z0-9_-]+\.json$/i.test(file)
-}
 
 async function lstat(path: string): Promise<Stats | null> {
   return fs.lstat(path).catch((error: NodeJS.ErrnoException) => {

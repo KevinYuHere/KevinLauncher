@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  advanceDataGeneration, runWithDataAccess, withExclusiveDataAccess, withGameUpdatesIdle, withShutdownDataAccess
+  advanceDataGeneration, runWithDataAccess, withExclusiveDataAccess, launcherUpdateAccess, withShutdownDataAccess
 } from '../src/main/ipc/dataAccess'
+import { OperationCoordinator } from '../src/main/services/operationCoordinator'
 
 function gate(): { wait: Promise<void>; open: () => void } {
   let open!: () => void
@@ -16,7 +17,7 @@ describe('data checkpoint coordination', () => {
     const waiting = vi.fn()
     const install = vi.fn(async () => {})
     const game = runWithDataAccess('update:start', () => first.wait)
-    const update = withGameUpdatesIdle(waiting, install)
+    const update = launcherUpdateAccess.installWhenIdle(waiting, install)
     const later = runWithDataAccess('update:start', async () => {
       await second.wait
       throw new Error('game failed')
@@ -25,7 +26,7 @@ describe('data checkpoint coordination', () => {
     first.open()
     await game
     await expect(runWithDataAccess('apps:list', () => 'available')).resolves.toBe('available')
-    await expect(withExclusiveDataAccess(async () => {})).rejects.toThrow('游戏更新')
+    await expect(withExclusiveDataAccess('snapshot', async () => {})).rejects.toThrow('游戏更新')
     expect(install).not.toHaveBeenCalled()
     second.open()
     await Promise.all([update, failure])
@@ -36,7 +37,7 @@ describe('data checkpoint coordination', () => {
   it('prevents a game from entering during installation and reopens admission on failure', async () => {
     const installing = gate()
     const waiting = vi.fn()
-    const update = withGameUpdatesIdle(waiting, async () => {
+    const update = launcherUpdateAccess.installWhenIdle(waiting, async () => {
       await installing.wait
       throw new Error('backup failed')
     })
@@ -54,7 +55,7 @@ describe('data checkpoint coordination', () => {
     const ready = gate()
     const game = runWithDataAccess('update:start', () => ready.wait)
     const install = vi.fn(async () => {})
-    const update = withGameUpdatesIdle(vi.fn(), install)
+    const update = launcherUpdateAccess.installWhenIdle(vi.fn(), install)
     const quit = withShutdownDataAccess(async () => ready.open(), async () => {
       throw new Error('save failed')
     })
@@ -70,7 +71,7 @@ describe('data checkpoint coordination', () => {
       await prior.wait
       sequence.push('committed')
     })
-    const snapshot = runWithDataAccess('data:export', () => withExclusiveDataAccess(async () => {
+    const snapshot = runWithDataAccess('data:export', () => withExclusiveDataAccess('snapshot', async () => {
       sequence.push('snapshot')
       await checkpoint.wait
     }))
@@ -85,7 +86,7 @@ describe('data checkpoint coordination', () => {
 
   it('rejects waiting commands for the old data after replacement', async () => {
     const checkpoint = gate()
-    const replaced = withExclusiveDataAccess(async () => {
+    const replaced = withExclusiveDataAccess('import', async () => {
       await checkpoint.wait
       advanceDataGeneration()
     })
@@ -97,5 +98,54 @@ describe('data checkpoint coordination', () => {
     expect(write).not.toHaveBeenCalled()
     await runWithDataAccess('apps:update', write)
     expect(write).toHaveBeenCalledOnce()
+  })
+})
+
+describe('launcher update and data replacement', () => {
+  it('keeps backups available while disallowing import and migration during a download', async () => {
+    const { launcher, withExclusiveDataAccess: exclusive } = new OperationCoordinator()
+    const download = gate()
+    const task = launcher.run({ kind: 'download', retry: vi.fn() }, () => download.wait)
+    const replace = vi.fn(async () => 'ok')
+    await expect(exclusive('import', replace)).rejects.toThrow('再导入数据')
+    await expect(exclusive('move', replace)).rejects.toThrow('再迁移数据')
+    expect(replace).not.toHaveBeenCalled()
+    await expect(exclusive('snapshot', replace)).resolves.toBe('ok')
+    download.open()
+    await task
+    await expect(exclusive('move', replace)).resolves.toBe('ok')
+  })
+
+  it('decides replacement after admitted readers drain and releases the gate on errors', async () => {
+    const c = new OperationCoordinator()
+    const reader = gate()
+    const work = c.run('normal', () => reader.wait)
+    const download = gate()
+    const task = c.launcher.run({ kind: 'download', retry: vi.fn() }, () => download.wait)
+    const replacing = c.withExclusiveDataAccess('import', async () => { throw new Error('invalid archive') })
+    const queued = vi.fn()
+    const pending = c.run('normal', queued)
+    download.open()
+    await task
+    expect(queued).not.toHaveBeenCalled()
+    reader.open()
+    await expect(replacing).rejects.toThrow('invalid archive')
+    await Promise.all([work, pending])
+    expect(queued).toHaveBeenCalledOnce()
+    await expect(c.run('game', () => true)).resolves.toBe(true)
+  })
+
+  it('does not admit a queued game for a replaced data generation, and leaves cancellation live', async () => {
+    const c = new OperationCoordinator()
+    const done = gate()
+    const moving = c.withExclusiveDataAccess('move', async () => {
+      await done.wait
+      c.advanceDataGeneration()
+    })
+    const start = vi.fn()
+    const blocked = expect(c.run('game', start)).rejects.toMatchObject({ code: 'DATA_MOVED' })
+    await c.run('bypass', () => done.open())
+    await Promise.all([moving, blocked])
+    expect(start).not.toHaveBeenCalled()
   })
 })

@@ -5,6 +5,7 @@ import type { AppUpdateDelta, AppUpdateInfo, AppUpdateState, AppUpdateStatus } f
 import { compareVersions, isNewerVersion, pickNewestVersion } from '@shared/version'
 import { downloadPayload, extractPayload, verifyPayloadDownload } from './updateDownload'
 import { applyAppDelta } from './appUpdateDelta'
+import { OperationCoordinator, type LauncherUpdateAccess } from './operationCoordinator'
 import { backupUserData, requireBackup } from './dataBackup'
 import { estimateDataCopyBytes } from './dataDir'
 import {
@@ -821,42 +822,34 @@ export class AppUpdateChecker {
   }
 
   async completeHost(): Promise<void> {
-    if (!(await this.needsHostCompletion()) || this.running) return
-    const transfer=this.pendingDataTransfer()
-    if(transfer) {
-      void transfer.catch(()=>{})
-      throw Error('数据正在迁移或启动器正在关闭，请稍后重试')
-    }
-    this.running=true
-    const version=this.current(), controller=new AbortController()
-    this.controller=controller
-    this.pendingVersion=version
-    this.patch({phase:'downloading',version,critical:false,percent:0,message:'正在查询本版本完整安装包…',error:undefined})
-    try {
-      const info=await refreshManifest(version)
-      controller.signal.throwIfAborted()
-      if(info.version!==version || !hasVerifiedInstaller(info)) throw Error('此版本缺少可验证的完整安装包，请运行本地完整安装包')
-      this.taskInfo={...info,critical:false}
-      await this.run(this.taskInfo,controller,true)
-    } catch(error) {
-      this.patch(controller.signal.aborted?{phase:'paused',message:'已暂停'}:
-        {phase:'error',message:'无法取得本版本安装包',error:(error as Error).message})
-      if(!controller.signal.aborted) throw error
-    } finally {this.running=false;this.pendingVersion=undefined}
+    if (!(await this.needsHostCompletion())) return
+    await this.access.run({ kind: 'host' }, async () => {
+      const version = this.current()
+      const controller = new AbortController()
+      this.controller = controller
+      this.pendingVersion = version
+      try {
+        this.patch({ phase: 'downloading', version, critical: false, percent: 0, message: '正在查询本版本完整安装包…', error: undefined })
+        const info = await refreshManifest(version)
+        controller.signal.throwIfAborted()
+        if (info.version !== version || !hasVerifiedInstaller(info)) {
+          throw Error('此版本缺少可验证的完整安装包，请运行本地完整安装包')
+        }
+        this.taskInfo = { ...info, critical: false }
+        await this.run(this.taskInfo, controller, true)
+      } catch (error) {
+        this.patch(controller.signal.aborted ? { phase: 'paused', message: '已暂停' } :
+          { phase: 'error', message: '无法取得本版本安装包', error: (error as Error).message })
+        if (!controller.signal.aborted) throw error
+      } finally {
+        this.pendingVersion = undefined
+      }
+    })
   }
+
   constructor(
-    private readonly pendingDataTransfer: () => Promise<void> | undefined = () => undefined,
-    private readonly withUpdateBackup: (
-      reason: string, apply: () => Promise<void>, checkSpace: () => Promise<void>
-    ) => Promise<void> =
-      async (reason, apply, checkSpace) => {
-        await checkSpace()
-        requireBackup(await backupUserData(reason))
-        await apply()
-      },
-    private readonly withGameUpdatesIdle: (
-      onWaiting: () => void, install: (waited: boolean) => Promise<void>
-    ) => Promise<void> = (_onWaiting, install) => install(false)
+    private readonly access: LauncherUpdateAccess = new OperationCoordinator().launcher,
+    private readonly checkpointData: () => Promise<void> = async () => {}
   ) {}
 
   private info: AppUpdateInfo | null = null
@@ -866,7 +859,6 @@ export class AppUpdateChecker {
   private stateListeners = new Set<(state: AppUpdateState) => void>()
   private state: AppUpdateState = { ...IDLE_STATE }
   private controller: AbortController | null = null
-  private running = false
   private pendingVersion: string | undefined
   private activeCheck: Promise<AppUpdateStatus> | undefined
   private activeCheckChannel: Channel | undefined
@@ -996,11 +988,9 @@ export class AppUpdateChecker {
   }
 
   /** Fake download progress (used with `fakeSpec`). */
-  private simulateFake(info: AppUpdateInfo): void {
-    if (!trialBuild) return
+  private async simulateFake(info: AppUpdateInfo): Promise<void> {
     const total = 1048576
     let transferred = 0
-    this.running = true
     this.patch({
       phase: 'downloading',
       version: info.version,
@@ -1011,21 +1001,23 @@ export class AppUpdateChecker {
       installPercent: 0,
       message: ''
     })
-    const timer = setInterval(() => {
-      transferred += total / 40
-      if (transferred >= total) {
-        clearInterval(timer)
-        this.running = false
-        this.patch({ phase: 'done', percent: 100, transferred: total, installPercent: 100 })
-        return
-      }
-      this.patch({
-        percent: (transferred / total) * 100,
-        transferred,
-        bytesPerSecond: total / 3,
-        installPercent: 0
-      })
-    }, 150)
+    await new Promise<void>(resolve => {
+      const timer = setInterval(() => {
+        transferred += total / 40
+        if (transferred >= total) {
+          clearInterval(timer)
+          this.patch({ phase: 'done', percent: 100, transferred: total, installPercent: 100 })
+          resolve()
+          return
+        }
+        this.patch({
+          percent: (transferred / total) * 100,
+          transferred,
+          bytesPerSecond: total / 3,
+          installPercent: 0
+        })
+      }, 150)
+    })
   }
 
   status(): AppUpdateStatus {
@@ -1059,7 +1051,7 @@ export class AppUpdateChecker {
   }
 
   isRunning(): boolean {
-    return this.running
+    return this.access.isActive()
   }
 
   /** Subscribe to "a newer version is available" notifications. */
@@ -1098,7 +1090,7 @@ export class AppUpdateChecker {
       log(`appUpdate: v${info.version} is a critical update — starting automatically`)
       setTimeout(() => {
         // A later check may already have replaced it; never start a stale one.
-        if (!this.running && this.info?.version === info.version) this.begin(false, info)
+        if (!this.access.isActive() && this.info?.version === info.version) this.begin(false, info)
       }, CRITICAL_AUTOSTART_DELAY)
     }
     for (const listener of this.listeners) listener(info)
@@ -1469,20 +1461,21 @@ export class AppUpdateChecker {
       void this.completeHost().catch(error=>log('appUpdate: '+String(error)))
       return
     }
-    if (!info || this.running || info.version === this.rejectedVersion || !SAFE_VERSION.test(info.version) ||
+    if (!info || this.access.isActive() || info.version === this.rejectedVersion || !SAFE_VERSION.test(info.version) ||
         !isNewerVersion(info.version, this.current()) ||
         !isVersionForChannel(info.version, this.channel)) return
     if (trialBuild) {
-      this.simulateFake(info)
+      void this.access.run({ kind: 'preview' }, () => this.simulateFake(info))
       return
     }
-    const transfer = this.pendingDataTransfer()
-    if (transfer) {
-      void transfer.then(() => {
-        if (this.info?.version === info.version || this.taskInfo?.version === info.version) this.begin(retry, info)
-      }).catch((error) => log(`appUpdate: waiting for data recovery (${String(error)})`))
-      return
+    const resume = () => {
+      if (this.info?.version === info.version || this.taskInfo?.version === info.version) this.begin(retry, info)
     }
+    void this.access.run({ kind: 'download', retry: resume }, () => this.startDownload(info, retry))
+      .catch(error => log(`appUpdate: ${String(error)}`))
+  }
+
+  private async startDownload(info: AppUpdateInfo, retry: boolean): Promise<void> {
     if (this.criticalRetryTimer) {
       clearTimeout(this.criticalRetryTimer)
       this.criticalRetryTimer = null
@@ -1500,16 +1493,16 @@ export class AppUpdateChecker {
       void shell.openExternal(info.htmlUrl)
       return
     }
-    this.running = true
     this.taskInfo = info
     // Hold on to the info for the whole run: a later (failed) check must not
     // change what is being downloaded.
     this.controller = new AbortController()
     this.pendingVersion = info.version
-    void this.run(info, this.controller).finally(() => {
-      this.running = false
+    try {
+      await this.run(info, this.controller)
+    } finally {
       this.pendingVersion = undefined
-    })
+    }
   }
 
   /**
@@ -1584,7 +1577,7 @@ export class AppUpdateChecker {
   }
 
   private installWhenReady(file: VerifiedDownload, install: () => Promise<void>): Promise<void> {
-    return this.withGameUpdatesIdle(() => {
+    return this.access.installWhenIdle(() => {
       this.patch({
         phase: 'waitingForGame',
         message: '游戏更新和预下载全部完成或暂停后，启动器会自动安装更新。'
@@ -1676,13 +1669,14 @@ export class AppUpdateChecker {
           message: '正在安装更新…'
         })
         const data = app.getPath('userData')
-        await this.withUpdateBackup(`update ${info.version}`, async () => {
-          await this.applyHotUpdate(payload.path, info, delta, staging, controller)
-        }, async () => {
+        await this.access.withSnapshot(async () => {
+          await this.checkpointData()
           await requireDiskSpace([
             { path: data, bytes: await estimateDataCopyBytes(data) },
             { path: process.resourcesPath, bytes: info.installSize }
           ])
+          requireBackup(await backupUserData(`update ${info.version}`))
+          await this.applyHotUpdate(payload.path, info, delta, staging, controller)
         })
         awaitingSave = true
         await flushBeforeShutdown(async () => {
@@ -1730,7 +1724,7 @@ export class AppUpdateChecker {
         if (this.criticalRetryTimer) clearTimeout(this.criticalRetryTimer)
         this.criticalRetryTimer = setTimeout(() => {
           this.criticalRetryTimer = null
-          if (!this.running && this.taskInfo?.version === info.version) this.begin(true, info)
+          if (!this.access.isActive() && this.taskInfo?.version === info.version) this.begin(true, info)
         }, CRITICAL_RETRY_DELAY)
         return
       }

@@ -34,9 +34,9 @@ export default function Select({
   const closeTimer = useRef(0)
   const [rect, setRect] = useState<{
     left: number
-    top: number
+    top?: number
+    bottom?: number
     width: number
-    up: boolean
     maxHeight: number
   } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -66,7 +66,9 @@ export default function Select({
     const maxHeight = Math.max(0, Math.min(300, up ? above : below))
     const width = Math.min(r.width, Math.max(0, window.innerWidth - 16))
     const left = Math.max(8, Math.min(window.innerWidth - width - 8, r.left))
-    setRect({ left, top: up ? r.top - 6 : r.bottom + 6, width, up, maxHeight })
+    // Anchor from the appropriate viewport edge. The exit animation owns transform.
+    const anchor = up ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }
+    setRect({ left, ...anchor, width, maxHeight })
     setClosing(false)
     setHighlighted(Math.max(0, options.findIndex((option) => option.value === value)))
     setOpen(true)
@@ -157,9 +159,9 @@ export default function Select({
             style={{
               left: rect.left,
               top: rect.top,
+              bottom: rect.bottom,
               width: rect.width,
-              maxHeight: rect.maxHeight,
-              transform: rect.up ? 'translateY(-100%)' : undefined
+              maxHeight: rect.maxHeight
             }}
           >
             <span className="wp-region-layer" aria-hidden="true" />

@@ -2,6 +2,9 @@ import { powerMonitor, type BrowserWindow } from 'electron'
 
 let locked = false
 let suspended = false
+export function sessionUnavailable(): boolean {
+  return locked || suspended || powerMonitor.getSystemIdleState(1) === 'locked'
+}
 const drawable = new WeakMap<BrowserWindow, boolean>()
 const focused = new WeakMap<BrowserWindow, boolean>()
 

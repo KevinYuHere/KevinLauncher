@@ -3,7 +3,7 @@ import { handleIpc } from './access'
 import { spawn } from 'child_process'
 import { once } from 'events'
 import { dirname, join, win32 } from 'path'
-import { directoriesOverlap } from '@shared/paths'
+import { resolveDataMoveTarget } from '../services/installationLayout'
 import { markQuitting } from '../services/behavior'
 import {
   defaultInstallDir,
@@ -26,7 +26,7 @@ import { installLauncher } from '../services/installerFlow'
 import { DataDirectoryRecoveryError } from '../services/dataMoveJournal'
 import { currentAppVersion } from '../services/appVersion'
 import { directorySize } from '../services/updateDownload'
-import { appUpdate, checkpointData, runtime } from './context'
+import { checkpointData, runtime } from './context'
 import { advanceDataGeneration, requireDataRecovery, withExclusiveDataAccess } from './dataAccess'
 import { launcherExecutableName, trialBuild } from '../services/buildIdentity'
 import { runSetupTask, setupTaskActive } from '../services/setupTask'
@@ -107,13 +107,9 @@ export function registerInstallerIpc(): void {
   /** Moves the data to `dir` and restarts the launcher. */
   handleIpc('dataDir:set', async (e, dir: string) => {
     if (trialBuild) throw new Error('测试版使用固定的数据目录，不能修改')
-    const target = await realDirectoryPath(normalizeDataDir(requireAbsoluteDirectory(dir)))
-    if (directoriesOverlap(target, await realDirectoryPath(dirname(process.execPath)))) {
-      throw new Error('数据目录不能与程序目录相同，也不能互相包含')
-    }
+    const target = await resolveDataMoveTarget(requireAbsoluteDirectory(dir))
     const sender = e.sender
-    return withExclusiveDataAccess(async () => {
-      if (appUpdate.isRunning()) throw new Error('启动器正在更新，请等更新完成后再迁移数据')
+    return withExclusiveDataAccess('move', async () => {
       const resumePolling = runtime.pausePolling()
       try {
         await switchDataDir(target, checkpointData, (step) => {

@@ -69,7 +69,11 @@ const wallpaper: Check = (v) => fields(v, { id, name: string, file: isMediaFilen
 const themeAreas: Check = (v) => isObject(v) && Object.entries(v).every(
   ([area, theme]) => typeof theme === 'string' && (!isSpecialAreaId(area) || isSpecialThemeId(theme))
 )
+const minute: Check = v => Number.isInteger(v) && range(0, 1439)(v)
 const launcher: Check = (v) => fields(v, {
+  reminderOptions: v => fields(v, {
+    paused: boolean, quiet: boolean, from: minute, until: minute, deferPlaying: boolean, showNames: boolean, toast: boolean
+  }, ['paused', 'quiet', 'from', 'until', 'deferPlaying', 'showNames', 'toast']) && isObject(v) && v.from !== v.until,
   iconFile: nullable(isMediaFilename),
   fontFamily: nullable(string),
   fontFamilyEn: nullable(string),
@@ -86,6 +90,10 @@ const homeModule: Check = (v) => fields(v, {
   visible: boolean, draggable: boolean, x: nullable(range(0, 1)), y: nullable(range(0, 1))
 })
 const appFields: Record<string, Check> = {
+  dailyReminder: v => fields(v, {
+    enabled: boolean, at: minute, reset: minute, urgent: boolean,
+    lead: value => minute(value) && value !== 0, since: range(0, Number.MAX_SAFE_INTEGER)
+  }, ['enabled', 'at', 'reset', 'urgent', 'lead', 'since']),
   extensionGame: v => fields(v, {pack: themeId, profile: id, installDirectory: string, launchExecutable: isProfileExecutable, monitorExecutable: isProfileExecutable},
     ['pack','profile','installDirectory','launchExecutable','monitorExecutable']),
   id, name: string, moduleLabel: nullable(string), launchMethods: list(method), defaultLaunchMethodId: id,

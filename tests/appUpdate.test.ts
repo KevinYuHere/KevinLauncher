@@ -12,7 +12,7 @@ import {
   parseBetaVerification, parseUpdateCompatibility, parseUpdateManifest
 } from '../src/main/services/appUpdateManifest'
 import {
-  pendingDataTransfer, runWithDataAccess, withExclusiveDataAccess, withGameUpdatesIdle, withShutdownDataAccess
+  launcherUpdateAccess, runWithDataAccess, withExclusiveDataAccess, withShutdownDataAccess
 } from '../src/main/ipc/dataAccess'
 
 const mocks = vi.hoisted(() => ({
@@ -207,7 +207,7 @@ function stubConventionalBeta(
 
 /** A checker whose auto-start waits forever, so a check can be inspected in isolation. */
 function blockedChecker(): AppUpdateChecker {
-  return new AppUpdateChecker(() => new Promise<void>(() => {}))
+  return new AppUpdateChecker({ ...launcherUpdateAccess, run: () => new Promise<void>(() => {}) })
 }
 
 function stableManifest(releaseVersion: string, critical = false): Record<string, unknown> {
@@ -372,6 +372,26 @@ function stubRelease(
 }
 
 describe('update manifest integrity', () => {
+  it('revalidates queued starts after a data move and only downloads the offer once', async () => {
+    const download = stubRelease('44.7.0', () => asset)
+    const checker = new AppUpdateChecker(launcherUpdateAccess)
+    await checker.check()
+    const hold = Promise.withResolvers<void>()
+    const moving = withExclusiveDataAccess('move', () => hold.promise)
+    try {
+      checker.begin()
+      checker.begin()
+      expect(checker.isRunning()).toBe(false)
+      expect(download).not.toHaveBeenCalled()
+    } finally {
+      hold.resolve()
+      await moving
+    }
+    await vi.waitFor(() => expect(checker.stateSnapshot().phase).toBe('done'))
+    expect(download).toHaveBeenCalledOnce()
+    expect(mocks.relaunch).toHaveBeenCalledOnce()
+  })
+
   it('auto-starts a critical update but leaves an early pre-download controllable until it drains', async () => {
     const fetchMock = stubGitHub([stableRelease(version)], {
       stableVersions: [version], criticalStableVersions: [version]
@@ -379,12 +399,7 @@ describe('update manifest integrity', () => {
     const { promise, resolve } = Promise.withResolvers<void>()
     const game = runWithDataAccess('update:start', () => promise)
     const checkpoint = vi.fn()
-    const checker = new AppUpdateChecker(pendingDataTransfer, (_reason, apply, checkSpace) =>
-      withExclusiveDataAccess(async () => {
-        checkpoint()
-        await checkSpace()
-        await apply()
-      }), withGameUpdatesIdle)
+    const checker = new AppUpdateChecker(launcherUpdateAccess, checkpoint)
     const phases: string[] = []
     checker.onState(state => phases.push(state.phase))
     try {
@@ -395,7 +410,7 @@ describe('update manifest integrity', () => {
       expect(checker.isRunning()).toBe(true)
       checker.begin()
       checker.toggle()
-      expect(pendingDataTransfer()).toBeUndefined()
+      await expect(runWithDataAccess('apps:list', () => 'readable')).resolves.toBe('readable')
       await expect(runWithDataAccess('update:status', () => 'downloading')).resolves.toBe('downloading')
       expect(checkpoint).not.toHaveBeenCalled()
       expect(mocks.relaunch).not.toHaveBeenCalled()
@@ -410,6 +425,8 @@ describe('update manifest integrity', () => {
     expect(checker.stateSnapshot()).toMatchObject({ phase: 'done', critical: true, retry: 0 })
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('-app.zip'))).toHaveLength(1)
     expect(checkpoint).toHaveBeenCalledOnce()
+    expect(mocks.backup).toHaveBeenCalledWith(`update ${version}`)
+    expect(checkpoint.mock.invocationCallOrder[0]).toBeLessThan(mocks.backup.mock.invocationCallOrder[0])
     expect(mocks.extract).toHaveBeenCalledOnce()
     expect(mocks.relaunch).toHaveBeenCalledOnce()
   })
@@ -421,7 +438,7 @@ describe('update manifest integrity', () => {
       game = runWithDataAccess('update:start', () => promise)
       return asset
     })
-    const checker = new AppUpdateChecker(pendingDataTransfer, undefined, withGameUpdatesIdle)
+    const checker = new AppUpdateChecker(launcherUpdateAccess)
     await checker.check()
     checker.begin()
     try {
@@ -442,7 +459,7 @@ describe('update manifest integrity', () => {
     stubRelease('45.0.0', () => asset)
     const { promise, resolve } = Promise.withResolvers<void>()
     const game = runWithDataAccess('update:start', () => promise)
-    const checker = new AppUpdateChecker(pendingDataTransfer, undefined, withGameUpdatesIdle)
+    const checker = new AppUpdateChecker(launcherUpdateAccess)
     await checker.check()
     checker.begin()
     try {
@@ -632,7 +649,7 @@ describe('update manifest integrity', () => {
       return rename(source, target)
     })
     try {
-      const checker = new AppUpdateChecker(pendingDataTransfer)
+      const checker = new AppUpdateChecker(launcherUpdateAccess)
       await checker.check()
       checker.begin()
       await vi.waitFor(() => expect(checker.isRunning()).toBe(false))

@@ -47,13 +47,13 @@ describe('data transfer gate', () => {
       await updates.promise
       events.push('existing')
     })
-    const migrating = withExclusiveDataAccess(async () => {
+    const migrating = withExclusiveDataAccess('move', async () => {
       events.push('migrating')
       await transfer.promise
       events.push('commit')
     })
     const queued = runWithDataAccess('playtime:session-ended', () => events.push('queued'))
-    await expect(withExclusiveDataAccess(async () => undefined)).rejects.toThrow('正在导入或迁移')
+    await expect(withExclusiveDataAccess('snapshot', async () => undefined)).rejects.toThrow('正在导入或迁移')
     expect(events).toEqual([])
     updates.open()
     await existing

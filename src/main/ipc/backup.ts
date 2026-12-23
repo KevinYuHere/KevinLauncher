@@ -18,7 +18,7 @@ import {
   SettingsImportRecoveryError,
   stageSettingsBackup
 } from '../services/settingsBackup'
-import { appUpdate, broadcast, checkpointData, gacha, playTime, runtime } from './context'
+import { broadcast, checkpointData, gacha, playTime, runtime } from './context'
 import { advanceDataGeneration, requireDataRecovery, withExclusiveDataAccess } from './dataAccess'
 import { errorText } from './util'
 
@@ -27,7 +27,7 @@ import { errorText } from './util'
  * single zip. `data:import` overwrites the current data, so the renderer asks
  * the user to confirm first.
  */
-export function registerBackupIpc(): void {
+export function registerBackupIpc(onImported?: () => void): void {
   handleIpc('data:export', async (_event, includeThemePacks = false) => {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
     const picked = await dialog.showSaveDialog({
@@ -40,7 +40,7 @@ export function registerBackupIpc(): void {
     const stage = await fs.mkdtemp(join(tmpdir(), 'kl-export-'))
     let work: string | undefined
     try {
-      await withExclusiveDataAccess(async () => {
+      await withExclusiveDataAccess('snapshot', async () => {
         await checkpointData()
         await stageSettingsBackup(app.getPath('userData'), stage, includeThemePacks === true)
       })
@@ -90,8 +90,7 @@ export function registerBackupIpc(): void {
       ])
       const out = join(work, 'out')
       await extractSettingsArchive(zip, out, copied)
-      const result = await withExclusiveDataAccess(async () => {
-        if (appUpdate.isRunning()) throw new Error('启动器正在更新，请等更新完成后再导入数据')
+      const result = await withExclusiveDataAccess('import', async () => {
         for (const record of runtime.checkpointSessions()) await playTime.addSession(record)
         await Promise.all([playTime.flush(), gacha.flush()])
         const reload = async (): Promise<void> => {
@@ -106,6 +105,7 @@ export function registerBackupIpc(): void {
           throw error
         }
         advanceDataGeneration()
+        onImported?.()
         const config = await AppStore.load()
         const settings = await AppStore.launcherSettings()
         runtime.retainConfigured(new Set([

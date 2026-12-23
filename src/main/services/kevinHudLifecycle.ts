@@ -1,3 +1,4 @@
+import { launcherRestoreMode } from '@shared/launchWindowPolicy'
 import {
   normalizeKevinHudConfig,
   type KevinHudConfig,
@@ -1332,14 +1333,10 @@ export class KevinHudLifecycle {
     this.lastShownRealConfig = null
     this.lastShownAbsorbLauncher = false
     this.lastShownAutoRestore = false
-    // A non-absorbing HUD never moved the launcher, so its natural exit must
-    // not bring the window back or move focus, even when restoreLauncher=true.
-    // With afterLaunch=none, a healthy exit of an absorbed launch restores the
-    // launcher even when the app's own restoreLauncher option is off. The shell
-    // still verifies that this controller actually absorbed it.
-    if (eligible && absorbed && (config?.restoreLauncher || autoRestore)) {
-      this.restoreLauncher(!config?.restoreLauncher && autoRestore)
-    }
+    const restore = launcherRestoreMode({
+      eligible, absorbed, explicit: !!config?.restoreLauncher, automatic: autoRestore
+    })
+    if (restore !== 'none') this.restoreLauncher(restore === 'automatic')
   }
 
   private abortFinalExit(): void {

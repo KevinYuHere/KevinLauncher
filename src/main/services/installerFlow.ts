@@ -1,14 +1,14 @@
 import { app } from 'electron'
-import { dirname, join } from 'path'
-import { directoriesOverlap } from '@shared/paths'
+import { join } from 'path'
+import { resolveInstallationLayout } from './installationLayout'
 import type { InstallerProgress } from '@shared/types'
 import {
-  applyPayload, closeRunningInstances, installedVersion, normalizeInstallDir,
+  applyPayload, closeRunningInstances, installedVersion,
   writeShortcuts, writeUninstallEntry
 } from './install'
 import { backupDataDirectory, requireBackup } from './dataBackup'
 import {
-  currentDataDir, defaultDataDir, estimateDataCopyBytes, hasData, normalizeDataDir, realDirectoryPath, seedDataDir, writeDataDir
+  currentDataDir, estimateDataCopyBytes, hasData, seedDataDir, writeDataDir
 } from './dataDir'
 import { currentAppVersion } from './appVersion'
 import { clearUpgradeSource, recordUpgradeSource } from './appActivation'
@@ -16,7 +16,7 @@ import { AppStore } from './appStore'
 import { applyAutoStart } from './autostart'
 import { log } from './logger'
 import { compareVersions, isSemVerVersion } from '@shared/version'
-import { assertTrialInstallDirectory, launcherExecutableName, trialBuild } from './buildIdentity'
+import { launcherExecutableName, trialBuild } from './buildIdentity'
 import { requireDiskSpace } from './diskSpace'
 import { directorySize } from './updateDownload'
 
@@ -25,29 +25,7 @@ export async function installLauncher(
   dataPath: string | undefined,
   onProgress: (progress: InstallerProgress) => void
 ): Promise<string> {
-  const normalized = normalizeInstallDir(requested)
-  assertTrialInstallDirectory(normalized)
-  const dir = await realDirectoryPath(normalized)
-  const source = await realDirectoryPath(dirname(process.execPath))
-  const current = await realDirectoryPath(currentDataDir())
-  const defaultDirectory = await realDirectoryPath(defaultDataDir())
-  const inputDirectory = await realDirectoryPath(dataPath ?? current)
-  if (trialBuild && current.toLowerCase() !== inputDirectory.toLowerCase()) {
-    throw new Error('本地试用版只能使用固定的试用数据目录')
-  }
-  const existingPath = [current, defaultDirectory].some(
-    (path) => path.toLowerCase() === inputDirectory.toLowerCase()
-  )
-  const target = !dataPath || existingPath
-    ? inputDirectory
-    : await realDirectoryPath(normalizeDataDir(dataPath))
-
-  if (directoriesOverlap(dir, target) || directoriesOverlap(dir, current)) {
-    throw new Error('用户数据目录不能与安装目录相同，也不能互相包含')
-  }
-  if (directoriesOverlap(dir, source)) throw new Error('安装目录与安装包暂存目录不能互相包含')
-  const moving = current.toLowerCase() !== target.toLowerCase()
-  if (moving && directoriesOverlap(current, target)) throw new Error('新旧数据目录不能互相包含')
+  const { dir, source, current, target, moving } = await resolveInstallationLayout(requested, dataPath)
 
   await applyPayload(source, dir, progress => onProgress({ phase: 'copying', ...progress }), {
     beforeStage: async (programSpace, previousDirectory) => {

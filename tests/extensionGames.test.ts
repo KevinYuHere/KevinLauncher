@@ -128,7 +128,7 @@ describe('third-party game profiles', () => {
 
   it('releases the data gate before disk scanning and discards results across a configuration replacement', async () => {
     host.builtinScan.mockImplementationOnce(async () => {
-      await withExclusiveDataAccess(async () => { advanceDataGeneration() })
+      await withExclusiveDataAccess('move', async () => { advanceDataGeneration() })
       return {candidates: [], warnings: [], mode:'deep'}
     })
     await expect(scan()).rejects.toThrow('数据已更换')

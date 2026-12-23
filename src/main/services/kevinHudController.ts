@@ -1,3 +1,4 @@
+import { captureAutoRestore } from '@shared/launchWindowPolicy'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -1308,11 +1309,7 @@ export class KevinHudController {
     const absorbLauncher = config.absorbLauncher
     const settings = await this.options.appSource.launcherSettings().catch(() => null)
     const launcherFonts = resolveLauncherFonts(settings ?? {})
-    // `afterLaunch` is a launcher-wide setting. Snapshot it with this launch so
-    // a later live HUD edit or a settings change at game exit cannot alter the
-    // restore decision. Missing (lightweight embedders) keeps the opt-in path.
-    const autoRestoreLauncher =
-      absorbLauncher && settings?.afterLaunch === 'none'
+    const autoRestoreLauncher = captureAutoRestore(settings?.afterLaunch, absorbLauncher)
     const request = this.lifecycle.prepareLaunch({
       runtimeKey: input.runtimeKey,
       appName: cleanLabel(input.appName, '应用'),

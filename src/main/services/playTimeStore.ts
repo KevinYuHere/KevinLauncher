@@ -32,6 +32,23 @@ function sessionKey(record: PlaySessionRecord): string {
  */
 export class PlayTimeStore {
   private sessions: PlaySessionRecord[] = []
+  private latest = new Map<string, number>()
+  private historyAvailable = false
+
+  /** Half-open session intervals: ending at reset belongs only to the preceding day. */
+  lastPlay(appId: string, now: number): number | undefined {
+    if (!this.loaded || !this.historyAvailable) return undefined
+    const latest = this.latest.get(appId) ?? 0
+    if (latest <= now) return latest
+    // On clock rollback, a future record must not hide valid earlier activity.
+    let valid = 0
+    for (const record of this.sessions) {
+      if (record.appId !== appId || record.durationSec <= 0) continue
+      const end = Date.parse(record.endUtc)
+      if (end <= now && end > Date.parse(record.startUtc)) valid = Math.max(valid, end - 1)
+    }
+    return valid
+  }
   private seen = new Set<string>()
   private totals = new Map<string,number>()
   private weeks = new Map<string,ReturnType<typeof recordedWeek>>()
@@ -66,13 +83,15 @@ export class PlayTimeStore {
   }
 
   private async read(): Promise<void> {
-    const { data, writable } = await openJsonStore<StoreShape>(
+    const { data, writable, status } = await openJsonStore<StoreShape>(
       this.file(),
       () => ({ version: CURRENT_VERSION, sessions: [] }),
       'playTime'
     )
     if (!isPlayTimeData(data)) throw new Error('使用时长文件格式或版本不受支持，已保留原文件')
     this.sessions = data.sessions
+    this.latest.clear()
+    this.historyAvailable = writable && status !== 'parse-error'
     this.totals.clear()
     this.weeks.clear()
     this.seen.clear()
@@ -83,6 +102,10 @@ export class PlayTimeStore {
 
   private indexSession(record: PlaySessionRecord, key: string): void {
     this.seen.add(key)
+    const end = Date.parse(record.endUtc)
+    if (record.durationSec > 0 && end > Date.parse(record.startUtc)) {
+      this.latest.set(record.appId, Math.max(this.latest.get(record.appId) ?? 0, end - 1))
+    }
     this.totals.set(record.appId, this.totalForApp(record.appId) + record.durationSec)
   }
 

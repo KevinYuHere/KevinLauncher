@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { AddonDescriptor, AppEntry, UpdateInfo, UpdateStatus } from '../src/shared/types'
-import HomeView, { identityVUpdateLabel, isIdentityVApp } from '../src/renderer/src/components/HomeView'
+import HomeView from '../src/renderer/src/components/HomeView'
+import { identityVUpdateLabel, isIdentityVApp } from '../src/renderer/src/gameControls'
 import UpdateView, {
   IDENTITY_V_CHECK_ERROR,
   IDENTITY_V_START_ERROR

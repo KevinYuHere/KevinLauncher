@@ -27,7 +27,7 @@ vi.mock('../src/main/ipc/access', () => ({
   handleIpc: (channel: string, handler: (...args: unknown[]) => unknown) => host.handlers.set(channel, handler)
 }))
 vi.mock('../src/main/ipc/context', () => ({
-  appUpdate: { isRunning: () => false }, broadcast: host.broadcast,
+  broadcast: host.broadcast,
   runtime: { checkpointSessions: () => [], retainConfigured: vi.fn() },
   playTime: { flush: vi.fn(), reload: vi.fn() }, gacha: { flush: vi.fn(), reload: vi.fn() }
 }))

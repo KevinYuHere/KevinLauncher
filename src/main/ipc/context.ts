@@ -4,9 +4,8 @@ import { UpdateManager } from '../update/updateManager'
 import { AppUpdateChecker } from '../services/appUpdate'
 import { PlayTimeStore } from '../services/playTimeStore'
 import { GachaStore } from '../gacha/gachaStore'
-import { pendingDataTransfer, withExclusiveDataAccess, withGameUpdatesIdle } from './dataAccess'
+import { launcherUpdateAccess } from './dataAccess'
 import { AppStore } from '../services/appStore'
-import { backupUserData, requireBackup } from '../services/dataBackup'
 import { canReceiveBroadcast } from '../services/windowRole'
 
 /**
@@ -17,14 +16,7 @@ export const runtime = new Runtime()
 export const updates = new UpdateManager()
 export const playTime = PlayTimeStore.instance()
 export const gacha = new GachaStore()
-export const appUpdate = new AppUpdateChecker(pendingDataTransfer, async (reason, apply, checkSpace) => {
-  await withExclusiveDataAccess(async () => {
-    await checkpointData()
-    await checkSpace()
-    requireBackup(await backupUserData(reason))
-    await apply()
-  })
-}, withGameUpdatesIdle)
+export const appUpdate = new AppUpdateChecker(launcherUpdateAccess, checkpointData)
 
 /** Called inside the exclusive gate, where store writes can settle directly. */
 export async function checkpointData(): Promise<void> {

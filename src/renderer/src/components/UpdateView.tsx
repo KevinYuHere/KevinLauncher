@@ -4,7 +4,7 @@ import { defaultLaunchMethod } from '@shared/appEntry'
 import Ring from './Ring'
 import { failureText, formatBytes, formatEta, formatSpeed } from '../format'
 import { useDownloadSpeed } from '../useDownloadSpeed'
-import { identityVUpdateLabel, isIdentityVApp } from './HomeView'
+import { identityVUpdateLabel, isIdentityVApp } from '../gameControls'
 
 interface UpdateViewProps {
   entry: AppEntry

@@ -27,6 +27,7 @@ import Select from './Select'
 import InlineEdit from './InlineEdit'
 import LaunchMethodsEditor from './LaunchMethodsEditor'
 import KevinHudSettings from './KevinHudSettings'
+import DailyReminderSettings from './DailyReminderSettings'
 
 interface ModuleManagerViewProps {
   onExtensionPage: (pack: string,id: string) => void
@@ -42,9 +43,12 @@ interface ModuleManagerViewProps {
   onEditLinkedLaunch: (id: string) => void
   /** A settings section to open expanded (jumped to from app settings). */
   initialExpanded?: HomeModuleId | null
+  reminderRequest: number
+  onReminderApp: (id: string) => void
+  onReminderHome: (id: string) => void
 }
 
-const HAS_SETTINGS: HomeModuleId[] = ['info', 'launch', 'wallpaper', 'linkedLaunch']
+const HAS_SETTINGS: HomeModuleId[] = ['info', 'playtime', 'launch', 'wallpaper', 'linkedLaunch']
 
 /** Read this app's HUD config; historical entries simply get the defaults. */
 function readKevinHud(entry: AppEntry): KevinHudConfig {
@@ -175,6 +179,9 @@ export default function ModuleManagerView({
   onSetLaunchMethods,
   onSetAppLinked,
   onEditLinkedLaunch,
+  reminderRequest,
+  onReminderApp,
+  onReminderHome,
   initialExpanded
 }: ModuleManagerViewProps): ReactElement {
   const [expanded, setExpanded] = useState<HomeModuleId | null>(initialExpanded ?? null)
@@ -196,7 +203,7 @@ export default function ModuleManagerView({
       }
     }, 80)
     return () => window.clearTimeout(timer)
-  }, [initialExpanded])
+  }, [initialExpanded, reminderRequest])
 
   const hasLinked = entry.linkedLaunchIds.some((id) => linkedLaunches.some((l) => l.id === id))
 
@@ -272,6 +279,9 @@ export default function ModuleManagerView({
                       </Row>
                     }
                   >
+                    {module.id === 'playtime' && open && (
+                      <DailyReminderSettings key={entry.id} id={entry.id} onSelect={onReminderApp} onHome={onReminderHome} />
+                    )}
                     {module.id === 'info' && (
                       <Row name="模块文字" desc="信息卡片中显示的名称；留空则使用绑定的游戏模块名">
                         <InlineEdit

@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react'
 import type { AppEntry, LauncherSettings } from '@shared/types'
+import { afterLaunchAction } from '@shared/launchWindowPolicy'
 import { playThemeLaunch, resolveNativeLaunchEffect } from './theme/packRuntime'
 import { showToast } from './components/toast'
 import { advanceWallpaper } from './useWallpaperRotation'
@@ -10,6 +11,12 @@ function cancelThemeLaunch(run: unknown): void {
   if (!run || typeof run !== 'object' || !('cancel' in run)) return
   const cancel = (run as { cancel?: unknown }).cancel
   if (typeof cancel === 'function') cancel.call(run)
+}
+
+async function applyWindowAction(action: LauncherSettings['afterLaunch']): Promise<void> {
+  if (action === 'minimize') await window.api.windowMinimize()
+  else if (action === 'tray') await window.api.hideToTray()
+  else if (action === 'close') await window.api.windowClose()
 }
 
 interface AppLaunchOptions {
@@ -89,14 +96,6 @@ export function useAppLaunch({ apps, current, visible, afterLaunch, refreshRunni
     return handOff(effectRun, runtimeKey, hudPrepared)
   }, [handOff])
 
-  /** The launcher's existing post-launch window action. */
-  const runAfterLaunchAction = useCallback(async (): Promise<void> => {
-    const action = afterLaunch
-    if (action === 'minimize') await window.api.windowMinimize()
-    else if (action === 'tray') await window.api.hideToTray()
-    else if (action === 'close') await window.api.windowClose()
-  }, [afterLaunch])
-
   const handleLaunch = useCallback(
     async (id: string, methodId?: string): Promise<void> => {
       const entry = apps.find((a) => a.id === id)
@@ -147,9 +146,10 @@ export function useAppLaunch({ apps, current, visible, afterLaunch, refreshRunni
       // HUD already started. With a prepared request, commit it exactly once
       // after this launch's transition; otherwise keep the legacy timing.
       const hudOwned = await handOffHud(entry, effectRun, id, result.kevinHudStarted === true)
-      if (!hudOwned) await runAfterLaunchAction()
+      const action = afterLaunchAction(afterLaunch, hudOwned)
+      if (action !== 'none') await applyWindowAction(action)
     },
-    [apps, showToast, presentLaunchFx, handOffHud, runAfterLaunchAction, refreshRunning]
+    [apps, showToast, presentLaunchFx, handOffHud, afterLaunch, refreshRunning]
   )
 
   const handleStop = useCallback(

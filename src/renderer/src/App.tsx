@@ -72,7 +72,7 @@ import { ConfirmHost, confirm } from './components/confirm'
 import IconCropper from './components/IconCropper'
 import type { ViewId } from './viewTypes'
 import { backgroundUrl, brandUrl, defaultIconUrl, fileUrl } from './media'
-import { directoriesOverlap } from '@shared/paths'
+import { programDataOverlap } from '@shared/paths'
 import { scheduleChromeContrast } from './contrast'
 import { applyGlass, applyMaterialTexturePage, applyTheme } from './theme'
 import { materialTexturePageKey } from './theme/textureSession'
@@ -129,6 +129,18 @@ export default function App(): ReactElement {
   const [appearanceSection, setAppearanceSection] = useState<AppearanceSection | null>(null)
   const [moduleSection, setModuleSection] = useState<HomeModuleId | null>(null)
   const [advancedTab, setAdvancedTab] = useState<'modules' | 'extensions'>('modules')
+  const [reminderRequest, requestReminder] = useState(0)
+  const openReminder = useCallback((id: string) => {
+    setCurrentId(id)
+    setAdvancedTab('modules')
+    setModuleSection('playtime')
+    requestReminder(n => n + 1)
+    setView('modules')
+  }, [])
+  useEffect(() => window.api.onReminder?.(event => {
+    if (event.kind === 'open') openReminder(event.id)
+    if (event.kind === 'toast' && document.hasFocus() && !document.hidden) showToast(event.text)
+  }), [openReminder])
   const [linkedFocusId, setLinkedFocusId] = useState<string | null>(null)
   const [linkedLaunches, setLinkedLaunches] = useState<LinkedLaunch[]>([])
   const [totals, setTotals] = useState<Record<string, number>>({})
@@ -400,7 +412,7 @@ export default function App(): ReactElement {
   const handleChangeDataDir = useCallback(async (): Promise<void> => {
     const picked = await window.api.dataDirPick(dataDir)
     if (!picked) return
-    if (directoriesOverlap(picked, programDir)) {
+    if (programDataOverlap(programDir, picked)) {
       showToast('数据目录不能与程序目录相同或互相包含，请选择其它位置')
       return
     }
@@ -758,6 +770,9 @@ export default function App(): ReactElement {
           entry={entry}
           linkedLaunches={linkedLaunches}
           initialExpanded={moduleSection}
+          onReminderApp={openReminder}
+          onReminderHome={id => { setCurrentId(id); setView('home') }}
+          reminderRequest={reminderRequest}
           onSetModule={(moduleId, patch) =>
             void window.api.setHomeModule(entry.id, moduleId, patch)
           }

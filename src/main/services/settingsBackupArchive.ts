@@ -3,7 +3,7 @@ import { dirname, join, relative, sep } from 'path'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import { createInflateRaw, crc32, inflateRawSync } from 'zlib'
-import { isImportFile } from './settingsBackup'
+import { isImportFile } from './settingsBackupFiles'
 
 /**
  * Read-only inspection and extraction for a user-selected settings zip.

@@ -278,6 +278,13 @@ const api: KevinApi = {
   windowClose: () => ipcRenderer.invoke('window:close'),
   windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   windowActivity: () => ipcRenderer.invoke('window:activity'),
+  reminderStatus: () => ipcRenderer.invoke('reminders:status'),
+  editReminder: command => ipcRenderer.invoke('reminders:edit', command),
+  onReminder: callback => {
+    const listener = (_event: unknown, value: import('@shared/dailyReminders').ReminderEvent): void => callback(value)
+    ipcRenderer.on('reminders:event', listener)
+    return () => ipcRenderer.removeListener('reminders:event', listener)
+  },
   onParallaxPointer: (callback) => {
     let subscribed = true
     const listener = (_event: unknown, point: { x: number; y: number } | null): void => callback(point)

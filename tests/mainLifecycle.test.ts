@@ -65,12 +65,15 @@ async function start(mode: 'app' | 'install' | 'uninstall', ownsLock = true, pac
     './services/windowRole': { bindWindowRole: () => new URL('file:///fixture-renderer/index.html') },
     './services/windowActivity': { observeWindowActivity() {} },
     './ipc': {
-      registerIpc: (role: string) => events.push(role), warmUpFonts() {},
+      registerIpc: (role: string) => {
+        events.push(role)
+        return () => { order.push('reminders') }
+      }, warmUpFonts() {},
       appUpdate: { start() {}, cleanupOldVersions() {} }
     },
     './services/appStore': { AppStore: { launcherSettings: async () => ({ autoStart: 'off' }) } },
     './services/appIcon': { applyLauncherIcon() {}, launcherIconPaths: loadIcon },
-    './services/behavior': { markQuitting() {}, showMainWindow() {}, setCloseToTray() {}, setMainWindowProvider() {}, ensureTray() {} },
+    './services/behavior': { markQuitting() {}, showMainWindow() {}, setCloseToTray() {}, setMainWindowProvider() {}, ensureTray() { order.push('tray') } },
     './services/autostart': { startedHidden: () => false, applyAutoStart: async () => {} },
     './services/dataDir': {
       applyDataDir() {},
@@ -133,6 +136,7 @@ describe('launcher data lifecycle', () => {
     const main = await start('app')
     expect(main.isolateSetupSession).not.toHaveBeenCalled()
     expect(main.events).toEqual(['recover', 'app'])
+    expect(main.order.slice(-2)).toEqual(['tray', 'reminders'])
     const beforeQuit = main.listeners.get('before-quit')!
     const preventDefault = vi.fn()
     beforeQuit({ preventDefault })
@@ -182,6 +186,7 @@ describe('launcher data lifecycle', () => {
     expect(setup.isolateSetupSession).toHaveBeenCalledOnce()
     expect(setup.isolateSetupSession.mock.invocationCallOrder[0]).toBeLessThan(setup.whenReady.mock.invocationCallOrder[0])
     expect(setup.events).toEqual([mode])
+    expect(setup.order).not.toContain('reminders')
     expect(setup.loadIcon).not.toHaveBeenCalled()
     expect(setup.windowMessages.size).toBe(0)
   })

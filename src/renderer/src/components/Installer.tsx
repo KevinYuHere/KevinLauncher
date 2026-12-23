@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import type { InstallerInfo, InstallerProgress, InstallTarget } from '@shared/types'
-import { directoriesOverlap } from '@shared/paths'
+import { programDataOverlap } from '@shared/paths'
 import { failureText, formatBytes } from '../format'
 import { trialBuild } from '@shared/buildIdentity'
 import { isNewerVersion } from '@shared/version'
@@ -89,7 +89,7 @@ export default function Installer(): ReactElement | null {
   ]
 
   /** The data directory must not be the program directory (or inside it). */
-  const overlap = !!dir && !!dataDir && directoriesOverlap(dir, dataDir)
+  const overlap = !!dir && !!dataDir && programDataOverlap(dir, dataDir)
   const insufficient = free !== null && info !== null && free < info.payloadSize
 
   return (
