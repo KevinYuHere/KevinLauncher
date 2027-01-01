@@ -1,0 +1,95 @@
+{
+  "themes": [
+    {
+      "id": "starsnow",
+      "label": "霆骇列律",
+      "description": "霆光霜律 · 电轨、霜盾与极夜星屑",
+      "tokens": {
+        "--sn-purple": "#8b7cf6",
+        "--sn-cyan": "#7dd3fc",
+        "--sn-gold": "#f5d48a",
+        "--sn-deep": "#0b1020",
+        "--sn-ice": "#e6f6ff",
+        "--sn-aurora": "#7ef0c0",
+        "--sn-ease": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "--sn-dur": "260ms",
+        "--sn-glow": "0 0 18px rgba(139, 124, 246, 0.28)"
+      },
+      "motion": {
+        "jelly": "frost-snap",
+        "dialogIn": "shield-open",
+        "dialogOut": "shield-close",
+        "popupIn": "orbit-slide",
+        "popupOut": "frost-fold",
+        "page": "star-wipe",
+        "toast": "stardust-rise"
+      }
+    },
+    {
+      "id": "mitia",
+      "label": "星轨手记",
+      "description": "星芒、坐标轴与手记立方 · 米提亚",
+      "tokens": {
+        "--mt-void": "#0e1430",
+        "--mt-night": "#1b2350",
+        "--mt-violet": "#6c4bd8",
+        "--mt-lilac": "#a78bfa",
+        "--mt-cyan": "#8fe3ff",
+        "--mt-gold": "#e8c87a",
+        "--mt-paper": "#f2eeff",
+        "--mt-ease": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "--mt-glow": "0 0 18px rgba(108, 75, 216, 0.3)",
+        "--mt-grid": "linear-gradient(rgba(167, 139, 250, 0.07) 1px, transparent 1px), linear-gradient(90deg, rgba(167, 139, 250, 0.07) 1px, transparent 1px)",
+        "--mt-grid-size": "40px 40px"
+      },
+      "motion": {
+        "jelly": "star-press",
+        "dialogIn": "cube-unfold",
+        "dialogOut": "cube-fold",
+        "popupIn": "axis-slide",
+        "popupOut": "axis-retract",
+        "page": "plot-curve",
+        "toast": "axis-rise"
+      }
+    }
+  ],
+  "materials": [
+    {
+      "id": "starfrost",
+      "label": "星霜",
+      "description": "碎晶三角、星屑微光与紫青虹彩"
+    },
+    {
+      "id": "astral",
+      "label": "星轨",
+      "description": "分子纹理、金色描边与深紫底色"
+    }
+  ],
+  "launch": [
+    {
+      "id": "gravity",
+      "label": "引力奇点",
+      "description": "启动按钮左侧的圆形光点向外膨胀，吞没整页碎片"
+    },
+    {
+      "id": "shatter",
+      "label": "星屑碎裂",
+      "description": "整页壁纸炸成三角碎片向外飞散"
+    },
+    {
+      "id": "nova",
+      "label": "星轨坍缩",
+      "description": "十字星像果冻一样放大到两倍，把整页画面和背景图案一起吸进去"
+    }
+  ],
+  "clicks": [
+    {
+      "id": "starsnow",
+      "label": "霜晶迸发"
+    },
+    {
+      "id": "mitia",
+      "label": "星芒轨迹"
+    }
+  ]
+}

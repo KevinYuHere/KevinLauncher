@@ -1,0 +1,46 @@
+{
+  "name": "岸边手帐",
+  "width": 280,
+  "state": {
+    "note": "",
+    "clock": 0
+  },
+  "elements": [
+    {
+      "id": "story",
+      "kind": "text",
+      "text": "把本次观测的地点和潮况记在这里。"
+    },
+    {
+      "id": "note",
+      "kind": "input",
+      "text": "观测笔记",
+      "bind": "note"
+    },
+    {
+      "id": "elapsed",
+      "kind": "value",
+      "bind": "clock",
+      "format": "duration",
+      "text": "观测时长"
+    },
+    {
+      "id": "watch",
+      "kind": "button",
+      "text": "开始或暂停观测",
+      "action": {
+        "type": "timer",
+        "key": "clock"
+      }
+    },
+    {
+      "id": "clear",
+      "kind": "button",
+      "text": "计时归零",
+      "action": {
+        "type": "reset",
+        "key": "clock"
+      }
+    }
+  ]
+}

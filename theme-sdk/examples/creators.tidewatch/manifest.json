@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.0.0-beta.24",
+  "version": "1.0.0",
+  "id": "creators.tidewatch",
+  "name": "潮汐观测站",
+  "author": "潮汐观测站",
+  "license": "MIT",
+  "description": "海图玻璃、浮标反馈和可随手记数的观潮手帐。",
+  "preview": "assets/chart.svg",
+  "capabilities": [
+    "materials",
+    "areas",
+    "ambience",
+    "effects",
+    "transitions",
+    "hud",
+    "parameters",
+    "modules",
+    "pages",
+    "patches"
+  ]
+}

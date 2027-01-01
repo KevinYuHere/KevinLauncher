@@ -1,11 +1,12 @@
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactElement,
-  type ReactNode,
-  type RefObject
+  type ReactNode
 } from 'react'
 import {
   DEFAULT_HOME_MODULE,
@@ -14,25 +15,39 @@ import {
   type AppEntry,
   type HomeModuleId,
   type HomeModuleState,
+  type IdentityVInstallerRef,
   type LinkedLaunch,
   type UpdateInfo,
   type UpdateStatus
 } from '@shared/types'
 import { useJellyDrag } from '../drag/useJellyDrag'
+import { HomeExtensionModules } from '../theme/moduleRuntime'
 import { useLongPress } from '../drag/useLongPress'
-import { pushOut2D, type Rect } from '../drag/resolve'
+import { pushOut2D, rectsOverlap, type Rect, type Size } from '../drag/resolve'
+import { homeAnchors, type HomeAnchor, type HomeMeasurements } from '../homeLayout'
 import { showToast } from './toast'
-import DownloadButton, { type DownloadTone, type RingTone } from './DownloadButton'
+import DownloadButton from './DownloadButton'
+import { defaultLaunchMethod } from '@shared/appEntry'
+import { gameControls, isIdentityVApp } from '../gameControls'
 import LaunchDrawer, { type DrawerOption } from './LaunchDrawer'
 import ScrollText from './ScrollText'
 import Icon from './Icon'
-import { formatBytes, formatEta, formatSpeed } from '../format'
+import Ring from './Ring'
+import HomeInsight from './HomeInsight'
+import { formatBytes, formatEta, formatSpeed, formatPlayTime } from '../format'
 import { useDownloadSpeed } from '../useDownloadSpeed'
+import { homeModuleTextureKey } from '../theme/textureSession'
 
 interface HomeViewProps {
+  dynamic?: boolean
+  daily?: boolean
   entry: AppEntry
   addon: AddonDescriptor | undefined
+  windowVisible: boolean
   running: boolean
+  starting?: boolean
+  elapsedSec?: number
+  activeSince?: string
   startedAt?: string
   totalSec: number
   updateInfo: UpdateInfo | undefined
@@ -43,7 +58,7 @@ interface HomeViewProps {
   runningKeys: string[]
   onLaunch: (methodId?: string) => void
   onStop: () => void
-  onUpdateToggle: () => void
+  onUpdateToggle: (installerRef?: IdentityVInstallerRef) => void
   onPreDownloadToggle: () => void
   onShowStats: () => void
   onWallpaperStep: (delta: number) => void
@@ -64,18 +79,11 @@ function formatDuration(ms: number): string {
 }
 
 function formatTotal(totalSec: number): string {
-  if (totalSec <= 0) return '暂无记录'
-  const hours = totalSec / 3600
-  if (hours >= 1) return `${hours.toFixed(1)} 小时`
-  return `${Math.max(1, Math.round(totalSec / 60))} 分钟`
+  return totalSec > 0 ? formatPlayTime(totalSec) : '暂无记录'
 }
 
-interface Anchor {
-  left?: number
-  right?: number
-  top?: number
-  bottom?: number
-}
+const ZERO_SIZE: Size = { w: 0, h: 0 }
+const useBrowserLayoutEffect = typeof document === 'undefined' ? useEffect : useLayoutEffect
 
 /**
  * A home module: jelly-draggable, positioned by px anchors (default) or stored
@@ -84,7 +92,7 @@ interface Anchor {
 function HomeModule({
   moduleId,
   state,
-  stageRef,
+  measurements,
   anchor,
   live,
   shift,
@@ -95,13 +103,13 @@ function HomeModule({
   register,
   onDrag,
   onDrop,
-  onMeasure,
+  onCancel,
   children
 }: {
   moduleId: HomeModuleId
   state: HomeModuleState
-  stageRef: RefObject<HTMLDivElement>
-  anchor: Anchor
+  measurements: HomeMeasurements
+  anchor: HomeAnchor
   live: { x: number; y: number } | null
   shift: { x: number; y: number } | null
   dragging: boolean
@@ -113,45 +121,17 @@ function HomeModule({
   register: (id: HomeModuleId, el: HTMLDivElement | null) => void
   onDrag: (id: HomeModuleId, dx: number, dy: number) => void
   onDrop: (id: HomeModuleId, dx: number, dy: number) => void
-  onMeasure?: (w: number, h: number) => void
+  onCancel: (id: HomeModuleId) => void
   children: ReactNode
 }): ReactElement {
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const [stage, setStage] = useState({ w: 0, h: 0 })
-  const [box, setBox] = useState({ w: 0, h: 0 })
-  const canDrag = state.draggable && (dragEnabled ?? true)
-
-  useEffect(() => {
-    const el = stageRef.current
-    if (!el) return
-    const measure = (): void => setStage({ w: el.clientWidth, h: el.clientHeight })
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [stageRef])
-
-  const onMeasureRef = useRef(onMeasure)
-  onMeasureRef.current = onMeasure
-  useEffect(() => {
-    const el = wrapRef.current
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const attach = useCallback((el: HTMLDivElement | null) => {
+    wrapRef.current = el
     register(moduleId, el)
-    if (!el) return
-    const measure = (): void => {
-      const w = el.offsetWidth
-      const h = el.offsetHeight
-      setBox((prev) => (prev.w === w && prev.h === h ? prev : { w, h }))
-      onMeasureRef.current?.(w, h)
-    }
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => {
-      ro.disconnect()
-      register(moduleId, null)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [moduleId, register])
+  const stage = measurements.stage
+  const box = measurements.modules[moduleId] ?? ZERO_SIZE
+  const canDrag = state.draggable && (dragEnabled ?? true)
 
   const maxX = Math.max(0, stage.w - box.w)
   const maxY = Math.max(0, stage.h - box.h)
@@ -171,13 +151,17 @@ function HomeModule({
     popScale: 1.2,
     maxStretch: 0.46,
     onDrag: (dx, dy) => onDrag(moduleId, dx, dy),
-    onDrop: (dx, dy) => onDrop(moduleId, dx, dy)
+    onDrop: (dx, dy) => onDrop(moduleId, dx, dy),
+    onCancel: () => onCancel(moduleId)
   })
 
   return (
     <div
-      ref={wrapRef}
+      ref={attach}
       className={`home-module${canDrag ? ' draggable' : ''}${dragging ? ' dragging' : ''}${raised ? ' raised' : ''}`}
+      data-texture-id={homeModuleTextureKey(moduleId)}
+      data-appearance-target={'home.' + moduleId}
+      data-appearance-name={HOME_MODULES.find(m => m.id === moduleId)?.name}
       style={{
         left: `${Math.round(left)}px`,
         top: `${Math.round(top)}px`,
@@ -190,20 +174,14 @@ function HomeModule({
   )
 }
 
-/** Axis-aligned overlap test with a gap (used to normalise the layout). */
-function rectsOverlap(a: Rect, b: Rect, gap: number): boolean {
-  return (
-    a.x < b.x + b.w + gap &&
-    a.x + a.w + gap > b.x &&
-    a.y < b.y + b.h + gap &&
-    a.y + a.h + gap > b.y
-  )
-}
-
 export default function HomeView({
-  entry,
+  entry, dynamic, daily,
   addon,
+  windowVisible,
   running,
+  starting,
+  elapsedSec,
+  activeSince,
   startedAt,
   totalSec,
   updateInfo,
@@ -222,43 +200,30 @@ export default function HomeView({
   onModuleUnplaceable
 }: HomeViewProps): ReactElement {
   const [now, setNow] = useState(Date.now())
-  const [launchW, setLaunchW] = useState(0)
-  const [launchH, setLaunchH] = useState(0)
-  const [playtimeW, setPlaytimeW] = useState(0)
-  const [playtimeH, setPlaytimeH] = useState(0)
-  const [linkedH, setLinkedH] = useState(0)
+  const [measurements, setMeasurements] = useState<HomeMeasurements>({ stage: ZERO_SIZE, modules: {} })
+  const linkedBar = linkedLaunches.some(item => item.showInGamesRow)
+  const anchors = useMemo(() => homeAnchors(measurements, linkedBar), [measurements, linkedBar])
   const [live, setLive] = useState<Record<string, { x: number; y: number }>>({})
   const [shifts, setShifts] = useState<Record<string, { x: number; y: number }>>({})
   const [override, setOverride] = useState<Record<string, { left: number; top: number }>>({})
   const [dragId, setDragId] = useState<HomeModuleId | null>(null)
-  const [picker, setPicker] = useState<{ kind: 'launch' | 'linked'; anchor: DOMRect } | null>(null)
+  const [picker, setPicker] = useState<{ kind: 'launch' | 'linked'; anchor: DOMRect; pointerId?: number } | null>(null)
   const [pickerClosing, setPickerClosing] = useState(false)
   const [pickHighlight, setPickHighlight] = useState<string | null>('default')
   const stageRef = useRef<HTMLDivElement>(null)
   const linkedBtnRef = useRef<HTMLButtonElement>(null)
-  const refs = useRef<Partial<Record<HomeModuleId, HTMLElement | null>>>({})
+  const refs = useRef<Partial<Record<HomeModuleId, HTMLDivElement | null>>>({})
   const prevVisible = useRef<string>('')
 
-  useEffect(() => {
-    if (!running) return
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [running])
-
   const speed = useDownloadSpeed(updateStatus)
-  const elapsed = running && startedAt ? now - new Date(startedAt).getTime() : 0
+  const liveStart = activeSince ?? (elapsedSec === undefined ? startedAt : undefined)
+  const liveElapsed = running && liveStart ? Math.max(0, now - Date.parse(liveStart)) : 0
+  const elapsed = (elapsedSec ?? 0) * 1000 + liveElapsed
 
   const status = updateStatus
-  const active = !!status && (status.phase === 'downloading' || status.phase === 'extracting')
-  const extracting = status?.phase === 'extracting'
-  const paused = status?.phase === 'paused'
-  const progress = status?.progress ?? 0
-  const preActive = (active || paused) && status?.mode === 'preDownload'
-  const mainActive = (active || paused) && status?.mode === 'update'
-  const preDone = status?.phase === 'done' && status?.mode === 'preDownload'
-  const preAvailable =
-    !active && !paused && !preDone && !updateInfo?.preDownloadFinished && !!updateInfo?.preDownloadVersion
-  const updateAvailable = !!updateInfo?.hasUpdate
+  const { primary, independent, preAvailable, progress, percent: stagePercent, paused, checking, extracting } =
+    gameControls({ identityV: isIdentityVApp(entry), starting, running, info: updateInfo, status })
+  const localStep = checking || (extracting && !status?.totalBytes)
 
   const remaining =
     speed > 0 && status && status.totalBytes > 0
@@ -271,6 +236,13 @@ export default function HomeView({
   })
   const info = mod('info')
   const playtime = mod('playtime')
+  const showClock = windowVisible && running && playtime.visible && !!liveStart
+  useEffect(() => {
+    if (!showClock) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [showClock, liveStart])
   const launch = mod('launch')
   const wallpaper = mod('wallpaper')
   const linked = mod('linkedLaunch')
@@ -302,9 +274,9 @@ export default function HomeView({
     const el = stageRef.current
     return { w: el?.clientWidth ?? window.innerWidth, h: el?.clientHeight ?? window.innerHeight }
   }
-  const register = (id: HomeModuleId, el: HTMLDivElement | null): void => {
+  const register = useCallback((id: HomeModuleId, el: HTMLDivElement | null): void => {
     refs.current[id] = el
-  }
+  }, [])
 
   // Persist a resolved layout: the dragged module + any shoved modules.
   const persist = (moves: { id: HomeModuleId; x: number; y: number }[]): void => {
@@ -378,11 +350,22 @@ export default function HomeView({
     yieldShifts(id, { id, x: nx, y: ny, w: el.offsetWidth, h: el.offsetHeight }, w, h)
   }
 
+  const onCancelModule = (id: HomeModuleId): void => {
+    if (!baseRef.current[id]) return
+    delete baseRef.current[id]
+    setLive((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    setDragId(null)
+    setShifts({})
+  }
+
   const onDropModule = (id: HomeModuleId, dx: number, dy: number): void => {
     const el = refs.current[id]
     if (!el) return
     const base = baseOf(id, el)
-    delete baseRef.current[id]
     const { w, h } = stageSize()
     const maxX = Math.max(0, w - el.offsetWidth)
     const maxY = Math.max(0, h - el.offsetHeight)
@@ -395,16 +378,10 @@ export default function HomeView({
       .filter((r): r is Rect => r !== null)
     const { moves, resolved } = pushOut2D(others, target, GAP, { w, h })
 
-    setLive((prev) => {
-      const next = { ...prev }
-      delete next[id]
-      return next
-    })
-    setDragId(null)
-    setShifts({})
+    onCancelModule(id)
 
     if (!resolved) {
-      showToast('没有可用空间，请先隐藏或移开模块')
+      showToast('主页没有足够空间，请先隐藏或移开其它模块')
       return
     }
     const ov: Record<string, { left: number; top: number }> = { [id]: { left: nx, top: ny } }
@@ -415,33 +392,6 @@ export default function HomeView({
     persist(list)
   }
 
-  // Reflow: nudge modules apart so none is clipped/overlapping (used on resize).
-  const reflow = (): void => {
-    const ids = visibleIds()
-    if (ids.length < 2) return
-    const { w, h } = stageSize()
-    const target = baseRectOf(ids[0])
-    if (!target) return
-    const others = ids
-      .slice(1)
-      .map((o) => baseRectOf(o))
-      .filter((r): r is Rect => r !== null)
-    const { moves, resolved } = pushOut2D(others, target, GAP, { w, h })
-    if (!resolved) return
-    const list: { id: HomeModuleId; x: number; y: number }[] = []
-    const ov: Record<string, { left: number; top: number }> = {}
-    for (const [mid, pos] of moves) {
-      const r = others.find((o) => o.id === mid)
-      if (r && (Math.abs(pos.x - r.x) > 1 || Math.abs(pos.y - r.y) > 1)) {
-        list.push({ id: mid as HomeModuleId, x: pos.x, y: pos.y })
-        ov[mid] = { left: pos.x, top: pos.y }
-      }
-    }
-    if (list.length === 0) return
-    setOverride((prev) => ({ ...prev, ...ov }))
-    persist(list)
-  }
-
   // A module's own size changed (e.g. the launch button widens when an update /
   // pre-download appears): push the neighbours away from it and persist.
   const reflowFrom = (id: HomeModuleId): void => {
@@ -449,6 +399,12 @@ export default function HomeView({
     if (!el) return
     const target = baseRectOf(id)
     if (!target) return
+    // Default anchors already wrap to fit. Saving them here would pin an
+    // automatic layout to the window size at the time of the resize.
+    if (visibleIds().every(key => {
+      const saved = entry.homeModules?.[key]
+      return saved?.x == null && saved?.y == null
+    })) return
     const { w, h } = stageSize()
     const others = visibleIds()
       .filter((o) => o !== id)
@@ -470,62 +426,59 @@ export default function HomeView({
     persist(list)
   }
 
-  // On window/stage resize, drop the stale px overrides (so modules fall back to
-  // their stored fractions, always in bounds) and reflow to remove overlaps.
-  useEffect(() => {
-    const el = stageRef.current
-    if (!el) return
-    let timer = 0
+  const latestReflow = useRef(reflowFrom)
+  latestReflow.current = reflowFrom
+  const visibleSignature = visibleIds().join(',')
+  // All sibling refs are attached when the parent's layout effect runs. Resolve
+  // saved fractions and neighbour-dependent anchors together before first paint.
+  useBrowserLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const nodes = HOME_MODULES.flatMap(({ id }) => {
+      const node = refs.current[id]
+      return node ? [{ id, node }] : []
+    })
+    const measure = (): HomeMeasurements => {
+      const modules: HomeMeasurements['modules'] = {}
+      for (const { id, node } of nodes) modules[id] = { w: node.offsetWidth, h: node.offsetHeight }
+      return { stage: { w: stage.clientWidth, h: stage.clientHeight }, modules }
+    }
+    let current = measure()
+    setMeasurements(current)
+    let stageTimer = 0
+    let moduleTimer = 0
     const ro = new ResizeObserver(() => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        setOverride({})
-        setShifts({})
-        setLive({})
-        window.setTimeout(reflow, 80)
-      }, 160)
-    })
-    ro.observe(el)
-    return () => {
-      window.clearTimeout(timer)
-      ro.disconnect()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.id])
-
-  // Re-flow as soon as a module's *own* size changes (the launch button widens
-  // when an update / pre-download appears, the linked pill when its name / order
-  // changes), not only on window resize.
-  useEffect(() => {
-    const ids = HOME_MODULES.map((m) => m.id)
-    const els = ids.map((id) => refs.current[id]).filter((el): el is HTMLDivElement => !!el)
-    if (els.length === 0) return
-    const sizes = new Map<HTMLElement, { w: number; h: number }>()
-    let timer = 0
-    let pending: HomeModuleId | null = null
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const el = entry.target as HTMLElement
-        const prev = sizes.get(el)
-        const size = { w: el.offsetWidth, h: el.offsetHeight }
-        sizes.set(el, size)
-        if (!prev) continue
-        if (Math.abs(prev.w - size.w) < 1 && Math.abs(prev.h - size.h) < 1) continue
-        pending = ids.find((id) => refs.current[id] === el) ?? pending
+      const next = measure()
+      const stageResized = next.stage.w !== current.stage.w || next.stage.h !== current.stage.h
+      const resized = nodes.find(({ id }) =>
+        next.modules[id]?.w !== current.modules[id]?.w || next.modules[id]?.h !== current.modules[id]?.h
+      )
+      // The observer also delivers every node once upon subscription.
+      if (!stageResized && !resized) return
+      current = next
+      setMeasurements(next)
+      window.clearTimeout(moduleTimer)
+      if (stageResized) {
+        window.clearTimeout(stageTimer)
+        stageTimer = window.setTimeout(() => {
+          setOverride({})
+          setShifts({})
+          setLive({})
+          const first = nodes[0]
+          if (first) stageTimer = window.setTimeout(() => latestReflow.current(first.id), 80)
+        }, 160)
+      } else if (resized) {
+        moduleTimer = window.setTimeout(() => latestReflow.current(resized.id), 40)
       }
-      if (!pending) return
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        if (pending) reflowFrom(pending)
-      }, 40)
     })
-    for (const el of els) ro.observe(el)
+    ro.observe(stage)
+    for (const { node } of nodes) ro.observe(node)
     return () => {
-      window.clearTimeout(timer)
       ro.disconnect()
+      window.clearTimeout(stageTimer)
+      window.clearTimeout(moduleTimer)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.id, entry.homeModules, appLinked])
+  }, [visibleSignature])
 
   // On enable: place the newly-visible module (push others aside, or report full).
   useEffect(() => {
@@ -549,7 +502,7 @@ export default function HomeView({
         .filter((x): x is Rect => x !== null)
       const { moves, resolved } = pushOut2D(others, r, GAP, { w, h })
       if (!resolved) {
-        showToast('主页已满，添加失败')
+        showToast('主页没有足够空间，暂时无法显示这个模块')
         onModuleUnplaceable(newly)
         return
       }
@@ -564,11 +517,18 @@ export default function HomeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry.homeModules, entry.id, appLinked])
 
-  // Normalise overlaps: any module sitting at its *default* anchor that overlaps
-  // a neighbour (e.g. after "隐藏 → 重置位置 → 显示") gets its neighbours pushed
-  // away, then the result is persisted. Modules with stored fractions are left
-  // alone (the drag already resolved them).
+  // Resetting a position can put its default anchor on top of a neighbour.
+  // Opening an existing layout only reads its saved positions.
+  const previousModules = useRef(entry.homeModules)
   useEffect(() => {
+    const previous = previousModules.current
+    previousModules.current = entry.homeModules
+    const reset = HOME_MODULES.some(({ id }) => {
+      const before = previous?.[id]
+      const after = entry.homeModules?.[id]
+      return (before?.x != null && after?.x == null) || (before?.y != null && after?.y == null)
+    })
+    if (!reset) return
     const timer = window.setTimeout(() => {
       const ids = visibleIds()
       if (ids.length < 2) return
@@ -608,68 +568,34 @@ export default function HomeView({
   const popup = (
     <>
       <div className="dl-pop-speed">
-        {extracting
-          ? (status?.message ?? '正在应用更新…')
-          : `${Math.floor(progress * 100)}% · ${formatSpeed(speed)}`}
+        {checking
+          ? (status?.message ?? '正在检查本地游戏文件…')
+          : extracting
+            ? (status?.message ?? '正在应用更新…')
+            : `${Math.floor(progress * 100)}% · ${formatSpeed(speed)}`}
       </div>
-      <div className="dl-pop-row">
-        <span>
-          {formatBytes(status?.downloadedBytes ?? 0)} / {formatBytes(status?.totalBytes ?? 0)}
-        </span>
-        <span>{formatEta(remaining)}</span>
-      </div>
+      {localStep ? (
+        <div className="dl-pop-row">
+          <span>{checking ? '本地检查' : '本地安装'}</span>
+          <span>{progress ? `${stagePercent}%` : '处理中…'}</span>
+        </div>
+      ) : (
+        <div className="dl-pop-row">
+          <span>
+            {formatBytes(status?.downloadedBytes ?? 0)} / {formatBytes(status?.totalBytes ?? 0)}
+          </span>
+          <span>{formatEta(remaining)}</span>
+        </div>
+      )}
     </>
   )
 
-  // One launch-button shape for every mode (see DownloadButton): the cap ring
-  // shows real progress with a pause / play state icon, and the label sits a
-  // fixed gap to its right. In the idle state the button shows the default
-  // launch method's name (the button is the "default" choice of the picker).
-  const defaultMethod =
-    entry.launchMethods.find((m) => m.id === entry.defaultLaunchMethodId) ??
-    entry.launchMethods[0] ??
-    null
-  const launchIcon =
-    !active && !paused && preAvailable ? <Icon name="update" size={16} /> : undefined
-  let launchLabel = '启动'
-  let launchTone: DownloadTone = 'plain'
-  let launchProgress: number | null = null
-  let launchRing: RingTone = 'pre'
-  let launchClick = onLaunch
-  // The cap circle is the update / pre-download control. A pre-download merely
-  // being *available* must never replace the launch action (that made the launch
-  // button dead whenever a pre-download existed).
-  let circleClick: (() => void) | undefined
-  const idleLaunch = !running && !mainActive && !updateAvailable && !preActive
-  if (running) {
-    launchLabel = '停止'
-    launchTone = 'stop'
-    launchClick = onStop
-  } else if (mainActive) {
-    launchLabel = paused ? '已暂停' : `${Math.floor(progress * 100)}%`
-    launchTone = 'update'
-    launchProgress = progress
-    launchRing = 'update'
-    launchClick = onUpdateToggle
-    circleClick = onUpdateToggle
-  } else if (updateAvailable) {
-    launchLabel = '开始更新'
-    launchTone = 'update'
-    launchClick = onUpdateToggle
-  } else if (preActive) {
-    launchProgress = progress
-    // The ring pauses/resumes the pre-download; the main button still launches
-    // the game, exactly like an idle pre-download state.
-    circleClick = onPreDownloadToggle
-  } else if (preAvailable) {
-    circleClick = onPreDownloadToggle
-  }
-  // While the drawer is open the button shows the default method's name.
-  if (idleLaunch && picker?.kind === 'launch') {
-    launchLabel = defaultMethod?.name?.trim() || '启动'
-  }
-
-  const methodPickerEnabled = idleLaunch && entry.launchMethods.length >= 2
+  const launchLabel = primary.idle && picker?.kind === 'launch'
+    ? defaultLaunchMethod(entry)?.name?.trim() || '启动'
+    : primary.label
+  const circleClick = primary.ring === 'update' ? onUpdateToggle
+    : primary.ring === 'pre' ? onPreDownloadToggle : undefined
+  const methodPickerEnabled = primary.idle && entry.launchMethods.length >= 2
   const linkedPickerEnabled = appLinked.length >= 2
 
   const drawerOptions: DrawerOption[] =
@@ -683,9 +609,9 @@ export default function HomeView({
     stageRef.current?.getBoundingClientRect() ??
     new DOMRect(0, 0, window.innerWidth, window.innerHeight)
 
-  const openPicker = (kind: 'launch' | 'linked', anchor: DOMRect): void => {
+  const openPicker = (kind: 'launch' | 'linked', anchor: DOMRect, pointerId?: number): void => {
     setPickerClosing(false)
-    setPicker({ kind, anchor })
+    setPicker({ kind, anchor, pointerId })
     setPickHighlight('default')
   }
 
@@ -699,6 +625,7 @@ export default function HomeView({
   }
 
   const pickChoice = (id: string): void => {
+    if (!picker || pickerClosing) return
     if (picker?.kind === 'launch') {
       onLaunch(id === 'default' ? undefined : id)
     } else if (id === 'default') {
@@ -715,11 +642,59 @@ export default function HomeView({
       pickChoice('default')
       return
     }
-    launchClick()
+    if (primary.action === 'launch') onLaunch()
+    else if (primary.action === 'stop') onStop()
+    else if (primary.action === 'update') onUpdateToggle()
   }
 
-  const onLinkedLongPress = (rect: DOMRect): void => {
-    if (linkedPickerEnabled && !picker) openPicker('linked', rect)
+  const launchControl = (
+    <DownloadButton
+      label={<ScrollText text={launchLabel} maxWidth={150} />}
+      tone={primary.action === 'stop' || primary.action === 'update' ? primary.action : 'plain'}
+      progress={primary.progress}
+      paused={paused}
+      ringTone={primary.ring ?? 'pre'}
+      idleIcon={preAvailable ? <Icon name="update" size={16} /> : undefined}
+      selected={picker?.kind === 'launch' && pickHighlight === 'default'}
+      onButtonClick={launchButtonClick}
+      onCircleClick={circleClick}
+      popup={popup}
+      boundsRef={stageRef}
+      onLongPress={
+        methodPickerEnabled && !picker
+          ? (rect, pointerId) => openPicker('launch', rect, pointerId)
+          : undefined
+      }
+    />
+  )
+
+  /**
+   * Independent progress/update control for Identity V. It is a sibling of the
+   * launch button (never nested inside it), and both pointer and click events
+   * are stopped here so toggling the update can never start/stop the game.
+   */
+  const idvUpdateControl = independent ? (
+    <button
+      className="linked-launch-pill glass"
+      aria-label={independent.label}
+      title={independent.label}
+      disabled={independent.disabled}
+      onPointerDown={(event) => event.stopPropagation()}
+      onPointerUp={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (!independent.disabled) onUpdateToggle(independent.installer)
+      }}
+    >
+      {independent.updating && !independent.disabled
+        ? <Ring value={progress} size={18} stroke={2.5} />
+        : <Icon name="update" size={16} />}
+      <ScrollText text={independent.label} maxWidth={160} />
+    </button>
+  ) : null
+
+  const onLinkedLongPress = (rect: DOMRect, pointerId?: number): void => {
+    if (linkedPickerEnabled && !picker) openPicker('linked', rect, pointerId)
   }
   const linkedLongPress = useLongPress(onLinkedLongPress)
   const linkedClick = (el?: HTMLElement): void => {
@@ -735,12 +710,13 @@ export default function HomeView({
 
   return (
     <div className="home" ref={stageRef}>
+      <HomeExtensionModules />
       {wallpaper.visible && (
         <HomeModule
           moduleId="wallpaper"
           state={wallpaper}
-          stageRef={stageRef}
-          anchor={{ left: 26, top: 26 }}
+          measurements={measurements}
+          anchor={anchors.wallpaper}
           live={live.wallpaper ?? null}
           shift={shifts.wallpaper ?? null}
           dragging={dragId === 'wallpaper'}
@@ -748,11 +724,13 @@ export default function HomeView({
           register={register}
           onDrag={onDragModule}
           onDrop={onDropModule}
+          onCancel={onCancelModule}
         >
           <div className="wallpaper-switch">
             <button
               className="wp-btn glass"
               title="上一张壁纸"
+              aria-label="上一张壁纸"
               onClick={() => onWallpaperStep(-1)}
               disabled={entry.wallpapers.length === 0}
             >
@@ -761,6 +739,7 @@ export default function HomeView({
             <button
               className="wp-btn glass"
               title="下一张壁纸"
+              aria-label="下一张壁纸"
               onClick={() => onWallpaperStep(1)}
               disabled={entry.wallpapers.length === 0}
             >
@@ -774,8 +753,8 @@ export default function HomeView({
         <HomeModule
           moduleId="info"
           state={info}
-          stageRef={stageRef}
-          anchor={{ left: 26, bottom: 26 }}
+          measurements={measurements}
+          anchor={anchors.info}
           live={live.info ?? null}
           shift={shifts.info ?? null}
           dragging={dragId === 'info'}
@@ -783,19 +762,33 @@ export default function HomeView({
           register={register}
           onDrag={onDragModule}
           onDrop={onDropModule}
+          onCancel={onCancelModule}
         >
           <div className="home-info glass">
-            <div className="hi-title">{entry.name}</div>
-            <div className="hi-sub">
-              <span>
-                {entry.moduleLabel?.trim() ? entry.moduleLabel : addon ? addon.name : '普通应用'}
+            <div className="hi-heading">
+              <div className="hi-title">{entry.name}</div>
+              <span className={`hi-state${running ? ' live' : ''}`}>
+                {starting ? '正在启动…' : running ? '运行中' : '未运行'}
               </span>
-              <span className="sep" />
-              <span className={running ? 'live' : ''}>{running ? '运行中' : '未运行'}</span>
             </div>
-            <button className="hi-stats" onClick={onShowStats}>
-              总时长 {formatTotal(totalSec)}
-            </button>
+            <div className="hi-sub">
+              <span>{entry.moduleLabel?.trim() || addon?.name || '普通应用'}</span>
+              {dynamic && updateInfo?.currentVersion && (
+                <span className="hi-version">版本 {updateInfo.currentVersion}</span>
+              )}
+            </div>
+            {dynamic && (
+              <HomeInsight key={entry.id} entry={entry} info={updateInfo} visible={windowVisible}
+                daily={!!daily} onShowStats={playtime.visible && !running ? onShowStats : undefined} />
+            )}
+            {(!dynamic || !playtime.visible || running) && (
+              <button className="hi-stats" onClick={onShowStats}>
+                <Icon name="clock" size={16} />
+                <span>总时长</span>
+                <strong>{formatTotal(totalSec)}</strong>
+                <Icon name="chevronRight" size={16} />
+              </button>
+            )}
           </div>
         </HomeModule>
       )}
@@ -804,8 +797,8 @@ export default function HomeView({
         <HomeModule
           moduleId="playtime"
           state={playtime}
-          stageRef={stageRef}
-          anchor={{ right: 26 + launchW + 12, bottom: 26 + (launchH - playtimeH) / 2 }}
+          measurements={measurements}
+          anchor={anchors.playtime}
           live={live.playtime ?? null}
           shift={shifts.playtime ?? null}
           dragging={dragId === 'playtime'}
@@ -813,12 +806,11 @@ export default function HomeView({
           register={register}
           onDrag={onDragModule}
           onDrop={onDropModule}
-          onMeasure={(w, h) => {
-            setPlaytimeW((prev) => (Math.abs(prev - w) > 1 ? w : prev))
-            setPlaytimeH((prev) => (Math.abs(prev - h) > 1 ? h : prev))
-          }}
+          onCancel={onCancelModule}
         >
-          <button className="playtime-pill glass" title="查看使用时间" onClick={onShowStats}>
+          <button className="playtime-pill glass" title={running ? '本次运行 · 查看使用时长' : '总时长 · 查看使用时长'}
+            aria-label={(running ? '本次运行 ' + formatDuration(elapsed) : '总时长 ' + formatTotal(totalSec)) + '，查看使用时长'}
+            onClick={onShowStats}>
             <Icon name="clock" size={16} />
             <span>{running ? formatDuration(elapsed) : formatTotal(totalSec)}</span>
           </button>
@@ -829,11 +821,8 @@ export default function HomeView({
         <HomeModule
           moduleId="linkedLaunch"
           state={linked}
-          stageRef={stageRef}
-          anchor={{
-            right: 26 + launchW + 12 + (playtime.visible ? playtimeW + 12 : 0),
-            bottom: 26 + (launchH - linkedH) / 2
-          }}
+          measurements={measurements}
+          anchor={anchors.linkedLaunch}
           live={live.linkedLaunch ?? null}
           shift={shifts.linkedLaunch ?? null}
           dragging={dragId === 'linkedLaunch'}
@@ -843,7 +832,7 @@ export default function HomeView({
           register={register}
           onDrag={onDragModule}
           onDrop={onDropModule}
-          onMeasure={(_w, h) => setLinkedH((prev) => (Math.abs(prev - h) > 1 ? h : prev))}
+          onCancel={onCancelModule}
         >
           <button
             ref={linkedBtnRef}
@@ -856,6 +845,13 @@ export default function HomeView({
                 : '关联启动'
             }
             onPointerDown={linkedLongPress.onPointerDown}
+            aria-keyshortcuts={linkedPickerEnabled ? 'Alt+ArrowDown' : undefined}
+            onKeyDown={(event) => {
+              if (event.altKey && event.key === 'ArrowDown' && linkedPickerEnabled) {
+                event.preventDefault()
+                onLinkedLongPress(event.currentTarget.getBoundingClientRect())
+              }
+            }}
             onClick={(e) => linkedClick(e.currentTarget)}
           >
             <Icon name="link" size={16} />
@@ -868,8 +864,8 @@ export default function HomeView({
         <HomeModule
           moduleId="launch"
           state={launch}
-          stageRef={stageRef}
-          anchor={{ right: 26, bottom: 26 }}
+          measurements={measurements}
+          anchor={anchors.launch}
           live={live.launch ?? null}
           shift={shifts.launch ?? null}
           dragging={dragId === 'launch'}
@@ -879,37 +875,24 @@ export default function HomeView({
           register={register}
           onDrag={onDragModule}
           onDrop={onDropModule}
-          onMeasure={(w, h) => {
-            setLaunchW((prev) => (Math.abs(prev - w) > 1 ? w : prev))
-            setLaunchH((prev) => (Math.abs(prev - h) > 1 ? h : prev))
-          }}
+          onCancel={onCancelModule}
         >
-          <DownloadButton
-            label={<ScrollText text={launchLabel} maxWidth={150} />}
-            tone={launchTone}
-            progress={launchProgress}
-            paused={paused}
-            ringTone={launchRing}
-            idleIcon={launchIcon}
-            selected={picker?.kind === 'launch' && pickHighlight === 'default'}
-            onButtonClick={launchButtonClick}
-            onCircleClick={circleClick}
-            popup={popup}
-            boundsRef={stageRef}
-            onLongPress={
-              methodPickerEnabled && !picker
-                ? (rect) => openPicker('launch', rect)
-                : undefined
-            }
-          />
+          {idvUpdateControl ? (
+            <span className="module-controls">
+              {idvUpdateControl}
+              {launchControl}
+            </span>
+          ) : launchControl}
         </HomeModule>
       )}
 
       {picker && drawerOptions.length > 0 && (
         <LaunchDrawer
           anchor={picker.anchor}
+          pointerId={picker.pointerId}
           bounds={boundsRect}
           radius={Math.round(picker.anchor.height / 2)}
+          label={picker.kind === 'launch' ? '选择启动方式' : '选择关联启动'}
           options={drawerOptions}
           onHighlight={setPickHighlight}
           onPick={pickChoice}

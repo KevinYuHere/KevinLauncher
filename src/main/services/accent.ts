@@ -12,6 +12,10 @@ export async function applyAutoTheme(entry: AppEntry): Promise<void> {
   if (!entry.autoTheme) return
   const wallpaper = currentWallpaper(entry)
   if (!wallpaper || isVideoFile(wallpaper.file)) return
-  const color = await extractAccent(join(BgStore.bgDir(), wallpaper.file))
+  const depth = wallpaper.depth
+  const options = depth?.settings ?? entry.wallpaperSettings?.parallax
+  const file = options?.accent === 'foreground' && (options.mode === 'pair' || options.mode === 'smart')
+    ? depth?.layers?.front ?? wallpaper.file : wallpaper.file
+  const color = await extractAccent(join(BgStore.bgDir(), file))
   if (color && entry.autoTheme && currentWallpaper(entry)?.file === wallpaper.file) entry.themeColor = color
 }

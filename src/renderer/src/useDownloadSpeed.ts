@@ -16,7 +16,7 @@ export function useDownloadSpeed(status: UpdateStatus | null): number {
       return
     }
     const now = Date.now()
-    const bytes = status.downloadedBytes
+    const bytes = status.receivedBytes ?? status.downloadedBytes
     const last = lastRef.current
     if (last && now > last.t) {
       const instant = Math.max(0, (bytes - last.bytes) / ((now - last.t) / 1000))

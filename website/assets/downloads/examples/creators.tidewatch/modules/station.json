@@ -1,0 +1,47 @@
+{
+  "name": "观潮计",
+  "home": true,
+  "floating": true,
+  "width": 220,
+  "state": {
+    "count": 0,
+    "goal": 12
+  },
+  "elements": [
+    {
+      "id": "chart",
+      "kind": "drawing",
+      "asset": "assets/chart.svg",
+      "text": "潮位折线图"
+    },
+    {
+      "id": "total",
+      "kind": "value",
+      "bind": "count",
+      "text": "已记录潮次"
+    },
+    {
+      "id": "level",
+      "kind": "meter",
+      "bind": "count",
+      "max": 24,
+      "text": "潮次进度"
+    },
+    {
+      "id": "mark",
+      "kind": "button",
+      "text": "记录一次潮汐",
+      "action": {
+        "type": "increment",
+        "key": "count",
+        "by": 1
+      }
+    },
+    {
+      "id": "goal",
+      "kind": "value",
+      "bind": "goal",
+      "text": "观测目标"
+    }
+  ]
+}

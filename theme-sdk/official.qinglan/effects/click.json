@@ -1,0 +1,7 @@
+{
+  "kind": "ring",
+  "color": "#AAF1DB",
+  "count": 3,
+  "trail": false,
+  "sweepMs": 520
+}

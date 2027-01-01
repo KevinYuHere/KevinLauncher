@@ -1,0 +1,12 @@
+{
+  "kind": "fireflies",
+  "density": 12,
+  "depth": [
+    1
+  ],
+  "wind": 0.12,
+  "mouse": false,
+  "accumulation": "off",
+  "thickness": 0,
+  "twinkle": 0.2
+}

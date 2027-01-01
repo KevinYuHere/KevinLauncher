@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import { useId, type ReactElement } from 'react'
 
 // Inline 24×24 stroke icons (no icon-font / SVG spritesheet dependency). All
 // paths inherit `currentColor`, so an icon always matches its button's colour.
@@ -10,7 +10,12 @@ export type IconName =
   | 'launcherUpdate'
   | 'settings'
   | 'plus'
+  | 'minus'
+  | 'close'
+  | 'fit'
+  | 'more'
   | 'stop'
+  | 'annual'
   | 'clock'
   | 'modules'
   | 'chevronLeft'
@@ -31,6 +36,7 @@ interface IconProps {
 
 // Path data per icon name, rendered inside a 24×24 `viewBox`.
 const PATHS: Record<IconName, ReactElement> = {
+  close: <path d="M6 6l12 12M18 6 6 18" />,
   home: (
     <>
       <path d="M3 10.5 12 3l9 7.5" />
@@ -78,6 +84,15 @@ const PATHS: Record<IconName, ReactElement> = {
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </>
   ),
+  minus: <path d="M5 12h14" />,
+  fit: <path d="M9 4H5a1 1 0 0 0-1 1v4m0 6v4a1 1 0 0 0 1 1h4m6 0h4a1 1 0 0 0 1-1v-4m0-6V5a1 1 0 0 0-1-1h-4M8 9.5h8v5H8z" />,
+  more: (
+    <g fill="currentColor" stroke="none">
+      <circle cx="5" cy="12" r="1.6" />
+      <circle cx="12" cy="12" r="1.6" />
+      <circle cx="19" cy="12" r="1.6" />
+    </g>
+  ),
   plus: (
     <>
       <path d="M12 5v14M5 12h14" />
@@ -86,6 +101,13 @@ const PATHS: Record<IconName, ReactElement> = {
   stop: (
     <>
       <rect x="6" y="6" width="12" height="12" />
+    </>
+  ),
+  annual: (
+    <>
+      <rect x="3" y="4.5" width="18" height="16.5" rx="3" />
+      <path d="M7.5 3v3M16.5 3v3M3 9h18" />
+      <path fill="currentColor" stroke="none" d="M12 10c.6 3.1 1.4 4 4.8 4.9-3.4.8-4.2 1.7-4.8 4.8-.7-3.1-1.5-4-4.8-4.8 3.3-.9 4.1-1.8 4.8-4.9Z" />
     </>
   ),
   clock: (
@@ -152,8 +174,10 @@ const PATHS: Record<IconName, ReactElement> = {
 
 /** Renders one of the built-in stroke icons at `size` px (defaults to 22). */
 export default function Icon({ name, size = 22 }: IconProps): ReactElement {
+  const shape = useId()
   return (
     <svg
+      className="kl-line-icon"
       width={size}
       height={size}
       viewBox="0 0 24 24"
@@ -164,7 +188,8 @@ export default function Icon({ name, size = 22 }: IconProps): ReactElement {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {PATHS[name]}
+      <g id={shape}>{PATHS[name]}</g>
+      <use className="kl-icon-inner" href={'#'+shape} transform="translate(4.56 4.56) scale(.62)" display="none" />
     </svg>
   )
 }

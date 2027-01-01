@@ -1,10 +1,15 @@
 /** Every top-level page the launcher can show in the content area. */
 export type ViewId =
   | 'home'
+  | 'daily'
+  | 'archive'
+  | 'downloads'
+  | 'extension'
   | 'playtime'
   | 'gacha'
   | 'gallery'
   | 'update'
   | 'modules'
   | 'linkedLaunch'
+  | 'appearance'
   | 'settings'

@@ -4,6 +4,28 @@
  * Pre-release suffixes are handled like SemVer: `1.2.5-beta.1 < 1.2.5`.
  */
 
+/** Strict SemVer accepted by release payloads (`1.2.3`, optional pre-release/build). */
+export function isSemVerVersion(value: unknown): value is string {
+  return typeof value === 'string' &&
+    /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(value)
+}
+
+/** A stable release and its numbered Betas can share one explicitly opted-in migration. */
+export function migrationRelease(version: string): string | null {
+  if (!isSemVerVersion(version)) return null
+  if (!version.split('+')[0].includes('-')) return version
+  // Numeric SemVer identifiers never carry leading zeroes; zero itself and any
+  // later beta number are valid.
+  const beta = /^([\d.]+)-beta\.(0|[1-9]\d*)$/.exec(version)
+  return beta && Number.isSafeInteger(Number(beta[2])) ? beta[1] : null
+}
+
+export function acceptsMigrationVersion(version: string, release: string, firstBeta?: number): boolean {
+  if (migrationRelease(version) !== release) return false
+  return version === release || (Number.isSafeInteger(firstBeta) && firstBeta! > 0 &&
+    Number(version.slice(release.length + '-beta.'.length)) >= firstBeta!)
+}
+
 function splitVersion(version: string): { core: number[]; pre: string | null } {
   // Ignore a leading `v`, build metadata, and split off the pre-release part.
   const cleaned = version.trim().replace(/^v/i, '').split('+')[0]

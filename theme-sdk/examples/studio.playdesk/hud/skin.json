@@ -1,0 +1,11 @@
+{
+  "decoration": "rain",
+  "visibilityMotion": "rain-sweep",
+  "handoverMotion": "wipe",
+  "direction": "right",
+  "edge": "left",
+  "phases": {
+    "announce": { "decoration": "rain" },
+    "monitor": { "decoration": "edge-glow" }
+  }
+}

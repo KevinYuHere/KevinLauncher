@@ -1,0 +1,7 @@
+{
+  "name": "海岸日志",
+  "modules": [
+    "station",
+    "ledger"
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "targets": {
+    "page.home": { "rim": 0 },
+    "titlebar": { "inheritArtwork": false, "iconStyle": "wire" },
+    "sidebar": { "inheritArtwork": false, "iconStyle": "wire", "rim": 0, "css": "areas/reed.css" },
+    "navSelected": { "inheritArtwork": false, "css": "areas/seal.css" },
+    "gamesBar": { "inheritArtwork": false, "toggleMotion": "none" },
+    "avatars": { "inheritArtwork": false, "iconStyle": "wire" },
+    "launchButton": {
+      "inheritArtwork": false, "css": "areas/launch.css", "shape": "native",
+      "ripple": true, "rim": 0, "radius": 17, "material": "pool"
+    },
+    "cards": {
+      "inheritArtwork": false, "css": "areas/porcelain.css", "material": "pool",
+      "iconStyle": "wire", "textStyle": "serif"
+    },
+    "transition": { "inheritArtwork": false, "textStyle": "serif" },
+    "textAccent": { "inheritArtwork": false, "textStyle": "serif" },
+    "focusRing": { "inheritArtwork": false, "treatment": "frame" },
+    "dialogs": { "inheritArtwork": false, "css": "areas/porcelain.css", "iconStyle": "wire" },
+    "downloadOverlay": { "inheritArtwork": false, "css": "areas/porcelain.css" },
+    "drawer": { "inheritArtwork": false, "css": "areas/porcelain.css" },
+    "toast": { "inheritArtwork": false, "css": "areas/porcelain.css", "iconStyle": "wire" },
+    "forms": { "inheritArtwork": false, "css": "areas/porcelain.css", "iconStyle": "wire" },
+    "toolbar": { "inheritArtwork": false, "iconStyle": "wire" },
+    "tabs": { "inheritArtwork": false, "radius": 13 },
+    "segmented": { "inheritArtwork": false, "radius": 12 },
+    "dropdowns": { "inheritArtwork": false, "radius": 14, "rim": 0, "css": "areas/porcelain.css" },
+    "inputs": { "inheritArtwork": false, "iconStyle": "wire" },
+    "switch": { "inheritArtwork": false, "radius": 18 },
+    "slider": { "inheritArtwork": false, "treatment": "round" },
+    "emptyState": { "inheritArtwork": false, "iconStyle": "wire" },
+    "updateIndicator": { "inheritArtwork": false, "iconStyle": "wire" },
+    "updatePage": { "inheritArtwork": false, "iconStyle": "wire" },
+    "downloadRing": { "inheritArtwork": false },
+    "gallery": { "inheritArtwork": false, "iconStyle": "wire" },
+    "skeleton": { "inheritArtwork": false }
+  }
+}

@@ -10,5 +10,7 @@ export function registerAppUpdateIpc(): void {
   handleIpc('appUpdate:check', () => appUpdate.check('manual'))
   handleIpc('appUpdate:state', () => appUpdate.stateSnapshot())
   handleIpc('appUpdate:start', () => appUpdate.begin())
+  handleIpc('appUpdate:hostNeeded', () => appUpdate.needsHostCompletion())
+  handleIpc('appUpdate:completeHost', () => appUpdate.completeHost())
   handleIpc('appUpdate:toggle', () => appUpdate.toggle())
 }

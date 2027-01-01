@@ -1,0 +1,15 @@
+/* One inward edge light, no other border. The host positions the single layer
+   for the selected top/right/bottom/left edge; this file only supplies the
+   default top-edge glow so the recipe is still visible on older hosts. */
+.surface,
+.rim {
+  background-image: none;
+  opacity: 0;
+}
+.facet {
+  background-image: linear-gradient(180deg, color-mix(in oklch, var(--kl-accent) 76%, transparent), transparent 58%);
+  background-size: 100% 44%;
+  background-position: center top;
+  background-repeat: no-repeat;
+  opacity: 0.92;
+}

@@ -1,0 +1,37 @@
+{
+  "name": "截图手记",
+  "state": {
+    "caption": "",
+    "saved": 0,
+    "goal": 8
+  },
+  "elements": [
+    {
+      "id": "caption",
+      "kind": "input",
+      "text": "为这一组截图写下备注",
+      "bind": "caption"
+    },
+    {
+      "id": "archived",
+      "kind": "value",
+      "text": "已整理组数",
+      "bind": "saved"
+    },
+    {
+      "id": "goal",
+      "kind": "value",
+      "text": "整理目标",
+      "bind": "goal"
+    },
+    {
+      "id": "record",
+      "kind": "button",
+      "text": "记下一组",
+      "action": {
+        "type": "increment",
+        "key": "saved"
+      }
+    }
+  ]
+}

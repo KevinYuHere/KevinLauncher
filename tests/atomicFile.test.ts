@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +15,38 @@ afterEach(async () => {
 })
 
 describe('writeFileAtomic', () => {
+  it.each([
+    { code: 'EPERM', failures: 1, attempts: 2, saved: true },
+    { code: 'EPERM', failures: Infinity, attempts: 6, saved: false },
+    { code: 'EIO', failures: Infinity, attempts: 1, saved: false }
+  ])('replaces config safely with $code for $failures rename attempts', async ({ code, failures, attempts, saved }) => {
+    const file = join(dir, 'config.json')
+    await fs.writeFile(file, '{"original":true}')
+    const error = Object.assign(new Error('replacement failed'), { code })
+    const rename = fs.rename.bind(fs)
+    let started!: () => void
+    const firstAttempt = new Promise<void>(resolve => { started = resolve })
+    let count = 0
+    const replace = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      started()
+      if (++count <= failures) throw error
+      await rename(from, to)
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      const result = writeFileAtomic(file, '{"new":true}').then(() => undefined, reason => reason)
+      await firstAttempt
+      await vi.runAllTimersAsync()
+      expect(await result).toBe(saved ? undefined : error)
+      expect(replace).toHaveBeenCalledTimes(attempts)
+      expect(await fs.readFile(file, 'utf8')).toBe(saved ? '{"new":true}' : '{"original":true}')
+      expect(await fs.readdir(dir)).toEqual(['config.json'])
+    } finally {
+      replace.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('never interleaves concurrent writes (the file is exactly one payload)', async () => {
     const file = join(dir, 'config.json')
     // Vary the length so a torn write would leave the longer payload's tail.

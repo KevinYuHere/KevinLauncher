@@ -1,0 +1,9 @@
+.surface {
+  background-image: linear-gradient(180deg, #319F8E0D, transparent 46%, #19675D21);
+}
+.rim {
+  background-image: linear-gradient(0deg, #DFC08700, #EBD09D96, #DFC08700);
+  background-size: 1px 85%;
+  background-position: right center;
+  background-repeat: no-repeat;
+}

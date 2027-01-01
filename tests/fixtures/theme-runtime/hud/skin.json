@@ -1,0 +1,8 @@
+{
+  "shape": "crystal",
+  "radius": 9,
+  "cut": 6,
+  "rim": 1,
+  "direction": "right",
+  "edge": "top"
+}

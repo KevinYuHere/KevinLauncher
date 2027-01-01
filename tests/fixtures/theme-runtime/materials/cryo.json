@@ -1,0 +1,8 @@
+{
+  "name": "测试冰晶",
+  "blur": 12,
+  "grain": 0.1,
+  "saturation": 1,
+  "brightness": 1,
+  "shader": "materials/crystal.frag"
+}

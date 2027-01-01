@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { useAreaTheme } from '../theme/ThemeScope'
+import { useThemeLibrary } from '../theme/packRuntime'
+import { classicCatalog } from '@shared/classicAppearance'
 import { burstMitiaMolecules, burstThemeTriangles, startMitiaHoldStar } from '../themeParticles'
 
 /**
@@ -11,13 +12,15 @@ import { burstMitiaMolecules, burstThemeTriangles, startMitiaHoldStar } from '..
  * Holding keeps repeating the effect. The games-bar toggle is excluded: it has
  * its own molecule trail (without a star).
  */
-export default function ThemeClickEffect(): null {
-  const theme = useAreaTheme('clickEffect')
+export default function ThemeClickEffect({ active = true }: { active?: boolean }): null {
+  const library = useThemeLibrary()
 
   useEffect(() => {
-    if (theme === 'default') return undefined
-    const mitia = theme === 'mitia'
+    if (!active || !library || library.safe || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const work = classicCatalog(library)?.clicks.find(item => item.id === library.choice.click)?.id
+    if (work !== 'mitia' && work !== 'starsnow') return
 
+    let trailFrame = 0
     let holdTimer = 0
     let held = false
     let holdX = 0
@@ -37,27 +40,43 @@ export default function ThemeClickEffect(): null {
     const onDown = (event: PointerEvent): void => {
       if (event.button !== 0) return
       const target = event.target as HTMLElement | null
-      const gamesBar = document.documentElement.getAttribute('data-special-games-bar')
-      if (target?.closest('.games-toggle') && (gamesBar === 'starsnow' || gamesBar === 'mitia')) {
-        return
-      }
+      if (target?.closest('.appearance-effect-preview,[aria-label^="预览"]')) return
+      if (target?.closest('.games-toggle')) return
       // Dragging a home module / sortable row is not a click: no star, no trail.
       if (target?.closest('.home-module.draggable, .sortable-row')) return
       stop()
       held = true
       holdX = event.clientX
       holdY = event.clientY
-      if (mitia) {
-        // One star for the whole press: it appears now, follows the pointer and
-        // only fades on release.
-        mitiaStar = startMitiaHoldStar(holdX, holdY)
-        burstMitiaMolecules(holdX, holdY, { count: 1, distance: 70 })
+      if (work === 'mitia') {
+        burstMitiaMolecules(holdX,holdY,{count:1,distance:70})
+        mitiaStar=startMitiaHoldStar(holdX,holdY)
       } else {
-        burstThemeTriangles(holdX, holdY, { count: 12 })
+        burstThemeTriangles(holdX,holdY,{count:12})
         holdTimer = window.setInterval(() => {
           if (held) burstThemeTriangles(holdX, holdY, { count: 5, size: 9 })
         }, 160)
       }
+    }
+    const games = document.querySelector('.games-wrap')
+    const followGamesToggle = () => {
+      const toggle = games?.querySelector('.games-toggle')
+      if (!toggle) return
+      cancelAnimationFrame(trailFrame)
+      const start = performance.now()
+      let last = 0
+      function tick(now: number) {
+        if (!toggle || !toggle.isConnected) return
+        if (now - last > 100) {
+          const rect = toggle.getBoundingClientRect()
+          const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+          if (work === 'mitia') burstMitiaMolecules(x, y, {count:1, distance:72})
+          else burstThemeTriangles(x, y, {count:1, size:10, distance:58, duration:650})
+          last = now
+        }
+        if (now - start < 460) trailFrame = requestAnimationFrame(tick)
+      }
+      trailFrame = requestAnimationFrame(tick)
     }
     const onMove = (event: PointerEvent): void => {
       if (!held) return
@@ -67,6 +86,8 @@ export default function ThemeClickEffect(): null {
     }
     const onUp = (): void => stop()
     const onBlur = (): void => stop()
+    const gamesObserver = new MutationObserver(followGamesToggle)
+    if (games) gamesObserver.observe(games, {attributes:true, attributeFilter:['class']})
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('pointermove', onMove, true)
     window.addEventListener('pointerup', onUp, true)
@@ -74,13 +95,15 @@ export default function ThemeClickEffect(): null {
     window.addEventListener('blur', onBlur)
     return () => {
       stop()
+      cancelAnimationFrame(trailFrame)
+      gamesObserver.disconnect()
       window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('pointermove', onMove, true)
       window.removeEventListener('pointerup', onUp, true)
       window.removeEventListener('pointercancel', onUp, true)
       window.removeEventListener('blur', onBlur)
     }
-  }, [theme])
+  }, [library, active])
 
   return null
 }

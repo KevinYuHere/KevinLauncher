@@ -1,5 +1,5 @@
 import type { BranchPackage } from './hoyoplay'
-import { BuildNotFound, getSophonBuild, type SophonBuild } from './sophon'
+import { getSophonBuild, type SophonBuild } from './sophon'
 import { getPatchBuild, PatchBuildNotFound } from './sophonPatch'
 
 export function selectCategories<T extends { categories: { categoryId: string }[] }>(
@@ -13,7 +13,7 @@ export function selectCategories<T extends { categories: { categoryId: string }[
   return { ...build, categories: build.categories.filter(category => ids.has(category.categoryId)) }
 }
 
-/** Behavior reference: Starward 747ed10 branch selection during update and predownload. */
+/** Only the historical build is optional. A missing advertised patch is fatal. */
 export async function getSophonPlan(
   main: BranchPackage, target: BranchPackage, localVersion: string, signal: AbortSignal,
   audio: string[] = [], ignored: string[] = [], warmedMain?: SophonBuild, scenario = 'CATEGORY_SCENARIO_FULL'
@@ -30,9 +30,9 @@ export async function getSophonPlan(
   }
   const localBuild = await getSophonBuild(main, localVersion, signal)
     .then(build => selectCategories(build, main, audio, ignored, scenario))
-    .catch(error => {
-      if (error instanceof BuildNotFound) return undefined
-      throw error
+    .catch(() => {
+      signal.throwIfAborted()
+      return undefined
     })
   const build = target.packageId === main.packageId && target.branch === main.branch
     ? mainBuild : selectCategories(await getSophonBuild(target, undefined, signal), target, audio, ignored, scenario)

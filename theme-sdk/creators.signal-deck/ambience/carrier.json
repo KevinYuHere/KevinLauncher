@@ -1,0 +1,18 @@
+{
+  "name": "码雨",
+  "kind": "digital",
+  "field": "drops",
+  "color": "#17468C",
+  "digitalRows": 1,
+  "density": 30,
+  "depth": [1],
+  "gravity": 0.2,
+  "wind": 0,
+  "rotation": 0,
+  "mouse": false,
+  "swirl": 0,
+  "accumulation": "off",
+  "thickness": 0,
+  "signalField": "filament",
+  "spotlight": false
+}

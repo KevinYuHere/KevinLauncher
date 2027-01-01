@@ -1,0 +1,24 @@
+{
+  "name": "游玩回顾",
+  "home": true,
+  "floating": true,
+  "host": {
+    "game": "app.name",
+    "lastPlay": "game.lastSessionMs",
+    "photos": "gallery.lastSessionCount",
+    "week": "playtime.weekMs"
+  },
+  "state": { "runs": 0 },
+  "events": { "game.ended": { "type": "increment", "key": "runs" } },
+  "elements": [
+    { "id": "app", "kind": "value", "text": "游戏", "bind": "game" },
+    { "id": "last", "kind": "value", "text": "上次游玩", "bind": "lastPlay", "format": "duration" },
+    { "id": "shots", "kind": "value", "text": "上次截图", "bind": "photos" },
+    { "id": "count", "kind": "value", "text": "已记录场次", "bind": "runs" },
+    { "id": "open", "kind": "button", "text": "看这次截图", "action": { "type": "openGallery", "scope": "session" } }
+  ],
+  "hudMetrics": [
+    { "id": "sessions", "label": "已记录场次", "bind": "runs" },
+    { "id": "weekly", "label": "本周目标", "bind": "week", "format": "percent", "max": 36000000 }
+  ]
+}

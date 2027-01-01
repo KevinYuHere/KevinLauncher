@@ -1,0 +1,15 @@
+{
+  "name": "流萤",
+  "kind": "fireflies",
+  "color": "#FFE4A3",
+  "density": 18,
+  "depth": [5, 4, 1],
+  "wind": 0.14,
+  "swirl": 0.7,
+  "twinkle": 0.8,
+  "gravity": 0.42,
+  "rotation": 0,
+  "seconds": 26,
+  "mouse": false,
+  "accumulation": "off"
+}

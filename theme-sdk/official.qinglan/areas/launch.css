@@ -1,0 +1,15 @@
+.surface {
+  background-image: linear-gradient(138deg, #FFF6C531, transparent 39%, transparent 71%, #0B5B4C26);
+}
+.rim {
+  box-shadow: inset 0 0 0 1px #FFF6DCBD, inset 0 0 0 3px #12504931, inset 0 0 0 4px #FFF9E16E;
+  opacity: .95;
+}
+.facet {
+  background-image: url("assets/currents.svg");
+  background-position: right bottom;
+  background-repeat: no-repeat;
+  background-size: auto 90%;
+  mask-image: linear-gradient(90deg, transparent 49%, #000 95%);
+  opacity: .92;
+}

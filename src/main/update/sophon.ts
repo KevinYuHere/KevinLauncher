@@ -2,18 +2,23 @@ import { createReadStream, promises as fs } from 'fs'
 import type { FileHandle } from 'fs/promises'
 import { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
-import { createZstdDecompress } from 'zlib'
+import { createZstdDecompress, zstdDecompressSync } from 'zlib'
 import { createHash } from 'crypto'
 import { fields } from './sophonProto'
-import { dirname } from 'path'
-import { openWritableGameFile } from '../services/writableGameFile'
+import { dirname, join } from 'path'
+import { allowGameFileWrite, openWritableGameFile } from '../services/writableGameFile'
+import { stagedWrites } from '../services/diskSpace'
 import type { HardLinkService } from '../services/hardLinkService'
-import { forEachResource, resourceProgress } from './hoyoSchedule'
+import { forEachResource, localWork, resourceProgress, type HoYoActivity } from './hoyoSchedule'
 import { cacheHoYoResource } from './hoyoResourceCache'
-import { gamePath, retryHoYo } from './hoyoFiles'
+import { removeOutdatedFiles } from './hoyoCleanup'
+import { gamePath, requirePlainGamePath, retryHoYo } from './hoyoFiles'
+import { sophonTemporaryFile } from './hoyoTemp'
 
 import { md5File } from '../services/hash'
-import { downloadGameBytes, streamGameBytes, downloadManifest, getHoYoMetadata, hoyoFetch } from './hoyoNetwork'
+import {
+  downloadGameBytes, streamGameBytes, downloadManifest, getHoYoMetadata, hoyoFetch
+} from './hoyoNetwork'
 
 const CHUNK_API = 'https://downloader-api.mihoyo.com/downloader/sophon_chunk/api'
 
@@ -74,7 +79,7 @@ export async function getSophonBuild(
     `${CHUNK_API}/getBuild?branch=${encodeURIComponent(branch.branch)}` +
     `&package_id=${encodeURIComponent(branch.packageId)}&password=${encodeURIComponent(branch.password)}` +
     (tag ? `&tag=${encodeURIComponent(tag)}` : '')
-  return getHoYoMetadata(`GameSophonChunkBuild_${branch.packageId}_${tag ?? ''}`,
+  return getHoYoMetadata(`GameSophonChunkBuild_${JSON.stringify([branch.packageId, branch.branch, tag ?? ''])}`,
     async token => parseSophonBuild(await hoyoFetch(url, { signal: token })), signal)
 }
 
@@ -170,14 +175,71 @@ export async function fetchManifest(category: SophonCategory, signal?: AbortSign
   }, signal)
 }
 
-async function fileMatches(path: string, size: number, md5: string): Promise<boolean> {
+function isMd5(md5: string | undefined): md5 is string {
+  return !!md5 && /^[a-f0-9]{32}$/i.test(md5)
+}
+
+function validDecompressedSize(chunk: SophonChunk): boolean {
+  return Number.isSafeInteger(chunk.sizeDecompressed) && chunk.sizeDecompressed >= 0
+}
+
+/** A decompressed digest plus its exact length is enough to prove a raw cache entry. */
+function hasDecompressedEvidence(chunk: SophonChunk): boolean {
+  return isMd5(chunk.uncompressedMd5) && validDecompressedSize(chunk)
+}
+
+function md5Buffer(buffer: Uint8Array): string {
+  return createHash('md5').update(buffer).digest('hex')
+}
+
+function plainChunkMatches(data: Uint8Array, chunk: SophonChunk, compressed: boolean): boolean {
+  let plain: Uint8Array
+  if (compressed) {
+    try { plain = zstdDecompressSync(data) } catch { return false }
+  } else plain = data
+  return plain.length === chunk.sizeDecompressed && md5Buffer(plain) === chunk.uncompressedMd5.toLowerCase()
+}
+
+async function fileMatches(path: string, size: number, md5: string | undefined, signal?: AbortSignal): Promise<boolean> {
   try {
     const stat = await fs.stat(path)
-    if (stat.size !== size) return false
+    if (!stat.isFile() || stat.size !== size) return false
     if (!md5) return true
-    return (await md5File(path)) === md5.toLowerCase()
+    return (await md5File(path, signal, size)) === md5.toLowerCase()
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/** Size alone is never enough to skip content: the manifest must carry a usable MD5. */
+async function verifiedFile(path: string, size: number, md5: string | undefined, signal?: AbortSignal): Promise<boolean> {
+  return isMd5(md5) && await fileMatches(path, size, md5, signal)
+}
+
+/**
+ * Validate a raw cache/workspace chunk. A compressed digest is the primary
+ * evidence; a decompressed digest plus length is equally authoritative for
+ * manifests that omit the compressed digest.
+ */
+async function rawChunkMatches(path: string, category: SophonCategory, chunk: SophonChunk,
+  signal?: AbortSignal): Promise<boolean> {
+  if (!await fileMatches(path, chunk.size, undefined, signal)) return false
+  if (isMd5(chunk.compressedMd5)) {
+    return (await md5File(path, signal)) === chunk.compressedMd5.toLowerCase()
+  }
+  if (!hasDecompressedEvidence(chunk)) return false
+  const data = await fs.readFile(path, { signal })
+  return plainChunkMatches(data, chunk, category.chunkCompression !== 0)
+}
+
+
+async function openRead(path: string): Promise<FileHandle | null> {
+  try {
+    if (!(await fs.stat(path)).isFile()) return null
+    return await fs.open(path, 'r')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
 }
@@ -186,19 +248,28 @@ export interface SophonProgress {
   downloaded: number
   total: number
   currentFile: string
+  /** Output bytes for installation, compressed bytes for predownload. */
+  fraction: number
 }
 
-/** Starward filters language-like fields (e.g. `zh-cn`, `mini-zh-cn`). */
+/** Starward filters language-like fields (e.g., `zh-cn`, `mini-zh-cn`). */
 export function isLanguageField(field: string): boolean {
   return (field.length === 5 || field.length === 10) && field.includes('-')
 }
 
 /** Resource categories the game config marks as deleted (`is_delete`). */
 export interface SophonDownloadOptions {
+  activity?: HoYoActivity
+  concurrency?: number
   links?: HardLinkService
   finished?: Set<string>
   prepared?: PreparedChunkFiles
+  work?: string
   repair?: boolean
+  /** Failed files already identified by the current verification pass, retained on pause. */
+  pendingRepair?: Set<string>
+  /** Only the two-step update pipeline may defer unchanged files to verification. */
+  verifyAfterUpdate?: boolean
   /** Skip files that already match in `originDir` (delta: never stage unchanged). */
   skipUnchanged?: boolean
   /** Installed game dir: delta comparison + partial-file resume source. */
@@ -214,7 +285,7 @@ export interface SophonDownloadOptions {
   /** Pre-download: only fill the chunk cache, do not assemble the game files. */
   cacheOnly?: boolean
   categoriesSelected?: boolean
-  /** Files listed in the game's resource blacklist — never (re)downloaded. */
+  /** Files listed in the game resource blacklist — never (re)downloaded. */
   blacklist?: string[]
 }
 
@@ -228,10 +299,6 @@ export async function fetchChunkRaw(
   return downloadGameBytes(`${prefix}/${name}${suffix}`, signal)
 }
 
-function md5Buffer(buffer: Buffer): string {
-  return createHash('md5').update(buffer).digest('hex')
-}
-
 async function writeAt(file: FileHandle, data: Uint8Array, position: number): Promise<void> {
   let offset = 0
   while (offset < data.length) {
@@ -241,23 +308,91 @@ async function writeAt(file: FileHandle, data: Uint8Array, position: number): Pr
   }
 }
 
-async function writeChunk(category: SophonCategory, chunk: SophonChunk, cacheDir: string | undefined, file: FileHandle,
-  signal: AbortSignal, progress: (bytes: number) => void): Promise<void> {
-  const path = cacheDir && gamePath(cacheDir, chunk.name)
-  const cached = path && await fileMatches(path, chunk.size, chunk.compressedMd5)
-  const url = category.chunkUrlPrefix + '/' + chunk.name + category.chunkSuffix
-  const source = cached ? createReadStream(path) : Readable.from(streamGameBytes(url, signal, progress), { objectMode: false })
+/** Hash an already opened slice without allocating the whole chunk. */
+async function sliceMatches(handle: FileHandle, offset: number, chunk: SophonChunk, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted()
+  const { sizeDecompressed, uncompressedMd5 } = chunk
+  if (!isMd5(uncompressedMd5) || !Number.isSafeInteger(offset) || offset < 0 ||
+      !validDecompressedSize(chunk)) return false
+  const stat = await handle.stat()
+  if (!stat.isFile() || stat.size < offset + sizeDecompressed) return false
+  const hash = createHash('md5')
+  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, Math.max(1, sizeDecompressed)))
+  let position = 0
+  while (position < sizeDecompressed) {
+    signal?.throwIfAborted()
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, sizeDecompressed - position), offset + position)
+    if (!bytesRead) return false
+    hash.update(buffer.subarray(0, bytesRead))
+    position += bytesRead
+  }
+  return hash.digest('hex') === uncompressedMd5.toLowerCase()
+}
+
+/** Verify first, then stream the same source slice to its destination. */
+async function copyOldChunk(path: string, offset: number, chunk: SophonChunk, output: FileHandle,
+  signal: AbortSignal): Promise<boolean> {
+  const source = await openRead(path)
+  if (!source) return false
+  try {
+    if (!await sliceMatches(source, offset, chunk, signal)) return false
+    if (chunk.sizeDecompressed) {
+      const stream = source.createReadStream({
+        start: offset, end: offset + chunk.sizeDecompressed - 1, autoClose: false, signal
+      })
+      let position = chunk.offset
+      for await (const bytes of stream) {
+        await writeAt(output, bytes, position)
+        position += bytes.length
+      }
+      if (position !== chunk.offset + chunk.sizeDecompressed) throw new Error('游戏源文件读取不完整')
+    }
+    return true
+  } finally { await source.close() }
+}
+
+async function pathSliceMatches(path: string, offset: number, chunk: SophonChunk,
+  signal?: AbortSignal): Promise<boolean> {
+  const handle = await openRead(path)
+  if (!handle) return false
+  try { return await sliceMatches(handle, offset, chunk, signal) } finally { await handle.close() }
+}
+
+/**
+ * A compressed digest proves a raw cache file belongs to this chunk. When only
+ * a decompressed digest is available, decompress the entry and check both its
+ * length and digest. Size alone is never treated as reuse evidence.
+ */
+async function cachedChunkPath(cacheDir: string | undefined, category: SophonCategory, chunk: SophonChunk,
+  signal?: AbortSignal): Promise<string | undefined> {
+  if (!cacheDir) return undefined
+  const path = gamePath(cacheDir, chunk.name)
+  return await rawChunkMatches(path, category, chunk, signal) ? path : undefined
+}
+
+function oldChunkSource(originDir: string | undefined, oldChunks: Map<string, MapEntry>, chunk: SophonChunk) {
+  const previous = oldChunks.get(chunk.name)
+  if (previous && originDir) return { path: gamePath(originDir, previous.file), offset: previous.offset }
+  return undefined
+}
+
+async function writeChunk(category: SophonCategory, chunk: SophonChunk, file: FileHandle, signal: AbortSignal,
+  source: string | AsyncIterable<Uint8Array>, onWritten?: (bytes: number) => void): Promise<void> {
+  const readable = typeof source === 'string' ? createReadStream(source) : Readable.from(source, { objectMode: false })
   let position = chunk.offset
   async function save(data: AsyncIterable<Uint8Array>): Promise<void> {
     for await (const bytes of data) {
       signal.throwIfAborted()
       await writeAt(file, bytes, position)
       position += bytes.length
+      onWritten?.(bytes.length)
     }
   }
-  if (category.chunkCompression) await pipeline(source, createZstdDecompress(), save, { signal })
-  else await pipeline(source, save, { signal })
+  if (category.chunkCompression) await pipeline(readable, createZstdDecompress(), save, { signal })
+  else await pipeline(readable, save, { signal })
 }
+
+
 export async function runPool<T>(items: T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
   let index = 0
   const workers = Array.from({ length: Math.min(concurrency, Math.max(1, items.length)) }, async () => {
@@ -278,7 +413,8 @@ export interface PreparedChunkFiles {
 
 interface MapEntry { file: string; offset: number }
 
-export async function prepareChunkFiles(build: SophonBuild, options: SophonDownloadOptions, signal: AbortSignal): Promise<PreparedChunkFiles> {
+export async function prepareChunkFiles(build: SophonBuild, options: SophonDownloadOptions, signal: AbortSignal,
+  onManifest?: () => void): Promise<PreparedChunkFiles> {
   const { audioLanguages = [], ignoreFields = [], localBuild, blacklist = [] } = options
   const installedAudio = new Set(audioLanguages)
   const ignored = new Set(ignoreFields)
@@ -291,129 +427,254 @@ export async function prepareChunkFiles(build: SophonBuild, options: SophonDownl
   if (localBuild) {
     await forEachResource(localBuild.categories.filter(allowed), signal, async (category, token) => {
       for (const asset of await fetchManifest(category, token)) {
-        if (blacklist.includes(asset.name)) continue
+        // Directory records describe the tree, not installable files. Their
+        // (usually empty) digest must never be compared with a real file.
+        if (asset.directory || blacklist.includes(asset.name)) continue
         if (!oldFiles.has(asset.name)) oldFiles.set(asset.name, asset.md5)
         for (const chunk of asset.chunks) {
           if (!oldChunks.has(chunk.name)) oldChunks.set(chunk.name, { file: asset.name, offset: chunk.offset })
         }
       }
+      onManifest?.()
     }, false)
   }
 
   const files: { category: SophonCategory; asset: SophonAsset }[] = []
   await forEachResource(build.categories.filter(allowed), signal, async (category, token) => {
     for (const asset of await fetchManifest(category, token)) {
-      if (!blacklist.includes(asset.name)) files.push({ category, asset })
+      if (!asset.directory && !blacklist.includes(asset.name)) files.push({ category, asset })
     }
+    onManifest?.()
   }, false)
   return { oldChunks, oldFiles, files }
+}
+
+type ChunkFile = PreparedChunkFiles['files'][number]
+type ChunkPlan = Map<string, { category: SophonCategory; chunk: SophonChunk }>
+
+/** Only predownload deduplicates by ID and excludes the previous manifest. */
+function chunkPlan(files: ChunkFile[], exclude: ReadonlyMap<string, MapEntry>): ChunkPlan {
+  const chunks: ChunkPlan = new Map()
+  for (const { category, asset } of files) {
+    if (asset.directory) continue
+    for (const chunk of asset.chunks) {
+      if (!exclude.has(chunk.name) && !chunks.has(chunk.name)) chunks.set(chunk.name, { category, chunk })
+    }
+  }
+  return chunks
+}
+
+export async function estimateChunkTransfer(build: SophonBuild, localBuild: SophonBuild | undefined, dir: string,
+  blacklist: string[], predownload: boolean, signal: AbortSignal, onOutput?: (bytes: number) => void): Promise<number> {
+  const { files, oldChunks } = await prepareChunkFiles(build, { localBuild, blacklist, categoriesSelected: true }, signal)
+  const cacheDir = join(dir, 'chunk')
+  let total = 0
+  if (predownload) {
+    await forEachResource([...chunkPlan(files, oldChunks).values()], signal, async ({ category, chunk }, token) => {
+      if (!await cachedChunkPath(cacheDir, category, chunk, token)) total += chunk.size
+    }, false)
+    return total
+  }
+  const present = new Set<string>()
+  await forEachResource(files, signal, async ({ asset }, token) => {
+    if (await verifiedFile(gamePath(dir, asset.name), asset.size, asset.md5, token)) present.add(asset.name)
+  }, false)
+  for (const { category, asset } of files) {
+    signal.throwIfAborted()
+    if (present.has(asset.name)) continue
+    onOutput?.(asset.size)
+    for (const chunk of asset.chunks) {
+      const previous = oldChunkSource(dir, oldChunks, chunk)
+      if (previous && await pathSliceMatches(previous.path, previous.offset, chunk, signal)) continue
+      if (await cachedChunkPath(cacheDir, category, chunk, signal)) continue
+      total += chunk.size
+    }
+  }
+  return total
+}
+
+/** Storage drives the bar. Network credits count verified/reused work as well as new transfers. */
+function chunkProgress(files: ChunkFile[], oldChunks: ReadonlyMap<string, MapEntry>,
+  report: (progress: SophonProgress) => void) {
+  const networkSize = (asset: SophonAsset) =>
+    asset.chunks.reduce((sum, chunk) => sum + (oldChunks.has(chunk.name) ? 0 : chunk.size), 0)
+  let total = files.reduce((sum, { asset }) => sum + networkSize(asset), 0)
+  const output = files.reduce((sum, { asset }) => sum + asset.size, 0)
+  let downloaded = 0, stored = 0
+
+  return (asset: SophonAsset) => {
+    let transfer = 0, written = 0
+    const add = (network: number, storage: number) => {
+      transfer += network
+      written += storage
+      downloaded += network
+      stored += storage
+      total = Math.max(total, downloaded)
+      const fraction = output ? stored / output : total ? downloaded / total : 0
+      report({ downloaded, total, currentFile: asset.name, fraction: Math.max(0, Math.min(1, fraction)) })
+    }
+    return {
+      add,
+      reuse: () => add(networkSize(asset), asset.size),
+      rollback: () => add(-transfer, -written)
+    }
+  }
+}
+
+/** A separate, full verification pass follows both update modes. */
+async function filesToRepair(files: ChunkFile[], dir: string, options: SophonDownloadOptions,
+  signal: AbortSignal, finished: Set<string>): Promise<ChunkFile[]> {
+  const { pendingRepair } = options
+  const pending = ({ asset }: ChunkFile) => !finished.has(asset.name)
+  if (pendingRepair?.size && files.every(item => !pending(item) || pendingRepair.has(item.asset.name))) {
+    // The repair phase keeps its original denominator after a pause.
+    return files.filter(({ asset }) => pendingRepair.has(asset.name))
+  }
+  const advance = localWork(options.activity, '正在校验更新文件…',
+    files.reduce((sum, file) => sum + file.asset.size, 0), 1)
+  await forEachResource(files, signal, async ({ asset }, token) => {
+    if (!finished.has(asset.name) && !pendingRepair?.has(asset.name)) {
+      const path = gamePath(dir, asset.name)
+      await requirePlainGamePath(dir, path)
+      const linked = isMd5(asset.md5) && await options.links?.tryLink(path, asset.size, asset.md5, token)
+      if (linked || await verifiedFile(path, asset.size, asset.md5, token)) {
+        if (!linked) void options.links?.insert(path, asset.size, asset.md5)
+        finished.add(asset.name)
+      } else pendingRepair?.add(asset.name)
+    }
+    advance(asset.size)
+  }, true, options.concurrency)
+  return files.filter(pending)
 }
 
 export async function downloadSophonBuild(build: SophonBuild, destDir: string, onProgress: (progress: SophonProgress) => void,
   signal: AbortSignal = new AbortController().signal, options: SophonDownloadOptions = {}): Promise<void> {
   const { cacheDir, cacheOnly, originDir, links, finished = new Set<string>(), localBuild } = options
   const { files, oldFiles, oldChunks } = options.prepared ?? await prepareChunkFiles(build, options, signal)
-  const needed = new Map<string, { category: SophonCategory; chunk: SophonChunk }>()
-  const report = (done: number, total: number, name: string) => onProgress({ downloaded: done, total, currentFile: name })
+  signal.throwIfAborted()
+  let work = files.filter(({ asset }) => !asset.directory)
+  if (options.repair) {
+    work = await filesToRepair(work, destDir, options, signal, finished)
+    if (!work.length) return
+    options.activity?.phase('正在补齐游戏文件…', 'downloading', 1)
+  } else if (!cacheOnly) {
+    work = work.filter(({ asset }) =>
+      !(options.verifyAfterUpdate && isMd5(asset.md5) && oldFiles.get(asset.name)?.toLowerCase() === asset.md5.toLowerCase()))
+  }
+  const withSpace = stagedWrites(destDir, !!options.work)
+
   if (cacheOnly) {
     if (!cacheDir) throw new Error('缺少预下载缓存目录')
-    for (const { category, asset } of files) for (const chunk of asset.chunks) {
-      if (!oldChunks.has(chunk.name) && !needed.has(chunk.name)) needed.set(chunk.name, { category, chunk })
-    }
-    const total = [...needed.values()].reduce((sum, x) => sum + x.chunk.size, 0)
-    const count = resourceProgress(total, report)
-    await forEachResource([...needed.values()], signal, async ({ category, chunk }, token) => {
-      if (!finished.has(chunk.name)) {
-        await cacheHoYoResource(gamePath(cacheDir, chunk.name), category.chunkUrlPrefix + '/' + chunk.name + category.chunkSuffix,
-          chunk.size, chunk.compressedMd5, links, token, n => count(chunk.name, n))
-        finished.add(chunk.name)
+    const plan = chunkPlan(work, oldChunks)
+    let planned = 0
+    for (const { chunk } of plan.values()) planned += chunk.size
+    const report = resourceProgress(planned, (downloaded, total) =>
+      onProgress({ downloaded, total, currentFile: '', fraction: total ? downloaded / total : 0 }))
+    onProgress({ downloaded: 0, total: planned, currentFile: '', fraction: 0 })
+    await forEachResource([...plan.values()], signal, async ({ category, chunk }, token) => {
+      if (finished.has(chunk.name)) {
+        report(chunk.name, chunk.size)
+        return
       }
-      count(chunk.name, chunk.size)
-    })
+      const path = gamePath(cacheDir, chunk.name)
+      const url = category.chunkUrlPrefix + '/' + chunk.name + category.chunkSuffix
+      const compressedMd5 = isMd5(chunk.compressedMd5) ? chunk.compressedMd5 : ''
+      // A decompressed digest is secondary evidence for a raw cache entry. With
+      // no digest at all, reject existing files but accept a fresh download that
+      // the later whole-file MD5 check can prove.
+      const verify = !compressedMd5 && hasDecompressedEvidence(chunk)
+        ? (file: string, inner: AbortSignal) => rawChunkMatches(file, category, chunk, inner)
+        : undefined
+      try {
+        await cacheHoYoResource(options.work ? destDir : cacheDir, path, url,
+          chunk.size, compressedMd5, links, token, n => report(chunk.name, n), options.work,
+          verify, withSpace)
+        report(chunk.name, chunk.size)
+        finished.add(chunk.name)
+      } catch (error) {
+        report(chunk.name, 0)
+        throw error
+      }
+    }, true, options.concurrency)
     return
   }
 
-  const work = files.filter(({ asset }) => !asset.directory && oldFiles.get(asset.name)?.toLowerCase() !== asset.md5.toLowerCase())
-  const netSize = (asset: SophonAsset) => asset.chunks.reduce((sum, chunk) => sum + (oldChunks.has(chunk.name) ? 0 : chunk.size), 0)
-  const total = work.reduce((sum, item) => sum + netSize(item.asset), 0)
-  const present = async (asset: SophonAsset, path: string, token: AbortSignal): Promise<boolean> => {
-    if (finished.has(asset.name)) return true
-    if (links && await links.tryLink(path, asset.size, asset.md5, token)) { finished.add(asset.name); return true }
-    if ((options.skipUnchanged || options.repair) && await fileMatches(path, asset.size, asset.md5)) {
-      void links?.insert(path, asset.size, asset.md5)
-      finished.add(asset.name)
-      return true
-    }
-    return false
-  }
-  if (options.repair) await forEachResource(work, signal, async ({ asset }, token) => {
-    await present(asset, gamePath(destDir, asset.name), token)
-  })
-  const count = resourceProgress(total, report)
-  report(0, total, '')
-  await forEachResource(work, signal, async ({ category, asset }, token) => {
-    const path = gamePath(destDir, asset.name)
-    if (!await present(asset, path, token)) {
-      await fs.mkdir(dirname(path), { recursive: true })
-      const tmp = path + '.tmp'
-      const handle = await openWritableGameFile(tmp)
-      let received = 0
-      try {
-        for (const chunk of asset.chunks) {
-          token.throwIfAborted()
-          const budget = chunk.size
-          if (await verifiedSlice(handle, chunk.offset, chunk)) {
-            received += budget
-            count(asset.name, received)
+  const progress = chunkProgress(work, oldChunks, onProgress)
+  const assemble = async ({ category, asset }: ChunkFile, tmp: string, token: AbortSignal,
+    add: (network: number, storage: number) => void) => {
+    const handle = await openWritableGameFile(tmp)
+    try {
+      for (const chunk of asset.chunks) {
+        token.throwIfAborted()
+        const credit = () => add(chunk.size, chunk.sizeDecompressed)
+        if (await sliceMatches(handle, chunk.offset, chunk, token)) {
+          credit()
+          continue
+        }
+        if (!options.repair) {
+          const old = oldChunkSource(originDir, oldChunks, chunk)
+          if (old && await copyOldChunk(old.path, old.offset, chunk, handle, token)) {
+            credit()
             continue
           }
-          let data: Buffer | undefined
-          const previous = oldChunks.get(chunk.name)
-          if (previous && originDir) {
-            const original = await fs.open(gamePath(originDir, previous.file), 'r').catch(error => {
-              if (error.code === 'ENOENT') return null
-              throw error
-            })
-            if (original) {
-              try { data = await verifiedSlice(original, previous.offset, chunk) } finally { await original.close() }
-            }
+          const cache = await cachedChunkPath(cacheDir, category, chunk, token)
+          if (cache) {
+            await writeChunk(category, chunk, handle, token, cache)
+            credit()
+            continue
           }
-          if (data) await writeAt(handle, data, chunk.offset)
-          else await writeChunk(category, chunk, cacheDir, handle, token, n => count(asset.name, received + Math.min(budget, n)))
-          received += budget
-          count(asset.name, received)
         }
-      } catch (error) {
-        count(asset.name, 0)
-        throw error
-      } finally { await handle.close() }
-      if (!await fileMatches(tmp, asset.size, asset.md5)) {
-        await fs.rm(tmp, { force: true })
-        count(asset.name, 0)
-        throw new Error('文件校验失败：' + asset.name)
+        const url = category.chunkUrlPrefix + '/' + chunk.name + category.chunkSuffix
+        let received = 0
+        const stream = streamGameBytes(url, token, n => {
+          add(n - received, 0)
+          received = n
+        })
+        await writeChunk(category, chunk, handle, token, stream, n => add(0, n))
       }
-      await fs.rename(tmp, path)
-      void links?.insert(path, asset.size, asset.md5)
-      finished.add(asset.name)
-    } else count(asset.name, netSize(asset))
-  })
-  if (localBuild) {
-    const currentFiles = new Set(files.map(({ asset }) => asset.name))
-    for (const name of oldFiles.keys()) {
-      if (currentFiles.has(name)) continue
-      const path = gamePath(destDir, name)
-      try { await fs.unlink(path) } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') continue
-      }
-      links?.deleteFile(path)
+    } finally {
+      await handle.close()
+    }
+    if (!await verifiedFile(tmp, asset.size, asset.md5, token)) {
+      await fs.rm(tmp, { force: true })
+      throw new Error('文件校验失败：' + asset.name)
     }
   }
-  if (cacheDir && !options.prepared) await fs.rm(cacheDir, { recursive: true, force: true })
-}
 
-async function verifiedSlice(handle: Awaited<ReturnType<typeof fs.open>>, offset: number, chunk: SophonChunk): Promise<Buffer | undefined> {
-  if (!chunk.uncompressedMd5 || (await handle.stat()).size < offset + chunk.sizeDecompressed) return undefined
-  const data = Buffer.alloc(chunk.sizeDecompressed)
-  const { bytesRead } = await handle.read(data, 0, data.length, offset)
-  return bytesRead === data.length && md5Buffer(data) === chunk.uncompressedMd5.toLowerCase() ? data : undefined
+  await forEachResource(work, signal, async (item, token) => {
+    const { asset } = item
+    const path = gamePath(destDir, asset.name)
+    const current = progress(asset)
+    if (finished.has(asset.name)) return current.reuse()
+    await requirePlainGamePath(destDir, path)
+    const linked = isMd5(asset.md5) && await links?.tryLink(path, asset.size, asset.md5, token)
+    if (linked || ((options.repair || options.skipUnchanged) && await verifiedFile(path, asset.size, asset.md5, token))) {
+      current.reuse()
+    } else {
+      const tmp = await sophonTemporaryFile(destDir, options.work, 'chunks', path)
+      await requirePlainGamePath(destDir, tmp)
+      await fs.mkdir(dirname(path), { recursive: true })
+      await fs.mkdir(dirname(tmp), { recursive: true })
+      const partial = options.work ? (await fs.stat(tmp).catch(() => undefined))?.size ?? 0 : 0
+      try {
+        await withSpace(Math.max(0, asset.size - partial), () => assemble(item, tmp, token, current.add))
+        token.throwIfAborted()
+        await requirePlainGamePath(destDir, path)
+        await requirePlainGamePath(destDir, tmp)
+        await allowGameFileWrite(path)
+        await fs.rename(tmp, path)
+      } catch (error) {
+        current.rollback()
+        throw error
+      }
+    }
+    if (!linked && isMd5(asset.md5)) void links?.insert(path, asset.size, asset.md5)
+    finished.add(asset.name)
+  }, true, options.concurrency)
+
+  signal.throwIfAborted()
+  if (localBuild) {
+    const current = new Set(files.map(({ asset }) => asset.name))
+    await removeOutdatedFiles(destDir, [...oldFiles.keys()].filter(name => !current.has(name)), links)
+  }
 }

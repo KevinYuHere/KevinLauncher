@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.0.0-beta.25",
+  "id": "official.kevinhud",
+  "version": "1.0.0",
+  "name": "KEVIN HUD",
+  "author": "KevinLauncher",
+  "license": "MIT",
+  "description": "应用启动提示与常驻监控，可按游戏设置布局、指标、快捷键和皮肤。",
+  "hostModule": "kevinHud",
+  "capabilities": ["modules"]
+}

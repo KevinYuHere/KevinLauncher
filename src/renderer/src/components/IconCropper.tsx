@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { useOpenOrigin } from './useOpenOrigin'
+import { useDialogFocus } from './useDialogFocus'
+import {
+  FIT_VIEW, cropView, imageRect, scaleAt, zoomLabel, type ImageView, type Size
+} from '../gallery/viewport'
+import Icon from './Icon'
 
 interface IconCropperProps {
   source: string
@@ -7,206 +12,167 @@ interface IconCropperProps {
   onConfirm: (dataUrl: string) => void
 }
 
-const STAGE = 380
-const CROP = 260
+// Keep the previous 260-unit crop, keyboard steps and maximum magnification.
+// Resize only the preview. The selected pixels never depend on window size.
+const FRAME = { w: 260, h: 260 }
 const OUTPUT = 256
-const MAX_ZOOM = 6
-const MIN_ZOOM = 0.1
+const MAX_ZOOM = 6 * 380 / FRAME.w
+const percent = (n: number): string => (n / FRAME.w) * 100 + '%'
 
-export default function IconCropper({
-  source,
-  onCancel,
-  onConfirm
-}: IconCropperProps): ReactElement {
-  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
-  const [zoom, setZoom] = useState(1)
-  const [offset, setOffset] = useState({ x: 0, y: 0 })
+export default function IconCropper({ source, onCancel, onConfirm }: IconCropperProps): ReactElement {
+  const [natural, setNatural] = useState<Size | null>(null)
+  const [view, setView] = useState(FIT_VIEW)
   const [closing, setClosing] = useState(false)
+  const [error, setError] = useState('')
   const modalRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
+  const drag = useRef<{ id: number; x: number; y: number; scale: number; view: ImageView } | null>(null)
   useOpenOrigin(modalRef)
   const requestCancel = (): void => {
     if (closing) return
     setClosing(true)
     window.setTimeout(onCancel, 180)
   }
-  const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null)
-  const imgRef = useRef<HTMLImageElement>(null)
-  const stageRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(modalRef, true, requestCancel)
 
-  const fit = useMemo(() => {
-    if (!natural || !natural.w || !natural.h) return null
-    const scale = Math.min(STAGE / natural.w, STAGE / natural.h)
-    return { w: Math.max(1, natural.w * scale), h: Math.max(1, natural.h * scale) }
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || !natural) return
+    const wheel = (event: WheelEvent): void => {
+      event.preventDefault()
+      const box = boxRef.current?.getBoundingClientRect()
+      if (!box?.width || drag.current) return
+      const x = ((event.clientX - box.left) / box.width - .5) * FRAME.w
+      const y = ((event.clientY - box.top) / box.height - .5) * FRAME.h
+      setView(prev => {
+        const zoom = Math.min(MAX_ZOOM, Math.max(1, prev.zoom * Math.exp(-event.deltaY * .0015)))
+        return cropView(scaleAt(prev, zoom, x, y), natural, FRAME)
+      })
+    }
+    stage.addEventListener('wheel', wheel, { passive: false })
+    return () => stage.removeEventListener('wheel', wheel)
   }, [natural])
 
-  // Smallest zoom = whole image fits inside the crop box (so an icon can be
-  // selected in full); largest = MAX_ZOOM for fine-grained crops.
-  const minZoom = fit ? Math.max(0.1, Math.min(CROP / fit.w, CROP / fit.h)) : MIN_ZOOM
-  const dispW = fit ? fit.w * zoom : 0
-  const dispH = fit ? fit.h * zoom : 0
-
-  // Start fully zoomed out once the image size is known.
-  useEffect(() => {
-    if (!fit) return
-    setZoom(minZoom)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fit])
-
-  const clampOffset = useCallback(
-    (o: { x: number; y: number }, w: number, h: number): { x: number; y: number } => {
-      if (w <= 0 || h <= 0) return o
-      const maxX = Math.max(0, (w - CROP) / 2)
-      const maxY = Math.max(0, (h - CROP) / 2)
-      const x = Math.min(maxX, Math.max(-maxX, o.x))
-      const y = Math.min(maxY, Math.max(-maxY, o.y))
-      return x === o.x && y === o.y ? o : { x, y }
-    },
-    []
-  )
-
-  // Keep the pan offset valid as the zoom / image size changes. Bail out when
-  // unchanged so this never loops.
-  useEffect(() => {
-    setOffset((o) => clampOffset(o, dispW, dispH))
-  }, [dispW, dispH, clampOffset])
-
-  // Wheel zoom.
-  useEffect(() => {
-    const el = stageRef.current
-    if (!el) return
-    const onWheel = (e: WheelEvent): void => {
-      e.preventDefault()
-      setZoom((z) => Math.min(MAX_ZOOM, Math.max(minZoom, z * Math.exp(-e.deltaY * 0.0015))))
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [minZoom])
-
-  // Drag to pan the image under the fixed crop box.
-  useEffect(() => {
-    const onMove = (e: MouseEvent): void => {
-      const drag = dragRef.current
-      if (!drag) return
-      setOffset(
-        clampOffset(
-          { x: drag.ox + (e.clientX - drag.x), y: drag.oy + (e.clientY - drag.y) },
-          dispW,
-          dispH
-        )
-      )
-    }
-    const onUp = (): void => {
-      dragRef.current = null
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-    }
-  }, [clampOffset, dispW, dispH])
-
-  const confirm = useCallback((): void => {
-    const img = imgRef.current
-    if (!img || !natural || dispW <= 0) return
-    // `scale` = natural pixels per displayed pixel (a multiplier).
-    const scale = natural.w / dispW
-    const imgLeft = STAGE / 2 + offset.x - dispW / 2
-    const imgTop = STAGE / 2 + offset.y - dispH / 2
-    const sx = (STAGE / 2 - CROP / 2 - imgLeft) * scale
-    const sy = (STAGE / 2 - CROP / 2 - imgTop) * scale
-    const sSize = CROP * scale
+  const rect = natural && imageRect(view, natural, FRAME)
+  const confirm = (): void => {
+    const image = imgRef.current
+    if (!rect || !image || closing) return
     const canvas = document.createElement('canvas')
-    canvas.width = OUTPUT
-    canvas.height = OUTPUT
+    canvas.width = canvas.height = OUTPUT
     const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    ctx.drawImage(img, sx, sy, sSize, sSize, 0, 0, OUTPUT, OUTPUT)
+    if (!ctx) {
+      setError('暂时无法生成图标')
+      return
+    }
+    ctx.scale(OUTPUT / FRAME.w, OUTPUT / FRAME.h)
+    ctx.drawImage(image, rect.left, rect.top, rect.width, rect.height)
     onConfirm(canvas.toDataURL('image/png'))
-  }, [natural, dispW, dispH, offset, onConfirm])
-
-  const imgLeft = STAGE / 2 + offset.x - dispW / 2
-  const imgTop = STAGE / 2 + offset.y - dispH / 2
+  }
 
   return (
     <div className={`modal-mask${closing ? ' closing' : ''}`}>
       <div
         ref={modalRef}
-        className={`modal wallpaper-region${closing ? ' closing' : ''}`}
-        style={{ width: 'min(460px, 92vw)' }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="裁剪图标"
+        tabIndex={-1}
+        className={`modal wallpaper-region crop-dialog${closing ? ' closing' : ''}`}
         onClick={(e) => e.stopPropagation()}
       >
         <span className="wp-region-layer" aria-hidden="true" />
         <div className="modal-header">
-          <h2>框选图标（正方形）</h2>
-          <button className="modal-close" onClick={requestCancel}>
-            ✕
+          <h2>裁剪图标</h2>
+          <button className="modal-close" aria-label="关闭图标裁剪" onClick={requestCancel}>
+            <Icon name="close" size={20} />
           </button>
         </div>
-        <div className="modal-body">
-          <div
-            ref={stageRef}
-            className="crop-stage"
-            style={{ width: STAGE, height: STAGE }}
-            onMouseDown={(e) => {
-              if (dispW <= 0) return
-              dragRef.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y }
-              e.preventDefault()
-            }}
-          >
-            <img
-              ref={imgRef}
-              className="crop-img"
-              src={source}
-              alt=""
-              draggable={false}
-              style={
-                dispW > 0
-                  ? { left: imgLeft, top: imgTop, width: dispW, height: dispH }
-                  : {
-                      left: 0,
-                      top: 0,
-                      width: '100%',
-                      height: '100%',
-                      objectFit: 'contain',
-                      opacity: 0
-                    }
-              }
-              onLoad={(e) =>
-                setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
-              }
-            />
+        {error ? (
+          <div className="empty" role="status">
+            <span className="empty-icon" aria-hidden="true"><Icon name="gallery" size={28} /></span>
+            <div className="empty-title">{error}</div>
+            <p>原图标已保留。返回后可以换一张图片。</p>
+          </div>
+        ) : (
+          <div className="modal-body">
             <div
-              className="crop-box"
-              style={{
-                left: STAGE / 2 - CROP / 2,
-                top: STAGE / 2 - CROP / 2,
-                width: CROP,
-                height: CROP
+              ref={stageRef}
+              className="crop-stage"
+              tabIndex={rect ? 0 : -1}
+              role="group"
+              aria-label="裁剪区域，拖动图片或使用方向键移动位置，按住 Shift 可加速"
+              onKeyDown={(e) => {
+                if (!natural) return
+                const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+                if (!move) return
+                e.preventDefault()
+                const step = e.shiftKey ? 16 : 4
+                setView(prev => cropView({ ...prev, x: prev.x + move[0] * step, y: prev.y + move[1] * step }, natural, FRAME))
               }}
-            />
+              onPointerDown={e => {
+                const box = boxRef.current
+                if (!natural || !box || e.button !== 0 || !e.isPrimary) return
+                e.currentTarget.setPointerCapture(e.pointerId)
+                drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, scale: FRAME.w / box.getBoundingClientRect().width, view }
+              }}
+              onPointerMove={e => {
+                const start = drag.current
+                if (!natural || !start || e.pointerId !== start.id) return
+                setView(cropView({
+                  zoom: start.view.zoom,
+                  x: start.view.x + (e.clientX - start.x) * start.scale,
+                  y: start.view.y + (e.clientY - start.y) * start.scale
+                }, natural, FRAME))
+              }}
+              onLostPointerCapture={e => { if (e.pointerId === drag.current?.id) drag.current = null }}
+            >
+              <div className="crop-box" ref={boxRef}>
+                <img
+                  ref={imgRef}
+                  className="crop-img"
+                  src={source}
+                  alt=""
+                  draggable={false}
+                  style={rect ? {
+                    left: percent(rect.left), top: percent(rect.top),
+                    width: percent(rect.width), height: percent(rect.height)
+                  } : { visibility: 'hidden' }}
+                  onLoad={e => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+                  onError={() => setError('无法读取这张图片')}
+                />
+              </div>
+            </div>
+            <div className="crop-zoom">
+              <span>缩放</span>
+              <input
+                className="slider"
+                type="range"
+                aria-label="缩放"
+                aria-valuetext={zoomLabel(view.zoom)}
+                min={1}
+                max={MAX_ZOOM}
+                step={0.01}
+                disabled={!natural}
+                value={view.zoom}
+                onChange={e => {
+                  if (natural) setView(cropView(scaleAt(view, Number(e.target.value)), natural, FRAME))
+                }}
+              />
+              <output>{zoomLabel(view.zoom)}</output>
+              <button className="btn sm ghost" disabled={view.zoom === 1} onClick={() => setView(FIT_VIEW)}>重置</button>
+            </div>
+            <div className="crop-hint">拖动或用方向键移动图片，滚轮可缩放</div>
           </div>
-          <div className="crop-zoom">
-            <span>缩放</span>
-            <input
-              className="slider"
-              type="range"
-              min={minZoom}
-              max={MAX_ZOOM}
-              step={0.01}
-              value={zoom}
-              onChange={(e) => setZoom(Number(e.target.value))}
-            />
-          </div>
-          <div className="crop-hint">拖动图片调整位置，滚轮或滑块缩放</div>
-        </div>
+        )}
         <div className="modal-footer">
-          <button className="btn" onClick={requestCancel}>
-            取消
-          </button>
-          <button className="btn primary" onClick={confirm}>
-            确定
-          </button>
+          <button className="btn" onClick={requestCancel}>{error ? '返回' : '取消'}</button>
+          {!error && (
+            <button className="btn primary" disabled={!rect || closing} onClick={confirm}>
+              使用此图标
+            </button>
+          )}
         </div>
       </div>
     </div>

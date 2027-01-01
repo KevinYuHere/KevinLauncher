@@ -1,0 +1,15 @@
+.surface {
+  background-image: linear-gradient(90deg, color-mix(in oklch, var(--kl-accent) 30%, transparent) 0%, color-mix(in oklch, var(--kl-accent) 10%, transparent) 38%, transparent 76%);
+  opacity: 0.85;
+}
+.rim {
+  background-image: linear-gradient(180deg, transparent 4%, var(--kl-accent) 18%, var(--kl-accent) 82%, transparent 96%);
+  background-size: 2px 100%;
+  background-position: left center;
+  background-repeat: no-repeat;
+  opacity: 1;
+}
+.facet {
+  background-image: linear-gradient(90deg, color-mix(in oklch, var(--kl-accent) 56%, white), transparent 48%);
+  opacity: 0.24;
+}

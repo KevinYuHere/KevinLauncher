@@ -5,9 +5,16 @@ node_modules/
 # source file (the loader shim) and must stay tracked.
 /out/
 /dist/
+/_site/
 /release/
 /release-*/
 /logs/
+/.venv-hoyo/
+/resources/wallpaper-models/*.onnx
+!/resources/wallpaper-models/subject-int8.onnx
+/resources/wallpaper-models/*.wasm
+/resources/wallpaper-models/*.mjs
+/resources/wallpaper-models/*.part
 
 *.log
 .DS_Store

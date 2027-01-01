@@ -13,7 +13,7 @@ export interface Size {
   h: number
 }
 
-const overlap = (a: Rect, b: Rect, gap: number): boolean =>
+export const rectsOverlap = (a: Rect, b: Rect, gap: number): boolean =>
   a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y
 
 /**
@@ -38,7 +38,7 @@ export function pushOut2D(
     let n = 0
     for (const other of all) {
       if (other === it) continue
-      if (overlap(cand, other, gap)) n++
+      if (rectsOverlap(cand, other, gap)) n++
     }
     return n
   }
@@ -48,7 +48,7 @@ export function pushOut2D(
     movedAny = false
     for (const it of items) {
       for (const other of all) {
-        if (other === it || !overlap(it, other, gap)) continue
+        if (other === it || !rectsOverlap(it, other, gap)) continue
         const ox = Math.min(it.x + it.w, other.x + other.w) - Math.max(it.x, other.x)
         const oy = Math.min(it.y + it.h, other.y + other.h) - Math.max(it.y, other.y)
         if (ox <= 0 || oy <= 0) continue
@@ -87,6 +87,6 @@ export function pushOut2D(
   // between the stationary modules must not count as "no space". Tolerate a
   // couple of px so a merely *near* (not overlapping) drop isn't rejected.
   const t = all[0]
-  const resolved = !items.some((it) => overlap(it, t, -3))
+  const resolved = !items.some((it) => rectsOverlap(it, t, -3))
   return { moves, resolved }
 }

@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactElement } from 'react'
+import Icon from './Icon'
 
 // Custom min/max/restore/close buttons for the frameless window (the native
-// title bar is hidden). Four tiny inline SVGs with two states for maximize.
+// title bar is hidden). Maximize and restore reflect the current window state.
 function MinIcon(): ReactElement {
   return (
     <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
@@ -27,19 +28,6 @@ function RestoreIcon(): ReactElement {
   )
 }
 
-function CloseIcon(): ReactElement {
-  return (
-    <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-      <path
-        d="M3.5 3.5l7 7M10.5 3.5l-7 7"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
 export default function WindowControls(): ReactElement {
   const [maximized, setMaximized] = useState(false)
 
@@ -50,18 +38,29 @@ export default function WindowControls(): ReactElement {
 
   return (
     <div className="win-controls">
-      <button className="win-btn" title="最小化" onClick={() => void window.api.windowMinimize()}>
+      <button
+        className="win-btn"
+        aria-label="最小化"
+        title="最小化"
+        onClick={() => void window.api.windowMinimize()}
+      >
         <MinIcon />
       </button>
       <button
         className="win-btn"
+        aria-label={maximized ? '还原' : '最大化'}
         title={maximized ? '还原' : '最大化'}
         onClick={() => void window.api.windowToggleMaximize().then(setMaximized)}
       >
         {maximized ? <RestoreIcon /> : <MaxIcon />}
       </button>
-      <button className="win-btn close" title="关闭" onClick={() => void window.api.windowClose()}>
-        <CloseIcon />
+      <button
+        className="win-btn close"
+        aria-label="关闭"
+        title="关闭"
+        onClick={() => void window.api.windowClose()}
+      >
+        <Icon name="close" size={16} />
       </button>
     </div>
   )
