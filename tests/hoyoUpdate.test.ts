@@ -280,10 +280,14 @@ it.skipIf(process.platform !== 'win32').each(['ok', 'current', 'bad-sdk', 'resum
     expect(await fs.readFile(join(dir, 'sdk.bin'), 'utf8')).toBe('sdk')
   }
   const ini = await fs.readFile(join(dir, 'config.ini'), 'utf8')
-  if (scenario === 'bad-sdk' || scenario === 'repair-failed') {
+  if (scenario === 'bad-sdk' || scenario === 'repair-failed' || scenario === 'archive-corrupt') {
     expect(next.status('s').phase).toBe('error')
     expect(ini).toContain('game_version=1.0')
     expect(ini).toContain('wpf_version=1')
+    if (scenario === 'archive-corrupt') {
+      expect(ini).toContain('predownload=1.0,2.0,None')
+      expect(await fs.readFile(join(dir, 'game.bin.zip'))).toEqual(Buffer.alloc(bodies.get('game.bin.zip')!.length, 1))
+    }
     if (scenario === 'repair-failed') expect(await fs.readFile(join(dir, 'game.bin'), 'utf8')).toBe('altered')
   } else {
     expect(next.status('s')).toMatchObject({ phase: 'done' })
@@ -313,9 +317,10 @@ it.skipIf(process.platform !== 'win32').each(['ok', 'current', 'bad-sdk', 'resum
     }
   }
   const expectedRequests = ['game.bin.zip', 'pkg_version']
-  if (scenario === 'archive-corrupt') expectedRequests.push('game.bin.zip')
   if (repair) expectedRequests.push(...Array(scenario === 'repair-failed' ? 3 : 1).fill('game.bin'))
-  if (scenario !== 'current' && scenario !== 'repair-failed') expectedRequests.push('wpf.bin.zip', 'sdk.bin.zip')
+  if (scenario !== 'current' && scenario !== 'repair-failed' && scenario !== 'archive-corrupt') {
+    expectedRequests.push('wpf.bin.zip', 'sdk.bin.zip')
+  }
   if (scenario === 'resume-sdk') expectedRequests.push('sdk.bin.zip', 'sdk.bin.zip', 'sdk.bin.zip')
   expect(requests).toEqual(expectedRequests)
 }, 30_000)
@@ -352,9 +357,9 @@ it('removes the Sophon base after generation and leaves an invalid output to rep
   }
   const asset = { assetName: 'target.bin', size: 7, md5: md5(Buffer.from('valid!!')), infos: [] }
   const native = process.platform === 'win32'
-  const patcher = native ? join(process.cwd(), 'resources', 'hpatchz.exe') : join(dir, 'patch-fixture')
+  const patcher = native ? join(process.cwd(), 'out/native/KevinPatch.exe') : join(dir, 'patch-fixture')
   if (!native) {
-    await fs.writeFile(patcher, '#!/bin/sh\nprintf changed > "$4"\nprintf ran > "$2.fixture"\n', { mode: 0o700 })
+    await fs.writeFile(patcher, '#!/bin/sh\nprintf changed > "$3"\nprintf ran > "$1.fixture"\n', { mode: 0o700 })
   }
   await runSophonPatch({ patchId: 'patch', tag: '2.0', categories: [category] }, '1.0', dir, false,
     patcher, [], () => {}, signal, undefined,

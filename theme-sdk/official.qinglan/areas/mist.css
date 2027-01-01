@@ -1,0 +1,7 @@
+.surface {
+  background-image: url("assets/mist.svg");
+  background-size: 100% auto;
+  background-position: center bottom;
+  background-repeat: no-repeat;
+  opacity: .65;
+}

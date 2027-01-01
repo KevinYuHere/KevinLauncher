@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import Icon from './Icon'
+import { useDraftInput } from './useDraftInput'
 
 interface InlineEditProps {
+  ariaLabel: string
   value: string
   onCommit: (value: string) => void
   placeholder?: string
@@ -17,6 +19,7 @@ interface InlineEditProps {
  * The pencil becomes a check; blur or the check saves.
  */
 export default function InlineEdit({
+  ariaLabel,
   value,
   onCommit,
   placeholder,
@@ -25,25 +28,26 @@ export default function InlineEdit({
 }: InlineEditProps): ReactElement {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value)
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (!editing) setDraft(value)
-  }, [value, editing])
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const restoreFocus = useRef(false)
+  const { field, save } = useDraftInput(action => {
+    restoreFocus.current = action !== 'blur'
+    setEditing(false)
+    const next = draft.trim()
+    if (action !== 'cancel' && next !== value) onCommit(next)
+  })
+  const inputRef = field.ref
+  useLayoutEffect(() => {
+    if (editing) inputRef.current?.focus()
+    else if (restoreFocus.current) {
+      restoreFocus.current = false
+      buttonRef.current?.focus({ preventScroll: true })
+    }
+  }, [editing, inputRef])
 
   const start = (): void => {
     setDraft(value)
     setEditing(true)
-    requestAnimationFrame(() => inputRef.current?.focus())
-  }
-  const commit = (): void => {
-    setEditing(false)
-    if (draft.trim() !== value) onCommit(draft.trim())
-    else setDraft(value)
-  }
-  const cancel = (): void => {
-    setEditing(false)
-    setDraft(value)
   }
 
   return (
@@ -55,25 +59,20 @@ export default function InlineEdit({
         <>
           <span className="inline-edit-field">
             <input
-              ref={inputRef}
+              {...field}
               className="inline-edit-input"
+              aria-label={ariaLabel}
               value={draft}
               placeholder={placeholder}
               onChange={(e) => setDraft(e.target.value)}
-              onBlur={commit}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') inputRef.current?.blur()
-                else if (e.key === 'Escape') cancel()
-              }}
             />
           </span>
           <button
             type="button"
             className="inline-edit-btn"
-            title="保存"
-            // Keep focus so the blur (save) runs through the same path.
+            aria-label={'保存' + ariaLabel}
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => inputRef.current?.blur()}
+            onClick={save}
           >
             <Icon name="check" size={16} />
           </button>
@@ -81,12 +80,12 @@ export default function InlineEdit({
       ) : (
         <>
           <span
-            className={`inline-edit-text${value ? '' : ' empty'}`}
+            className={`inline-edit-text${value ? '' : ' is-placeholder'}`}
             title={title ?? value}
           >
             {value || placeholder || '未命名'}
           </span>
-          <button type="button" className="inline-edit-btn" title="编辑" onClick={start}>
+          <button ref={buttonRef} type="button" className="inline-edit-btn" aria-label={'编辑' + ariaLabel}>
             <Icon name="pencil" size={16} />
           </button>
         </>

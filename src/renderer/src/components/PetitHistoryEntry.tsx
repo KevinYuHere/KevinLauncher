@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { useCallback, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import type { AppEntry } from '@shared/types'
 import {
@@ -18,6 +18,7 @@ import {
 } from '@shared/petitManual'
 import { failureText } from '../format'
 import Select from './Select'
+import Icon from './Icon'
 import { useDialogFocus } from './useDialogFocus'
 import { useOpenOrigin } from './useOpenOrigin'
 
@@ -65,15 +66,8 @@ function displayRarity(value: number | undefined): string {
   return value !== undefined && value > 0 ? `${value}★` : '未记录'
 }
 
-function previewGrid(): CSSProperties {
-  return {
-    display: 'grid',
-    gridTemplateColumns: '150px minmax(150px, 1.3fr) minmax(150px, 1.3fr) 80px 80px',
-    gap: 8,
-    alignItems: 'center',
-    minWidth: 620
-  }
-}
+const PREVIEW_HEADERS = ['当地时间', '物品', '祈愿 / 活动', '稀有度', '同秒数量']
+
 
 function PetitOcrModal({
   entry,
@@ -185,16 +179,16 @@ function PetitOcrModal({
         aria-modal="true"
         aria-label="从图片文字填入星布谷地草稿"
         tabIndex={-1}
-        className="modal wallpaper-region history-dialog"
-        style={{ width: 'min(1080px, 96vw)' }}
+        className="modal wallpaper-region history-dialog history-reader"
         onClick={(event) => event.stopPropagation()}
       >
         <span className="wp-region-layer" aria-hidden="true" />
         <div className="modal-header">
           <div>
-            <h2>从图片提取文字（填表辅助）</h2>
-            <div className="hint" style={{ marginTop: 4 }}>
-              {entry.name} · 本机识别到 {lines.length} 行 · 图片不上传、不截屏、不写入原图，临时副本识别后即清理
+            <h2>从图片提取文字</h2>
+            <div className="hint history-caption">
+              <span title={entry.name}>{entry.name}</span>
+              <span>本机识别 · {lines.length} 行</span>
             </div>
           </div>
           <button
@@ -203,79 +197,51 @@ function PetitOcrModal({
             aria-label="关闭图片文字填表辅助"
             onClick={onClose}
           >
-            ×
+            <Icon name="close" size={20} />
           </button>
         </div>
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="hint" style={{ lineHeight: 1.6 }}>
-            <strong>来源与边界：</strong>这里只使用你自行选择的个人历史页图片和本机 Windows OCR 读出的文字。
-            公开测试客户端曾看到「星海唤舟」窗口有 History/履歴 页签，但正式版个人接口、历史行格式/排序和截屏可读字段都<strong>暂未核实</strong>；
-            因此本页不套用固定行格式、不识别图标，也不会把代币、兑换或转换数量自动当成物品或抽数；
-            结算页只有图标和转换代币、无法还原出具体记录时，请继续手动填写或补录已有记录。
-          </div>
-          <div className="hint" style={{ lineHeight: 1.6 }}>
-            <strong>只作填表辅助：</strong>从左侧选一行文字（右侧可继续编辑或只选中其中一段），
-            再选择现有草稿记录和字段加入待填列表；如需更多目标行，请先关闭本窗口并在表单中点「添加一条」。
-            只有点「确认填入草稿」才会修改表单；表单仍需点击「预览并确认」，核对后才会保存。
+        <div className="modal-body">
+          <div className="history-summary">
+            <span className="hint">选一行文字，指定记录与字段，再加入待填列表。确认前不会改动草稿。</span>
+            <details>
+              <summary>识别范围和隐私</summary>
+              <div className="hint">
+                只在本机用 Windows 识别你选择的个人历史图片，不上传、不截屏、不改原图。临时副本识别完即清理。
+                正式版个人接口、行序和截图格式尚未核实，不会根据图标、代币或兑换数量推测记录。
+                缺少可读文字时请手动填写。需要更多目标记录时，请先在表单中点「添加一条」。
+              </div>
+            </details>
           </div>
 
           <div className="history-fields history-ocr-columns">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-              <div className="label">识别到的文字（{lines.length} 行）</div>
-              <div
-                style={{
-                  maxHeight: 300,
-                  overflow: 'auto',
-                  border: '1px solid var(--line)',
-                  borderRadius: 10,
-                  padding: 6
-                }}
-              >
+            <div className="history-group">
+              <div className="label" id="petit-ocr-lines">识别结果</div>
+              <div className="history-lines" role="group" aria-labelledby="petit-ocr-lines">
                 {lines.map((line) => (
                   <button
                     key={line.line}
                     type="button"
                     className={selectedLine === line.line ? 'btn sm primary' : 'btn sm ghost'}
                     aria-pressed={selectedLine === line.line}
-                    style={{
-                      display: 'block',
-                      width: '100%',
-                      height: 'auto',
-                      minHeight: 28,
-                      padding: '6px 10px',
-                      textAlign: 'left',
-                      marginBottom: 4,
-                      whiteSpace: 'normal',
-                      overflowWrap: 'anywhere',
-                      lineHeight: 1.5
-                    }}
                     onClick={() => selectLine(line)}
                   >
-                    <span style={{ opacity: 0.72 }}>{line.line}.</span> {line.text}
+                    <span>{line.line}</span><span>{line.text}</span>
                   </button>
                 ))}
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+            <div className="history-group">
               <div className="field">
                 <label className="label" htmlFor="petit-ocr-source">
-                  待填文字（可修改，只会使用这段文字）
+                  待填文字（可编辑）
                 </label>
                 <textarea
                   ref={sourceRef}
                   id="petit-ocr-source"
                   className="input"
-                  rows={3}
+                  rows={2}
                   spellCheck={false}
-                  style={{
-                    height: 'auto',
-                    minHeight: 72,
-                    padding: '8px 11px',
-                    resize: 'vertical',
-                    lineHeight: 1.5,
-                    boxSizing: 'border-box'
-                  }}
                   value={sourceText}
                   onChange={(event) => {
                     setSourceText(event.target.value)
@@ -284,17 +250,15 @@ function PetitOcrModal({
                 />
               </div>
               <div className="hint">
-                {timeHint
-                  ? `这段文字中有可确认的时间：${timeHint}。`
-                  : '这段文字中没有唯一的、到秒的时间；若要填时间，请先改成可读的完整时间。'}
-              </div>
-              <div className="hint">
-                可先用鼠标在「待填文字」中选中一个字段，再点「仅使用选中文字」；不会按空格或版面自动猜测物品、卡池。
+                {timeHint ? `识别到时间　${timeHint}` : field === 'time'
+                  ? '请填写一个完整时间，精确到秒。'
+                  : '只需其中一段时，选中文字后点「仅使用选中文字」。'}
               </div>
               <div className="history-fields">
                 <div className="field">
                   <label className="label" htmlFor="petit-ocr-row">目标记录</label>
                   <Select
+                    ariaLabel="目标记录"
                     id="petit-ocr-row"
                     value={String(rowIndex)}
                     options={rows.map((row, index) => ({ value: String(index), label: shortRowLabel(row, index) }))}
@@ -304,6 +268,7 @@ function PetitOcrModal({
                 <div className="field">
                   <label className="label" htmlFor="petit-ocr-field">填入字段</label>
                   <Select
+                    ariaLabel="填入字段"
                     id="petit-ocr-field"
                     value={field}
                     options={[{ value: '', label: '请选择字段' },
@@ -312,7 +277,7 @@ function PetitOcrModal({
                   />
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <div className="history-tools">
                 <button className="btn sm" type="button" onClick={addStaged}>
                   加入待填列表
                 </button>
@@ -323,57 +288,38 @@ function PetitOcrModal({
             </div>
           </div>
 
-          <div>
-            <div className="label">本次待填（{staged.length} 项，尚未写入草稿）</div>
+          <div className="history-group">
+            <div className="label" role="status">本次待填 · {staged.length} 项</div>
             {staged.length === 0 ? (
-              <div className="hint">还没有待填项。上面的操作不会改动当前草稿。</div>
+              <div className="hint">确认填入后，还需在表单中预览并确认，记录才会保存。</div>
             ) : (
-              <div style={{ maxHeight: 180, overflow: 'auto' }}>
-                <div
-                  role="table"
-                  aria-label="星布谷地图片文字待填列表"
-                  style={{ minWidth: 620 }}
-                >
+              <div className="history-table history-staged" role="table" aria-label="星布谷地图片文字待填列表">
+                <div role="row" className="history-head">
+                  <span role="columnheader">来源行</span>
+                  <span role="columnheader">目标记录</span>
+                  <span role="columnheader">填入字段</span>
+                  <span role="columnheader">待填值</span>
+                  <span role="columnheader">操作</span>
+                </div>
+                {staged.map((item) => (
                   <div
+                    key={item.key}
                     role="row"
-                    className="hint"
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '70px 90px 150px minmax(180px, 1fr) 80px',
-                      gap: 8,
-                      alignItems: 'center',
-                      padding: '3px 0 5px'
-                    }}
+                    className="history-record"
                   >
-                    <span role="columnheader">来源行</span>
-                    <span role="columnheader">目标记录</span>
-                    <span role="columnheader">填入字段</span>
-                    <span role="columnheader">待填值</span>
-                    <span role="columnheader">操作</span>
-                  </div>
-                  {staged.map((item) => (
-                    <div
-                      key={item.key}
-                      role="row"
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '70px 90px 150px minmax(180px, 1fr) 80px',
-                        gap: 8,
-                        alignItems: 'center',
-                        padding: '5px 0',
-                        borderTop: '1px solid var(--line)'
-                      }}
-                    >
-                      <span role="cell" className="hint">第 {item.line} 行</span>
-                      <span role="cell" className="hint">第 {item.rowIndex + 1} 条</span>
-                      <span role="cell">{PETIT_HISTORY_OCR_FIELD_LABELS[item.field]}</span>
-                      <span role="cell" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{item.value}</span>
-                      <button className="btn sm ghost" type="button" onClick={() => removeStaged(item.key)}>
+                    <span role="cell" className="hint">第 {item.line} 行</span>
+                    <span role="cell" className="hint">第 {item.rowIndex + 1} 条</span>
+                    <span role="cell">{PETIT_HISTORY_OCR_FIELD_LABELS[item.field]}</span>
+                    <span role="cell" className="history-value">{item.value}</span>
+                    <span role="cell">
+                      <button className="btn sm ghost" type="button"
+                        aria-label={`移除第 ${item.rowIndex + 1} 条的${PETIT_HISTORY_OCR_FIELD_LABELS[item.field]}`}
+                        onClick={() => removeStaged(item.key)}>
                         移除
                       </button>
-                    </div>
-                  ))}
-                </div>
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -433,16 +379,16 @@ function PreviewModal({
         aria-modal="true"
         aria-label="核对星布谷地手动记录"
         tabIndex={-1}
-        className="modal wallpaper-region"
-        style={{ width: 'min(960px, 94vw)' }}
+        className="modal wallpaper-region history-dialog history-preview"
         onClick={(event) => event.stopPropagation()}
       >
         <span className="wp-region-layer" aria-hidden="true" />
         <div className="modal-header">
           <div>
             <h2>核对星布谷地手动记录</h2>
-            <div className="hint" style={{ marginTop: 4 }}>
-              {entry.name} · 共 {rows.length} 条
+            <div className="hint history-caption">
+              <span title={entry.name}>{entry.name}</span>
+              <span>共 {rows.length} 条</span>
             </div>
           </div>
           <button
@@ -452,49 +398,41 @@ function PreviewModal({
             disabled={saving}
             onClick={onClose}
           >
-            ×
+            <Icon name="close" size={20} />
           </button>
         </div>
         <div className="modal-body">
-          <div className="hint" style={{ lineHeight: 1.6 }}>
-            <strong>来源：</strong>你在本页按游戏内可见信息填写的记录。不是官方接口同步，也没有读取账号、登录凭证或游戏流量。
-          </div>
-          <div className="hint" style={{ lineHeight: 1.6 }}>
-            <strong>保底：</strong>星布谷地当前没有可核实的保底或卡池共享规则；本次写入和后续统计都不计算、也不推测保底。
-          </div>
-          <div className="hint">
-            UID：{submission.uid || '未记录'} · 类别：{category} · 保存后可在下方记录列表查看
-          </div>
-
-          <div style={{ maxHeight: 330, overflow: 'auto' }}>
-            <div role="table" aria-label="星布谷地手动记录核对表">
-              <div role="row" className="hint" style={{ ...previewGrid(), paddingBottom: 6 }}>
-                <span role="columnheader">当地时间</span>
-                <span role="columnheader">物品</span>
-                <span role="columnheader">祈愿 / 活动</span>
-                <span role="columnheader">稀有度</span>
-                <span role="columnheader">同秒数量</span>
-              </div>
-              {rows.map((row, index) => (
-                <div
-                  role="row"
-                  key={`${row.time}:${row.itemName}:${row.poolName}:${index}`}
-                  style={{ ...previewGrid(), padding: '7px 0', borderTop: '1px solid var(--line)' }}
-                >
-                  <span role="cell" className="hint">{row.time}</span>
-                  <span role="cell">{row.itemName}</span>
-                  <span role="cell">{row.poolName}</span>
-                  <span role="cell" className="hint">{displayRarity(row.rarity)}</span>
-                  <span role="cell" className="hint">×{row.count ?? 1}</span>
-                </div>
-              ))}
+          <div className="history-group">
+            <div className="history-account">
+              <span>UID　<b>{submission.uid || '未记录'}</b></span>
+              <span>类别　<b>{category}</b></span>
+            </div>
+            <div className="hint">
+              这些记录来自你填写的表单。启动器未读取登录凭证或游戏流量。保底和卡池共享规则尚未核实，本次和后续统计均不计算保底。
             </div>
           </div>
+          <div className="history-table history-proof" role="table" aria-label="星布谷地手动记录核对表">
+            <div role="row" className="history-head">
+              {PREVIEW_HEADERS.map(label => <span role="columnheader" key={label}>{label}</span>)}
+            </div>
+            {rows.map((row, index) => (
+              <div
+                role="row"
+                key={`${row.time}:${row.itemName}:${row.poolName}:${index}`}
+                className="history-record"
+              >
+                <span role="cell" data-column={PREVIEW_HEADERS[0]} className="hint">{row.time}</span>
+                <span role="cell" data-column={PREVIEW_HEADERS[1]}>{row.itemName}</span>
+                <span role="cell" data-column={PREVIEW_HEADERS[2]}>{row.poolName}</span>
+                <span role="cell" data-column={PREVIEW_HEADERS[3]} className="hint">{displayRarity(row.rarity)}</span>
+                <span role="cell" data-column={PREVIEW_HEADERS[4]} className="hint">×{row.count ?? 1}</span>
+              </div>
+            ))}
+          </div>
 
-          <div className="hint" style={{ lineHeight: 1.6 }}>
-            重复确认同一内容和顺序不会新增记录；同一秒内的不同物品会分行保存。
-            同秒数量表示该行代表的相同物品重复数，明细显示为 ×N，总记录数按行统计。
-            修改 UID、类别、物品、时间、稀有度或数量会被视为另一条记录，不会覆盖已保存记录。
+          <div className="hint">
+            同秒同物品的数量显示为 ×N，记录总数按行统计。不同物品分行保存。
+            内容和顺序完全相同的记录不会重复添加。修改 UID、类别、物品、时间、稀有度或数量会新增一条，已保存的记录会保留。
           </div>
 
           {error && (
@@ -702,20 +640,21 @@ export default function PetitHistoryEntry({
 
   return (
     <>
-      <div style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div className="hint" style={{ lineHeight: 1.6 }}>
-          <strong>来源：</strong>以下内容由你按游戏内「星海唤舟」、服饰、奇物或家具等页面可见信息手动填写。
-          也可选择你自行保存的个人历史页图片，让 Windows 在本机把可读文字提取出来，再逐项填入现有草稿行。
-          启动器不读取登录凭证、不抓取游戏流量，正式版个人历史查询接口尚未核实；确认预览后才会写入当前应用。
-        </div>
-        <div className="hint" style={{ lineHeight: 1.6 }}>
-          <strong>保底：</strong>星布谷地当前没有可核实的保底或卡池共享规则，本页不计算、也不推测保底。
-          UID、类别和稀有度都可以留空：UID 和稀有度留空显示为未记录，类别留空显示为未分类，不会自动补造。
+      <div className="draw-form history-import">
+        <div className="history-summary">
+          <div className="hint">按游戏内记录填写，也可以从个人历史页图片中提取文字。仅本机识别，预览并确认后才保存。</div>
+          <details>
+            <summary>记录来源和保底</summary>
+            <div className="hint">
+              可填写「星海唤舟」、服饰、奇物或家具等页面的可见信息。正式版个人查询接口尚未核实，启动器不会读取登录凭证或抓取游戏流量。
+              当前未核实保底和卡池共享规则，不推算保底。UID 和稀有度留空时显示为未记录，类别留空时显示为未分类。
+            </div>
+          </details>
         </div>
 
         <div className="history-fields">
           <div className="field">
-            <label className="label" htmlFor="petit-manual-uid">UID（可选，应用到本次全部记录）</label>
+            <label className="label" htmlFor="petit-manual-uid">UID（本批可选）</label>
             <input
               id="petit-manual-uid"
               className="input"
@@ -723,7 +662,7 @@ export default function PetitHistoryEntry({
               autoComplete="off"
               spellCheck={false}
               value={uid}
-              placeholder="不填写则保留为未记录 UID"
+              placeholder="留空则不记录"
               onChange={(event) => {
                 setUid(event.target.value)
                 setNotice(null)
@@ -731,7 +670,7 @@ export default function PetitHistoryEntry({
             />
           </div>
           <div className="field">
-            <label className="label" htmlFor="petit-manual-category">类别（可选，应用到本次全部记录）</label>
+            <label className="label" htmlFor="petit-manual-category">类别（本批可选）</label>
             <input
               id="petit-manual-category"
               className="input"
@@ -739,7 +678,7 @@ export default function PetitHistoryEntry({
               autoComplete="off"
               spellCheck={false}
               value={category}
-              placeholder="例如：服饰 / 奇物 / 家具；可留空"
+              placeholder="服饰 / 奇物 / 家具"
               onChange={(event) => {
                 setCategory(event.target.value)
                 setNotice(null)
@@ -748,7 +687,7 @@ export default function PetitHistoryEntry({
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="history-tools">
           <button className="btn sm" type="button" disabled={locked} onClick={addRow}>
             添加一条
           </button>
@@ -764,36 +703,25 @@ export default function PetitHistoryEntry({
           <button className="btn sm ghost" type="button" disabled={locked} onClick={resetForm}>
             清空表单
           </button>
-          <span className="hint">
-            每条记录都必须填写物品、祈愿/活动名称和时间；图片有多行时请先按需添加草稿行。
-            图片文字只作为填表辅助，不会自动保存。
-          </span>
         </div>
+        <div className="hint">每条记录需填写物品、祈愿或活动名称、当地时间。要从图片填入多条，请先添加对应条数的草稿。</div>
 
-        <div style={{ display: 'flex', flexDirection: 'column' }}>
+        <div className="history-drafts">
           {rows.map((row, index) => (
-            <div
-              key={row.key}
-              style={{
-                borderTop: '1px solid var(--line)',
-                padding: '10px 0',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <span className="hint">第 {index + 1} 条</span>
+            <div key={row.key} className="history-draft" role="group" aria-label={`第 ${index + 1} 条草稿`}>
+              <div className="history-tools">
+                <b>第 {index + 1} 条</b>
                 <button
                   className="btn sm ghost"
                   type="button"
                   disabled={locked || rows.length === 1}
+                  aria-label={`删除第 ${index + 1} 条`}
                   onClick={() => removeRow(row.key)}
                 >
                   删除这一条
                 </button>
               </div>
-              <div className="history-fields">
+              <div className="history-fields history-edit">
                 <div className="field">
                   <label className="label" htmlFor={`petit-item-${row.key}`}>
                     物品名称 <span className="req">*</span>
@@ -838,8 +766,6 @@ export default function PetitHistoryEntry({
                     onChange={(event) => setRow(row.key, { time: event.target.value })}
                   />
                 </div>
-              </div>
-              <div className="history-fields">
                 <div className="field">
                   <label className="label" htmlFor={`petit-rarity-${row.key}`}>稀有度（可选）</label>
                   <input
@@ -871,10 +797,9 @@ export default function PetitHistoryEntry({
           ))}
         </div>
 
-        <div className="hint" style={{ lineHeight: 1.6 }}>
-          时间按游戏内显示的当地时间填写，不做时区换算。同秒数量表示该行代表的同一秒内相同物品重复数，
-          记录明细会显示为 ×N，总记录数按行统计；留空按 1 计，最多 {PETIT_MANUAL_MAX_COUNT}。
-          补录同一秒内的相同物品时，请把该秒已保存的相同行一起带入预览；只提交一行会被当作重试而不新增。
+        <div className="hint">
+          时间按游戏内当地时间填写，不转换时区。同秒相同物品的数量留空按 1 计，最多 {PETIT_MANUAL_MAX_COUNT}。
+          明细显示为 ×N，总记录数按行统计。补录同秒同物品请连同已存的相同行一起预览，单独提交一行会视为重试。
         </div>
 
         {formError && <div className="error" role="alert">{formError}</div>}
@@ -890,11 +815,11 @@ export default function PetitHistoryEntry({
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="history-tools">
           <button className="btn primary" type="button" disabled={locked} onClick={openPreview}>
             预览并确认
           </button>
-          <span className="hint">预览不会写入；只有你在预览中确认后才会保存到当前应用。</span>
+          <span className="hint">在下一步核对后保存到当前应用。</span>
         </div>
       </div>
 

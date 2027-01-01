@@ -100,7 +100,7 @@ async function verify() {
       await fs.mkdir(dir)
       await runWorker(path.join(out, workerFile), { dir, userData, gameId: 'fixture', launcherVersion: 'trial',
         plan: { kind: 'chunk', build, mainBuild: build }, version: '1.0', predownload: false,
-        blacklist: [], hpatchz: '' })
+        blacklist: [], patchReader: '' })
       assert.deepEqual(await fs.readFile(path.join(dir, name)), payload)
       if (!offline) {
         assert.ok(requests.manifest && requests.chunk)

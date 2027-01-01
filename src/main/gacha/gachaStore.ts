@@ -5,6 +5,8 @@ import { writeFileAtomic } from '../services/atomicFile'
 import { openJsonStore } from '../services/jsonStore'
 import { currentAppVersion } from '../services/appVersion'
 import { GachaIndex, recordIdentity } from './gachaIndex'
+import { drawAccounts, drawOwner, hasConflict, readDrawLog, type DrawLog } from './drawAudit'
+import { accountKey } from '@shared/drawAccounts'
 import { decodeGachaArchive, exportGachaArchive } from './gachaFormats'
 import { isObject } from '../services/configValidation'
 import { isGachaGameId, isMiHoYoGameId } from './newGames'
@@ -25,6 +27,7 @@ interface StoreShape {
   sync?: unknown
   /** Endfield official-page boundaries; never inferred from miHoYo checkpoints. */
   endfieldSync?: unknown
+  audit?: DrawLog
 }
 
 const CURRENT_VERSION = 1
@@ -105,7 +108,11 @@ function enrichRecord(previous: GachaRecord, incoming: GachaRecord): GachaRecord
 export class GachaStore {
   private readonly cache = new Map<string, GachaRecord[]>()
   private readonly loading = new Map<string, Promise<GachaRecord[]>>()
-  private readonly pending = new Map<string, { records: GachaRecord[]; sync: MiHoYoSyncCheckpoints }>()
+  private readonly pending = new Map<string, { records: GachaRecord[]; sync: MiHoYoSyncCheckpoints; audit: DrawLog }>()
+  private readonly audits = new Map<string, DrawLog>()
+  // Small UID summaries survive raw-history eviction, so refreshing a daily board
+  // with more games than DATASET_LIMIT does not reread every history file.
+  private readonly accountCache = new Map<string, Map<GachaGame, ReturnType<typeof drawAccounts>>>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly indexes = new Map<string, { records: GachaRecord[]; index: GachaIndex }>()
   private readonly syncs = new Map<string, MiHoYoSyncCheckpoints>()
@@ -159,13 +166,17 @@ export class GachaStore {
     const records = data.records.map((record) => ({ ...record, appId, uid: typeof record.uid === 'string' ? record.uid : '' }))
     // A malformed sync section only loses the incremental hint; records stay.
     this.syncs.set(appId, readSyncCheckpoints(data.sync))
+    this.audits.set(appId, readDrawLog(data.audit))
     this.endfieldSyncs.set(appId, readEndfieldCheckpoints(data.endfieldSync))
+    this.accountCache.delete(appId)
     this.remember(appId, records)
     return records
   }
 
   /** Add records, skipping duplicates. Returns the number of new records. */
-  async add(appId: string, incoming: GachaRecord[], checkpointUpdates?: readonly MiHoYoSyncCheckpoint[]): Promise<number> {
+  async add(appId: string, incoming: GachaRecord[], source?: {
+    online: true; account?: string; checkpoints?: readonly MiHoYoSyncCheckpoint[]
+  }): Promise<number> {
     return this.enqueue(appId, async () => {
       const current = await this.load(appId)
       const pending = this.pending.get(appId)
@@ -173,10 +184,30 @@ export class GachaStore {
       const records = previous.slice()
       const seen = new Map(records.map((record, index) => [recordIdentity(record), index]))
       let changed = previous !== current
+      const audit = { ...(pending?.audit ?? this.audits.get(appId)) }
+      const conflicts = new Map<string, number>()
+      const now = Date.now()
+      const fromServer = source?.online
+      const checkpointUpdates = source?.checkpoints
+      // An incremental Endfield sync may reach the trusted boundary with no new rows.
+      if (source?.account && !incoming.length && previous.some(row => drawOwner(row) === source.account)) {
+        audit[source.account] = { ...audit[source.account], synced: now }
+        changed = true
+      }
       for (const record of incoming) {
+        const owner = drawOwner(record)
+        if (fromServer && audit[owner]?.synced !== now) {
+          audit[owner] = { ...audit[owner], synced: now }
+          changed = true
+        }
+        if (!fromServer && !conflicts.has(owner)) conflicts.set(owner, 0)
         const key = recordIdentity(record)
         const existing = seen.get(key)
         if (existing !== undefined) {
+          if (hasConflict(records[existing], record)) {
+            if (!fromServer) conflicts.set(owner, (conflicts.get(owner) ?? 0) + 1)
+            continue
+          }
           const enriched = enrichRecord(records[existing], record)
           if (enriched) {
             records[existing] = enriched
@@ -187,6 +218,12 @@ export class GachaStore {
         seen.set(key, records.length)
         records.push({ ...record, appId })
         changed = true
+      }
+      for (const [owner, count] of conflicts) {
+        if (count !== (audit[owner]?.conflicts ?? 0)) {
+          audit[owner] = { ...audit[owner], conflicts: count }
+          changed = true
+        }
       }
       const currentSync = pending?.sync ?? this.syncs.get(appId) ?? {}
       const nextSync = checkpointUpdates?.length ? { ...currentSync } : currentSync
@@ -200,8 +237,8 @@ export class GachaStore {
       }
       const added = records.length - current.length
       if (changed || syncChanged) {
-        this.pending.set(appId, { records, sync: nextSync })
-        await this.save(appId, records, nextSync)
+        this.pending.set(appId, { records, sync: nextSync, audit })
+        await this.save(appId, records, nextSync, audit)
       }
       return added
     })
@@ -213,7 +250,7 @@ export class GachaStore {
     incoming: GachaRecord[],
     checkpoints: readonly MiHoYoSyncCheckpoint[]
   ): Promise<number> {
-    return this.add(appId, incoming, checkpoints)
+    return this.add(appId, incoming, { online: true, checkpoints })
   }
 
   /** Trusted boundaries for the current app, optionally limited to one game. */
@@ -224,10 +261,23 @@ export class GachaStore {
       .map((checkpoint) => ({ ...checkpoint }))
   }
 
-  async clear(appId: string): Promise<void> {
+  async clear(appId: string, game?: GachaGame, account?: string): Promise<void> {
     return this.enqueue(appId, async () => {
-      await this.load(appId)
-      await this.save(appId, [], {})
+      const current = await this.load(appId)
+      if (this.pending.has(appId)) throw new Error('还有未保存的抽卡记录，请先重试保存')
+      if (!game) return this.save(appId, [], {}, {}, new Map())
+      const match = (r: GachaRecord) => r.game === game && (account === undefined || drawOwner(r) === account)
+      const owners = new Set(current.filter(match).map(drawOwner))
+      if (!owners.size) throw new Error('账号记录已变化，请刷新后再试')
+      const sync = Object.fromEntries(Object.entries(this.syncs.get(appId) ?? {})
+        .filter(([, c]) => !owners.has(accountKey(c.game, c.uid))))
+      const audit = { ...this.audits.get(appId) }
+      for (const owner of owners) delete audit[owner]
+      const endfield = new Map(this.endfieldSyncs.get(appId))
+      for (const [key, c] of endfield) {
+        if (owners.has(accountKey('endfield', c.uid, c.serverId))) endfield.delete(key)
+      }
+      await this.save(appId, current.filter(r => !match(r)), sync, audit, endfield)
     })
   }
 
@@ -235,7 +285,7 @@ export class GachaStore {
     await Promise.all(this.writes.values())
     const results = await Promise.allSettled([...this.pending.keys()].map((appId) => this.enqueue(appId, async () => {
       const pending = this.pending.get(appId)
-      if (pending) await this.save(appId, pending.records, pending.sync)
+      if (pending) await this.save(appId, pending.records, pending.sync, pending.audit)
     })))
     const failure = results.find((result) => result.status === 'rejected')
     if (failure) throw failure.reason
@@ -246,8 +296,11 @@ export class GachaStore {
     await Promise.allSettled(this.loading.values())
     await this.flush()
     this.cache.clear()
+    this.accountCache.clear()
     this.indexes.clear()
     this.syncs.clear()
+    this.audits.clear()
+    this.endfieldSyncs.clear()
     await this.dispose()
   }
 
@@ -311,8 +364,28 @@ export class GachaStore {
     return null
   }
 
-  async exportArchive(appId: string): Promise<ReturnType<typeof exportGachaArchive>> {
-    return exportGachaArchive(await this.load(appId), currentAppVersion())
+  async accounts(appId: string, game: GachaGame) {
+    const cached = this.accountCache.get(appId)?.get(game)
+    if (cached) return structuredClone(cached)
+    const records = await this.load(appId)
+    const users = drawAccounts(records, game, this.audits.get(appId) ?? {}, this.syncs.get(appId) ?? {})
+    const index = this.accountCache.get(appId) ?? new Map()
+    index.set(game, users)
+    this.accountCache.set(appId, index)
+    return structuredClone(users)
+  }
+
+  async overview(appId: string, game: GachaGame): Promise<GachaStats> {
+    const stats = await this.stats(appId, game)
+    const accounts = await this.accounts(appId, game)
+    return { ...stats, accounts }
+  }
+
+  async exportArchive(appId: string, game?: GachaGame, account?: string): Promise<ReturnType<typeof exportGachaArchive>> {
+    const rows = (await this.load(appId)).filter(r => (!game || r.game === game) &&
+      (account === undefined || drawOwner(r) === account))
+    if (account !== undefined && !rows.length) throw new Error('未找到所选账号的记录')
+    return exportGachaArchive(rows, currentAppVersion())
   }
 
   async importRecords(appId: string, raw: string, game?: GachaGame): Promise<number> {
@@ -342,12 +415,17 @@ export class GachaStore {
     }
   }
 
-  private async save(appId: string, records: GachaRecord[], sync: MiHoYoSyncCheckpoints): Promise<void> {
-    const data: StoreShape = { version: CURRENT_VERSION, records, sync }
+  private async save(appId: string, records: GachaRecord[], sync: MiHoYoSyncCheckpoints, audit: DrawLog,
+    endfield = this.endfieldSyncs.get(appId)): Promise<void> {
+    const data: StoreShape = { version: CURRENT_VERSION, records, sync, ...(Object.keys(audit).length && { audit }),
+      ...(endfield?.size && { endfieldSync: [...endfield.values()] }) }
     await writeFileAtomic(this.file(appId), JSON.stringify(data))
     this.remember(appId, records)
     this.indexes.delete(appId)
+    this.accountCache.delete(appId)
     this.syncs.set(appId, sync)
+    this.audits.set(appId, audit)
+    if (endfield) this.endfieldSyncs.set(appId, endfield)
     this.pending.delete(appId)
   }
 }

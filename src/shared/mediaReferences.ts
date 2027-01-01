@@ -4,9 +4,11 @@ export type MediaDirectory = typeof MEDIA_DIRECTORIES[number]
 interface ConfigMedia {
   apps: readonly {
     iconFile?: unknown
+    savedPhotos?: readonly { file: string }[]
     backgroundFile?: unknown
     wallpapers?: readonly { file?: unknown; depth?: {layers?: {front?: string; back?: string; mask?: string}} }[]
   }[]
+  archivedApps?: ConfigMedia['apps']
   launcher?: { iconFile?: unknown }
 }
 
@@ -18,7 +20,8 @@ export function isMediaFilename(value: unknown): value is string {
 }
 
 export function* configMediaReferences(config: ConfigMedia, legacyBackground = false): Generator<[MediaDirectory, unknown]> {
-  for (const entry of config.apps) {
+  for (const entry of [...config.apps, ...(config.archivedApps ?? [])]) {
+    for (const photo of entry.savedPhotos ?? []) yield ['bg', photo.file]
     if (entry.iconFile != null) yield ['icons', entry.iconFile]
     if (legacyBackground && entry.backgroundFile != null && entry.wallpapers === undefined) {
       yield ['bg', entry.backgroundFile]

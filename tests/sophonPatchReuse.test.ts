@@ -239,6 +239,63 @@ const signal = new AbortController().signal
 const noop = (): void => {}
 
 describe('LDIFF reconvergence plan', () => {
+  it('passes a shared archive to the decoder without writing even a transient patch copy', async () => {
+    const dir = await tmpDir()
+    const blob = Buffer.from('oneTWOTHREE')
+    const archive = join(dir, 'ldiff', 'bundle')
+    const work = 'a'.repeat(64)
+    await fs.mkdir(dirname(archive), { recursive: true })
+    await fs.writeFile(archive, blob)
+    const specs = [0, 3, 6].map((offset, i) => ({
+      patchName: 'bundle', blob, offset, length: i === 2 ? 5 : 3,
+      target: 'target-' + i, content: Buffer.from('data-' + i),
+      source: { name: 'base-' + i, content: Buffer.from('old-' + i) }
+    }))
+    for (const { source } of specs) await fs.writeFile(join(dir, source.name), source.content)
+    const { build, prepared } = setup(specs)
+    const patch = vi.spyOn(taskProcess, 'runTaskProcess').mockImplementation(async (exe, args) => {
+      const item = specs.find(s => join(dir, s.source.name) === args[0])!
+      expect(exe).toBe('reader')
+      expect(args).toEqual([join(dir, item.source.name), archive, join(dir, item.target + '.tmp'),
+        String(item.offset), String(item.length)])
+      await expect(fs.stat(join(dir, '.kevin-launcher-update', work, 'patch-slices')))
+        .rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await fs.readdir(dirname(archive))).toEqual(['bundle'])
+      await fs.writeFile(args[2], item.content)
+    })
+    try {
+      await runSophonPatch(build, '1.0', dir, false, 'reader', [], noop, signal, undefined, prepared, new Set(), work)
+      expect(patch).toHaveBeenCalledTimes(3)
+      expect(await fs.readFile(archive)).toEqual(blob)
+      expect(requests).toEqual([])
+      for (const item of specs) expect(await fs.readFile(join(dir, item.target))).toEqual(item.content)
+    } finally {
+      patch.mockRestore()
+    }
+  })
+
+  it('reports only numeric byte counts, weighting completed patch targets by output size', async () => {
+    const dir = await tmpDir()
+    const blob = Buffer.from('AB')
+    const first = { patchName: 'bundle', blob, target: 'one.bin', content: Buffer.from('12'), offset: 0, length: 1 }
+    const second = { ...first, target: 'two.bin', content: Buffer.from('345678'), offset: 1 }
+    const { build, prepared } = setup([first, second])
+    const progress = vi.fn()
+    await runSophonPatch(build, '1.0', dir, false, '', [], progress, signal, undefined, prepared,
+      new Set([first.target, second.target]), undefined, 1)
+    expect(progress.mock.calls).toEqual([[2, 8], [8, 8]])
+  })
+
+  it('uses patch bytes when all output files are empty', async () => {
+    const dir = await tmpDir()
+    const blob = Buffer.from('patch')
+    const asset = { patchName: 'empty', blob, target: 'empty.bin', content: Buffer.alloc(0), offset: 0, length: blob.length }
+    const { build, prepared } = setup([asset])
+    const progress = vi.fn()
+    await runSophonPatch(build, '1.0', dir, false, '', [], progress, signal, undefined, prepared, new Set([asset.target]))
+    expect(progress.mock.calls).toEqual([[blob.length, blob.length]])
+  })
+
   it('preloads a listed archive once without checking installed target contents', async () => {
     const blob = Buffer.from('AAAABBBB')
     const dir = await tmpDir()
@@ -247,7 +304,9 @@ describe('LDIFF reconvergence plan', () => {
     await fs.writeFile(join(dir, 'a.bin'), asset.content)
     await fs.writeFile(join(dir, 'b.bin'), asset.content)
     expect(await estimatePatchTransfer(build, '1.0', dir, [], true, signal)).toBe(blob.length)
-    await runSophonPatch(build, '1.0', dir, true, '', [], noop, signal, undefined, prepared)
+    const progress = vi.fn()
+    await runSophonPatch(build, '1.0', dir, true, '', [], progress, signal, undefined, prepared)
+    expect(progress).toHaveBeenLastCalledWith(blob.length, blob.length)
     expect(requests).toEqual([{ name: 'shared', range: undefined }])
     expect(await fs.readFile(join(dir, 'ldiff', 'shared'))).toEqual(blob)
   })

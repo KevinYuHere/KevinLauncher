@@ -50,6 +50,8 @@ async function verify() {
     'apps:list': [entry],
     'ui:getPrefs': {},
     'runtime:list': [],
+    'boot:discoveryStatus': { active: false, phase: 'inactive' },
+    'modules:context': undefined,
     'linked:list': [],
     'playtime:totals': {},
     'launcher:getSettings': {
@@ -352,16 +354,24 @@ async function verify() {
     await click('应用外观')
     await choose('启动特效', '数据骇客')
     await until("document.querySelector('[aria-label=启动特效]').textContent.includes('数据骇客')")
-    await selector('[aria-label=预览应用启动特效]')
-    await until("!!document.querySelector('[data-kl-launch-runtime=screen-pass]')")
-    await until("!document.querySelector('[data-kl-launch-runtime=screen-pass]')")
+    const sweep = '[data-kl-launch-runtime=rain-sweep]'
+    const playback = async () => {
+      await until("!!document.querySelector('" + sweep + "')")
+      await until("!document.querySelector('" + sweep + "')")
+    }
+    await playback()
+    await until("!!document.querySelector('button[data-preview-effect]:enabled:not([aria-busy=true])')")
+    await selector('button[data-preview-effect]')
+    await playback()
     assert.equal(entry.launchWork, 'creators.signal-deck')
     assert.equal(await run("!!document.querySelector('[aria-label=点击与长按特效]')"), false)
     await click('启动器外观')
-    await choose('点击与长按特效', '霜晶迸发')
-    await until("document.querySelector('[aria-label=点击与长按特效]').textContent.includes('霜晶迸发') && !!document.querySelector('.kl-weather-feedback')")
+    // Native frost uses DOM shards. Exercise the extension canvas with the
+    // actual rain pack, then restore frost for the cross-app copy checks.
+    await choose('点击与长按特效', '数据骇客')
+    await until("document.querySelector('[aria-label=点击与长按特效]').textContent.includes('数据骇客') && !!document.querySelector('canvas.kl-weather-feedback')")
     await run(`window.__feedbackPaints = 0;
-      for (const key of ['drawImage','stroke','fill']) {
+      for (const key of ['drawImage','stroke','fill','fillText','fillRect']) {
         const draw = CanvasRenderingContext2D.prototype[key]
         CanvasRenderingContext2D.prototype[key] = function(...args) {
           const result = draw.apply(this, args)
@@ -376,12 +386,15 @@ async function verify() {
     await new Promise(resolve => setTimeout(resolve, 350))
     assert.notDeepEqual((await win.webContents.capturePage(sample,{stayHidden:true})).toBitmap(), beforeFeedback)
     await gesture('pointerup')
+    assert.equal(choice.click, 'creators.signal-deck')
+    await choose('点击与长按特效', '霜晶迸发')
+    await until("!document.querySelector('canvas.kl-weather-feedback')")
     assert.equal(choice.click, 'starsnow')
     assert.equal(choice.global,'mitia')
     assert.equal(launchCount, 0)
     await selector('.rail-item[aria-label=高级功能]')
     await selector('[aria-controls=kevin-hud-settings-form]')
-    await click('使用皮肤', "document.querySelector('#kevin-hud-settings-form')")
+    await choose('HUD 皮肤', '试验 HUD 皮肤')
     await until("!!document.querySelector('#kevin-hud-settings-form input[aria-label=皮肤强度]')")
     await input('皮肤强度', 64)
     await click('渐变色', "document.querySelector('#kevin-hud-settings-form')")

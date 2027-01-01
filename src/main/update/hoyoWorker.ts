@@ -12,13 +12,13 @@ export interface SophonSetup {
   plan: Awaited<ReturnType<typeof getSophonPlan>>
   version: string
   predownload: boolean
-  hpatchz: string
+  patchReader: string
   blacklist: string[]
   work?: string
 }
 export type SophonCommand = { type: 'prepare'; setup: SophonSetup } | { type: 'update' | 'verify' | 'park' | 'dispose' }
 type Reply = { type: 'done' } | { type: 'error'; message: string }
-  | { type: 'progress'; done: number; total: number; fraction?: number }
+  | { type: 'progress'; done: number; total: number; fraction?: number; received?: number }
   | { type: 'phase'; message: string; phase: HoYoPhase; mainProgress?: 0 | 1 }
 
 export class HoYoWorkerStopped extends Error {
@@ -61,7 +61,7 @@ export class HoYoWorker {
       const cancel = () => send({ type: 'cancel' })
       const receive = (reply: Reply) => {
         if (reply.type === 'phase') context.phase(reply.message, reply.phase, reply.mainProgress)
-        if (reply.type === 'progress') context.progress(reply.done, reply.total, reply.fraction)
+        if (reply.type === 'progress') context.progress(reply.done, reply.total, reply.fraction, reply.received)
         if (reply.type === 'done') finish()
         if (reply.type === 'error') finish(new Error(reply.message))
       }

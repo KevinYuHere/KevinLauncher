@@ -1,0 +1,8 @@
+{
+  "kind": "spark",
+  "color": "#F9D692",
+  "count": 7,
+  "trail": false,
+  "sweepMs": 680,
+  "svg": "assets/leaf.svg"
+}

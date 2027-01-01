@@ -317,6 +317,10 @@ export interface LinkedLaunch {
 export type AppearanceCopyGroup = 'glass' | 'wallpaper'
 
 export interface AppEntry {
+  dailyCards?: import('./dailyBoard').DailyCard[]
+  archivedAt?: string
+  savedPhotos?: { file: string; name: string; mtimeMs: number; size: number }[]
+  drawPlans?: import('./drawAccounts').SavedDrawPlan[]
   dailyReminder?: import('./dailyReminders').DailyReminder & { since: number }
   extensionGame?: import('./extensionGames').ExtensionGameBinding
   id: string
@@ -543,6 +547,7 @@ export interface GachaRecord {
 }
 
 export interface GachaPoolStat {
+  server?: string
   /** Pool group id (banners that share pity). */
   group: string
   game: GachaGame
@@ -563,8 +568,10 @@ export interface GachaPoolStat {
   topPity: number
   lastTopName: string | null
   lastTopTime: string | null
-  /** Pulls since the most recent second-rarity item. */
+  /** Current second-rarity window. In ZZZ, Arknights and Endfield, a top drop also resets it. */
   secondPity: number | null
+  /** Observed gaps between two known highest drops, bucketed 1-10 through 91+. */
+  topIntervals?: { count: number; total: number; buckets: number[] }
   lastSecondName: string | null
   lastSecondTime: string | null
   /** Counted unit; Endfield weapon arsenal counts claims (10 items) not items. */
@@ -607,6 +614,7 @@ export interface NteGachaStats {
 }
 
 export interface GachaStats {
+  accounts?: import('./drawAccounts').DrawAccount[]
   /** Counted pool rows; NTE excludes retained explicit gift rows (see `nte`). */
   total: number
   rankCounts: Record<string, number>
@@ -699,6 +707,8 @@ export interface UpdateInfo {
   mainRemainingUnknown?: boolean
   /** The detailed local-reuse scan completed for this result. */
   localReuseChecked?: boolean
+  mainFootprint?: UpdateFootprint
+  preDownloadFootprint?: UpdateFootprint
   message?: string
 }
 
@@ -719,6 +729,10 @@ export interface UpdateStatus {
   /** Keep the main bar at its boundary while a separate step reports its own progress. */
   mainProgress?: 0 | 1
   downloadedBytes: number
+  /** Actual network traffic when the job also credits local files toward completion. */
+  receivedBytes?: number
+  /** Local work, reported independently from transfer progress. */
+  work?: { done: number; total: number; unit: 'bytes' | 'items' }
   totalBytes: number
   /** Which kind of job this is, so the home UI can pick the right control. */
   mode?: UpdateMode
@@ -726,6 +740,45 @@ export interface UpdateStatus {
 }
 
 export type UpdateMode = 'update' | 'preDownload'
+
+export interface UpdateReservation {
+  appId: string
+  mode: UpdateMode
+  when: 'queue' | 'at' | 'ready'
+  time: number
+  /** Estimate only. Never handed to the update engine. */
+  bytes?: number
+  speed: number
+  buffer: number
+  playing: 'wait' | 'limit' | 'normal'
+  limit: number
+}
+
+export interface UpdateBooking extends UpdateReservation {
+  token: string
+  game: AddonId
+  directory: string
+  hold?: string
+}
+
+export type QueueChange =
+  | { kind: 'book'; input: UpdateReservation }
+  | { kind: 'earlier' | 'later' | 'remove' | 'resume' | 'hold'; token: string }
+
+export interface UpdateAgenda {
+  items: UpdateBooking[]
+  active?: string
+  playing: boolean
+  busy: boolean
+}
+
+export interface UpdateFootprint {
+  /** Uncompressed output still to produce, when the manifest gives it. */
+  outputs?: number
+  /** Bytes to stage for this step, excluding any unknown final repair. */
+  transfer: number
+  format: 'CHUNK' | 'LDIFF' | 'FILE'
+}
 
 export type AnnualReport = import('./annualReport').AnnualReport
 
@@ -841,6 +894,8 @@ export type LauncherFontPatch = Partial<LauncherFontSelection>
 
 /** Launcher-wide (global) appearance + behavior settings. */
 export interface LauncherSettings {
+  dailyCenter?: boolean
+  dynamicHome?: boolean
   reminderOptions?: import('./dailyReminders').ReminderOptions
   iconFile: string | null
   /**
@@ -886,7 +941,7 @@ export interface LauncherSettings {
 
 export const LAUNCHER_BEHAVIOR_FIELDS = [
   'closeAction', 'afterLaunch', 'autoStart', 'sidebarMaterial', 'sceneAtmosphere', 'updateChannel',
-  'downloadLimitMbps', 'themeAreas'
+  'downloadLimitMbps', 'themeAreas', 'dailyCenter', 'dynamicHome'
 ] as const satisfies readonly (keyof LauncherSettings)[]
 export type LauncherBehaviorPatch = Partial<Pick<LauncherSettings, (typeof LAUNCHER_BEHAVIOR_FIELDS)[number]>>
 
@@ -1082,7 +1137,11 @@ export interface KevinApi extends GameDiscoveryApi, GameHistoryImportApi, ThemeP
   copyAppAppearance(targetId: string, sourceId: string, group: AppearanceCopyGroup): Promise<AppEntry>
   addApp(input: NewAppEntry): Promise<AppEntry>
   updateApp(appId: string, patch: AppSettingsPatch): Promise<AppEntry>
-  removeApp(id: string): Promise<void>
+  removeApp(id: string, includePhotos?: boolean): Promise<void>
+  archivedApps(): Promise<AppEntry[]>
+  dailyFacts(): Promise<import('./dailyBoard').DailyFacts[]>
+  editDailyCard(id: string, card: import('./dailyBoard').DailyCard | { remove: string }): Promise<void>
+  restoreArchivedApp(id: string): Promise<void>
   /** Reorder applications by id; returns the new order. */
   reorderApps(ids: string[]): Promise<AppEntry[]>
   getUiPrefs(): Promise<UiPrefs>
@@ -1212,12 +1271,14 @@ export interface KevinApi extends GameDiscoveryApi, GameHistoryImportApi, ThemeP
     offset: number,
     rank?: number
   ): Promise<GachaRecordPage>
-  gachaClear(appId: string): Promise<void>
+  gachaClear(appId: string, account: string): Promise<void>
+  saveDrawPlan(appId: string, account: string, rule: string, plan: import('./drawPlan').DrawPlan | null): Promise<void>
+  saveDrawTicket(png: Uint8Array): Promise<boolean>
   gachaUpdateMiHoYo(appId: string, url: string, mode?: 'incremental' | 'full'): Promise<GachaUpdateResult>
   /** Opens the Hypergryph login page and fetches records automatically. */
   gachaLoginArknights(appId: string): Promise<GachaUpdateResult>
   gachaScanUrl(appId: string): Promise<string | null>
-  gachaExport(appId: string): Promise<{ path: string; format: 'uigf' | 'native' } | null>
+  gachaExport(appId: string, account?: string): Promise<{ path: string; format: 'uigf' | 'native' } | null>
   gachaImport(appId: string): Promise<number | null>
   /**
    * Save player-confirmed Petit Planet rows through the restricted manual path.
@@ -1236,6 +1297,9 @@ export interface KevinApi extends GameDiscoveryApi, GameHistoryImportApi, ThemeP
   updateStart(appId: string, mode: UpdateMode, installerRef?: IdentityVInstallerRef): Promise<void>
   updateCancel(appId: string): Promise<void>
   updateStatus(appId: string): Promise<UpdateStatus>
+  updateQueue(change?: QueueChange): Promise<UpdateAgenda>
+  updateCapacity(appId: string): Promise<number | null>
+  onQueueChanged(callback: () => void): () => void
   /** Preview the download UI with a fake progress run. */
 
   galleryList(appId: string): Promise<GalleryItem[]>

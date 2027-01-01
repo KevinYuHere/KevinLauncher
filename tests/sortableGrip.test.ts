@@ -51,7 +51,7 @@ describe('SortableGrip', () => {
       ['LinkedLaunchView.tsx', 1],
       ['ModuleManagerView.tsx', 1],
       ['AppearanceView.tsx', 1],
-      ['LaunchMethodsEditor.tsx', 2],
+      ['LaunchMethodsEditor.tsx', 1], // The drawer and the add-app card share renderMethod.
       ['KevinHudSettings.tsx', 1]
     ]
     for (const [file, count] of usages) {

@@ -5,6 +5,7 @@ import type { AddonDescriptor, AddonId, LaunchMethod, NewAppEntry } from '@share
 import { dataErrorDetails } from '@shared/dataErrors'
 import Select from './Select'
 import IconPicker from './IconPicker'
+import Icon from './Icon'
 import LaunchMethodsEditor from './LaunchMethodsEditor'
 import InlineEdit from './InlineEdit'
 import PathField from './PathField'
@@ -131,7 +132,7 @@ export default function NewAppDialog({
         <div className="modal-header">
           <h2>添加应用</h2>
           <button className="modal-close" aria-label="关闭添加应用" onClick={requestClose}>
-            ✕
+            <Icon name="close" size={20} />
           </button>
         </div>
 
@@ -152,7 +153,7 @@ export default function NewAppDialog({
                 <div className="settings-desc">主页与列表中的应用名称</div>
               </div>
               <div className="settings-action">
-                <InlineEdit value={name} placeholder="我的应用" onCommit={setName} />
+                <InlineEdit ariaLabel="应用显示名称" value={name} placeholder="我的应用" onCommit={setName} />
               </div>
             </div>
             <div className="settings-row">
@@ -225,7 +226,7 @@ export default function NewAppDialog({
 
           <LaunchMethodsEditor
             variant="card"
-            title="启动方式（可留空，之后在「高级功能 → 模块管理」中设置）"
+            title="启动方式（可选）"
             methods={methods}
             defaultId={defaultId}
             onChange={(next, nextDefault) => {

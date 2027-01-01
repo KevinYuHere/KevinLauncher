@@ -1,6 +1,7 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import './assets/main.css'
+import { viewerPath } from './media'
 
 // One HTML entry point, several roles (the main process loads it with a hash):
 //   #uninstall   self-drawn uninstall UI  (`KevinLauncher.exe --uninstall`)
@@ -8,7 +9,7 @@ import './assets/main.css'
 //   #viewer=...  image viewer window      (gallery)
 //   (none)       the launcher itself
 const hash = window.location.hash
-const viewerMatch = /^#viewer=([^&]+)$/.exec(hash)
+const viewer = viewerPath(hash)
 
 async function loadRole(): Promise<React.ReactElement> {
   if (hash.startsWith('#module=')) {
@@ -16,9 +17,9 @@ async function loadRole(): Promise<React.ReactElement> {
     const { FloatingModule } = await import('./theme/moduleRuntime')
     return <FloatingModule owner={owner} id={id}/>
   }
-  if (viewerMatch) {
+  if (viewer) {
     const { default: Viewer } = await import('./Viewer')
-    return <Viewer path={decodeURIComponent(viewerMatch[1])} />
+    return <Viewer path={viewer} />
   }
   if (hash === '#uninstall') {
     const { default: Uninstaller } = await import('./components/Uninstaller')

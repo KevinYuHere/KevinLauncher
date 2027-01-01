@@ -15,7 +15,7 @@ import {
 } from '@shared/themePack'
 import { parameterStorageScope, validThemeParameterValue } from '@shared/themeParameters'
 import type { ModuleData } from '@shared/themeModules'
-import { isRetiredOfficialPack, isReservedPackId, OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD, OFFICIAL_SIGNAL_DECK, RETIRED_SIGNAL_DECK_PARAMETERS } from '@shared/officialExtensions'
+import { isRetiredOfficialPack, isReservedPackId, OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD, OFFICIAL_QINGLAN, OFFICIAL_SIGNAL_DECK, RETIRED_SIGNAL_DECK_PARAMETERS } from '@shared/officialExtensions'
 import { applyThemeChoiceEdit, clickParameterScope, retireRemovedOfficialChoices, selectUniformTheme, themeId, validateChoice } from '@shared/themeChoice'
 import { hasLauncherAppearance } from '@shared/themePack'
 import { AppStore } from './appStore'
@@ -33,6 +33,7 @@ import { moduleDataFile, readModuleStore } from './themeModuleState'
 import classicsPath from '../../../theme-sdk/official.classics.kltheme?asset'
 import hudPath from '../../../theme-sdk/official.kevinhud.kltheme?asset'
 import signalDeckPath from '../../../theme-sdk/creators.signal-deck.kltheme?asset'
+import qinglanPath from '../../../theme-sdk/official.qinglan.kltheme?asset'
 
 type Loaded = { pack: ThemePack; files: Map<string, Buffer> }
 const cached = new Map<string, { path: string; stamp: string; loaded: Loaded }>()
@@ -43,7 +44,7 @@ let safe = false,
   queue = Promise.resolve()
 const bundledPaths = new Map([
   [OFFICIAL_CLASSICS, classicsPath], [OFFICIAL_KEVIN_HUD, hudPath],
-  [OFFICIAL_SIGNAL_DECK, signalDeckPath]
+  [OFFICIAL_SIGNAL_DECK, signalDeckPath], [OFFICIAL_QINGLAN, qinglanPath]
 ])
 const bundled = new Map<string, Promise<Loaded>>()
 type ThemeRegistryListener = (library: ThemeRegistrySnapshot, modules?: ModuleData) => void | Promise<void>

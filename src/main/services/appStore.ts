@@ -137,6 +137,7 @@ async function readConfig(file: string): Promise<LauncherConfig> {
     const restored = await restoreConfig(file, result.quarantinePath)
     if (restored) {
       config = restored
+      for (const task of config.updateQueue ?? []) task.hold = '配置已恢复，请确认后继续'
       // A recovered snapshot may itself contain retired selections; persist the
       // sanitized copy so a later crash cannot restore them again.
       needsWrite = true
@@ -203,6 +204,31 @@ export class AppStore {
   static moduleApps(): Promise<Pick<AppEntry, 'id' | 'name' | 'screenshotDirectory' | 'themeWorkParams'>[]> {
     return this.snapshot(config => config.apps.map(({ id, name, screenshotDirectory, themeWorkParams }) =>
       ({ id, name, screenshotDirectory, themeWorkParams })))
+  }
+
+  static gameBinding(appId: string, includeArchive = false) {
+    return this.snapshot(config => {
+      const { name, addonId } = (includeArchive && config.archivedApps?.find(a => a.id === appId)) ||
+        requireApp(config, appId)
+      return { name, addonId }
+    })
+  }
+
+  static dailyApps() {
+    return this.snapshot(config => config.launcher?.dailyCenter
+      ? config.apps.map(({ id, addonId }) => ({ id, addonId })) : [])
+  }
+
+  static updateQueue() {
+    return this.snapshot(config => config.updateQueue ?? [])
+  }
+
+  static archivedApps(): Promise<AppEntry[]> {
+    return this.snapshot(config => config.archivedApps ?? [])
+  }
+
+  static library(): Promise<AppEntry[]> {
+    return this.snapshot(config => [...config.apps, ...(config.archivedApps ?? [])])
   }
 
   static reminderConfig() {
@@ -442,6 +468,8 @@ function launcherSettings(settings: LauncherConfig['launcher']): LauncherSetting
   const fonts = resolveLauncherFonts(settings ?? {})
   return {
     ...(settings?.reminderOptions && { reminderOptions: settings.reminderOptions }),
+    ...(settings?.dailyCenter !== undefined && { dailyCenter: settings.dailyCenter }),
+    ...(settings?.dynamicHome !== undefined && { dynamicHome: settings.dynamicHome }),
     iconFile: settings?.iconFile ?? null,
     fontFamily: normalizeLauncherFontFamily(settings?.fontFamily),
     fontFamilyEn: fonts.en,

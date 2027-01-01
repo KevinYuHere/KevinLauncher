@@ -120,6 +120,23 @@ describe('semantic appearance protocol', () => {
     const dark = {getPropertyValue:() => '#ffffff'} as unknown as CSSStyleDeclaration
     expect(resolvePackPalette(pack,dark,false,false).properties['--on-brand']).toBe('#10131a')
   })
+
+  it('reads all RGB channels and carries the selected brand through the full palette', () => {
+    const pack = compile({'tokens.json': {
+      light:{brand:'#19675D', 'chrome-fg':'#183531'},
+      dark:{brand:'#93DAC8', 'chrome-fg':'#E9FAF3'}
+    }})
+    const native = {getPropertyValue:(key:string) => key === '--fg' ? '#00FFFF' : 'rgb(83 12 37)'} as CSSStyleDeclaration
+    const {properties} = resolvePackPalette(pack,native,false,false)
+    expect(properties).toMatchObject({
+      '--chrome-fg':'#183531', '--brand':'#93DAC8', '--on-brand':'#10131a',
+      '--brand-line':'rgba(147, 218, 200, 0.500)', '--brand-dim':'rgba(147, 218, 200, 0.180)'
+    })
+    const manual = resolvePackPalette(pack,native,true,false,{},'#553366')
+    expect(manual.colors.brand).toBe('#553366')
+    for (const name of ['--brand','--brand-line','--brand-dim','--brand-hover','--on-brand'])
+      expect(manual.properties[name]).toBeUndefined()
+  })
   it('compiles unrestricted semantic targets, independent effects and rejects an older manifest', () => {
     const pack = compile()
     expect(Object.keys(pack.areas)).toHaveLength(72)

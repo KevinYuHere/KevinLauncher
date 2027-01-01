@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "minLauncherVersion": "3.1.4-beta.2",
+  "id": "official.qinglan",
+  "version": "1.0.0",
+  "name": "青岚",
+  "description": "山色入窗，月落水面。青绿与浅金点染壁纸下沿，可选远山、薄雾或留白。另有澄潭玻璃、流萤与点水涟漪，可单独搭配。",
+  "author": "KevinLauncher",
+  "license": "MIT",
+  "preview": "assets/landscape.svg",
+  "works": ["theme", "materials", "ambience", "click"],
+  "capabilities": ["areas", "materials", "ambience", "effects", "parameters"]
+}

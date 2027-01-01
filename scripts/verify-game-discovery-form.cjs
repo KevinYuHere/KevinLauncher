@@ -11,14 +11,11 @@ app.setPath('userData', temp)
 app.disableHardwareAcceleration()
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const addons = [{ id:'petitplanet', name:'星布谷地' }, { id:'genshin', name:'原神' }, { id:'nte', name:'异环' }]
-const bundle = { choice:{global:null,areas:{},disabled:[],scopes:{},params:{}}, packs:[],safe:false,quarantined:[],warnings:[] }
 const fixtures = {
+  ...require('./fixtures/renderer-defaults.cjs')(),
   'apps:list':[], 'addons:list':addons, 'ui:getPrefs':{}, 'runtime:list':[], 'linked:list':[], 'playtime:totals':{},
-  'fonts:list':[], 'app:version':'3.1.0', 'app:ready':null, 'app:upgradeFeatures':null, 'upgrade:migrationStatus':null,
-  'themes:list':bundle, 'modules:data':{disabledPacks:[],instances:{}}, 'wallpaper:desktop':null,
-  'launcher:getSettings':{themeAreas:{},themeLocks:{}}, 'window:isMaximized':false, 'window:activity':true,
-  'dataDir:get':{}, 'housekeeping:usage':{}, 'update:status':{phase:'idle'},
-  'appUpdate:status':{}, 'appUpdate:state':{phase:'idle'}, 'appUpdate:hostNeeded':false
+  'fonts:list':[], 'app:version':'3.1.0', 'launcher:getSettings':{themeAreas:{},themeLocks:{}},
+  'dataDir:get':{}, 'housekeeping:usage':{}, 'update:status':{phase:'idle'}
 }
 const scans = []
 const cancelled = []

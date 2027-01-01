@@ -38,11 +38,15 @@ vi.mock('../src/main/ipc/context', () => ({
   }
 }))
 vi.mock('../src/main/services/appStore', () => ({
-  AppStore: { load: mocks.load },
-  requireApp: (config: { apps: { id: string }[] }, id: string) => {
-    const entry = config.apps.find((entry) => entry.id === id)
-    if (!entry) throw new Error('应用不存在')
-    return entry
+  AppStore: {
+    findApp: async (id: string) => (await mocks.load()).apps.find((a: {id: string}) => a.id === id),
+    gameBinding: async (id: string, includeArchive: boolean) => {
+      const config = await mocks.load()
+      const apps: {id: string}[] = includeArchive ? [...config.apps, ...config.archivedApps ?? []] : config.apps
+      const entry = apps.find(a => a.id === id)
+      if (!entry) throw new Error('应用不存在')
+      return entry
+    }
   }
 }))
 vi.mock('../src/main/gacha/gachaFiles', () => ({ readGachaArchive: mocks.readArchive }))

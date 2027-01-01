@@ -7,6 +7,7 @@ import { tmpdir } from 'os'
 import { componentSteps, downloadPackages, estimatePackageTransfer, verifyUpdatedPackages } from '../src/main/update/hoyoPackages'
 import { gameWorkKey, temporaryGameFile } from '../src/main/update/hoyoTemp'
 import { hoyoPortBudget } from '../src/main/update/hoyoNetwork'
+import * as hash from '../src/main/services/hash'
 
 vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => process.cwd() } }))
 vi.mock('../src/main/services/logger', () => ({ log: vi.fn() }))
@@ -125,7 +126,7 @@ afterEach(async () => {
 })
 
 describe('FILE archive reuse', () => {
-  it('reuses a validated complete archive and reports no network bytes', async () => {
+  it('credits an existing archive without a network request', async () => {
     const dir = await makeGame()
     const content = Buffer.from('complete archive payload')
     const server = await startServer(new Map([['/game.zip', content]]))
@@ -138,7 +139,7 @@ describe('FILE archive reuse', () => {
     await downloadPackages(dir, [file], new AbortController().signal, (done, total) => progress.push([done, total]), work)
 
     expect(server.requests).toEqual([])
-    expect(progress.at(-1)).toEqual([0, 0])
+    expect(progress.at(-1)).toEqual([content.length, content.length])
     expect(await fs.readFile(join(dir, 'game.zip'))).toEqual(content)
     await expect(fs.stat(join(dir, '.kevin-launcher-update'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
@@ -170,21 +171,49 @@ describe('FILE archive reuse', () => {
     }
   })
 
-  it('does not trust a same-size corrupt archive and downloads a replacement', async () => {
+  it('hashes an intact completed temporary archive once before publishing it', async () => {
     const dir = await makeGame()
-    const content = Buffer.from('fresh archive payload')
+    const content = Buffer.from('previously completed')
     const server = await startServer(new Map([['/game.zip', content]]))
     const file = packageFile(server, 'game.zip', content)
-    const work = gameWorkKey('starrail', '1.0', '2.0', 'update')
-    await fs.writeFile(join(dir, 'game.zip'), Buffer.alloc(content.length, 1))
+    const path = join(dir, 'game.zip.tmp')
+    await fs.writeFile(path, content)
+    const read = vi.spyOn(hash, 'md5File')
+    try {
+      await downloadPackages(dir, [file], new AbortController().signal, () => {},
+        gameWorkKey('starrail', '1.0', '2.0', 'update'))
+      expect(read.mock.calls.filter(([file]) => file === path)).toHaveLength(1)
+      expect(server.requests).toEqual([])
+      expect(await fs.readFile(join(dir, 'game.zip'))).toEqual(content)
+    } finally { read.mockRestore() }
+  })
 
-    expect(await estimatePackageTransfer(dir, [file], work)).toBe(content.length)
+  it.each(['preDownload', 'update'])('skips all existing game and voice packages by name in %s', async operation => {
+    const dir = await makeGame()
+    const content = Buffer.from('fresh archive payload')
+    const existing = new Map([
+      ['game.001', Buffer.alloc(content.length, 1)], ['game.002', Buffer.from('short')],
+      ['game.003', Buffer.concat([content, content])], ['audio.zip', Buffer.alloc(0)]
+    ])
+    const server = await startServer(new Map())
+    const files = [...existing.keys()].map(name => ({
+      ...packageFile(server, name, content), language: name === 'audio.zip' ? 'zh-cn' : undefined
+    }))
+    const work = gameWorkKey('starrail', '1.0', '2.0', operation)
+    for (const [name, bytes] of existing) await fs.writeFile(join(dir, name), bytes)
+    await fs.writeFile(join(dir, 'game.001.tmp'), content)
+    const read = vi.spyOn(hash, 'md5File')
     const progress: [number, number][] = []
-    await downloadPackages(dir, [file], new AbortController().signal, (done, total) => progress.push([done, total]), work)
-
-    expect(server.requests).toEqual([{ path: '/game.zip', range: undefined }])
-    expect(progress.at(-1)).toEqual([content.length, content.length])
-    expect(await fs.readFile(join(dir, 'game.zip'))).toEqual(content)
+    try {
+      expect(await estimatePackageTransfer(dir, files, work)).toBe(0)
+      await downloadPackages(dir, files, new AbortController().signal, (done, total) => progress.push([done, total]), work)
+      expect(read).not.toHaveBeenCalled()
+    } finally { read.mockRestore() }
+    expect(server.requests).toEqual([])
+    const total = content.length * files.length
+    expect(progress.at(-1)).toEqual([total, total])
+    for (const [name, bytes] of existing) expect(await fs.readFile(join(dir, name))).toEqual(bytes)
+    expect(await fs.readFile(join(dir, 'game.001.tmp'))).toEqual(content)
   })
 
   it('resumes this work’s old private breakpoint without creating a sidecar', async () => {
@@ -201,24 +230,36 @@ describe('FILE archive reuse', () => {
     await downloadPackages(dir, [file], new AbortController().signal, (done, total) => progress.push([done, total]), work)
 
     expect(server.requests).toEqual([{ path: '/game.zip', range: 'bytes=7-' }])
-    expect(progress.at(-1)).toEqual([content.length - 7, content.length - 7])
+    expect(progress).toContainEqual([7, content.length])
+    expect(progress.at(-1)).toEqual([content.length, content.length])
     expect(await fs.readFile(join(dir, 'game.zip'))).toEqual(content)
     await expect(fs.stat(temporary)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(fs.stat(join(dir, '.kevin-launcher-update', work, 'identities')))
       .rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it.each([
-    ['oversized', (content: Buffer) => Buffer.concat([content, Buffer.from('extra')])],
-    ['full-length corrupt', (content: Buffer) => Buffer.alloc(content.length, 2)]
-  ])('discards an invalid %s shared staging file instead of counting it', async (_label, corrupt) => {
+  it.each(['adjacent', 'shared'])('trims an oversized %s temporary package and verifies its prefix', async kind => {
+    const dir = await makeGame()
+    const content = Buffer.from('complete prefix')
+    const server = await startServer(new Map())
+    const file = packageFile(server, 'game.zip', content)
+    const work = gameWorkKey('starrail', '1.0', '2.0', 'update')
+    const temporary = kind === 'shared' ? sharedTemporary(dir, 'game.zip', content) : join(dir, 'game.zip.tmp')
+    await writeTemporary(temporary, Buffer.concat([content, Buffer.from('extra')]))
+    await downloadPackages(dir, [file], new AbortController().signal, () => {}, work)
+    expect(server.requests).toEqual([])
+    expect(await fs.readFile(join(dir, file.name))).toEqual(content)
+    await expect(fs.stat(temporary)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it.each(['adjacent', 'shared'])('rejects a full-length corrupt %s temporary archive and retries', async kind => {
     const dir = await makeGame()
     const content = Buffer.from('archive bytes to refetch')
     const server = await startServer(new Map([['/game.zip', content]]))
     const file = packageFile(server, 'game.zip', content)
     const work = gameWorkKey('starrail', '1.0', '2.0', 'update')
-    const temporary = sharedTemporary(dir, 'game.zip', content)
-    await writeTemporary(temporary, corrupt(content))
+    const temporary = kind === 'shared' ? sharedTemporary(dir, 'game.zip', content) : join(dir, 'game.zip.tmp')
+    await writeTemporary(temporary, Buffer.alloc(content.length, 2))
 
     expect(await estimatePackageTransfer(dir, [file], work)).toBe(content.length)
     await downloadPackages(dir, [file], new AbortController().signal, () => {}, work)
@@ -255,7 +296,8 @@ describe('FILE archive reuse', () => {
     await downloadPackages(dir, [file], new AbortController().signal, (done, total) => progress.push([done, total]), updateWork)
 
     expect(server.requests.at(-1)?.range).toBe(`bytes=${partial}-`)
-    expect(progress.at(-1)).toEqual([content.length - partial, content.length - partial])
+    expect(progress).toContainEqual([partial, content.length])
+    expect(progress.at(-1)).toEqual([content.length, content.length])
     expect(await fs.readFile(join(dir, 'game.zip'))).toEqual(content)
     await expect(fs.stat(temporary)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await fs.readdir(dir)).toContain('game.zip')
@@ -416,24 +458,25 @@ describe('FILE archive reuse', () => {
     expect(await fs.readFile(shared)).toEqual(content)
   })
 
-  it('downloads optional components privately and ignores public staging', async () => {
+  it.each([0, 5])('resumes components at byte %i of the named archive and ignores shared staging', async start => {
     const dir = await makeGame()
     const content = Buffer.from('wpf package bytes')
     const server = await startServer(new Map([['/wpf.zip', content]]))
-    const work = gameWorkKey('starrail', '1.0', '2.0', 'update')
     const shared = sharedTemporary(dir, 'wpf.zip', content)
+    if (start) await fs.writeFile(join(dir, 'wpf.zip'), content.subarray(0, start))
     await writeTemporary(shared, content)
     const wpf = { ...packageFile(server, 'wpf.zip', content), version: '7' }
     const ini = new Map<string, string>()
 
-    const steps = componentSteps(dir, ini, { wpf, sdk: null, plugins: [], deprecated: [] }, work)
+    const steps = componentSteps(dir, ini, { wpf, sdk: null, plugins: [], deprecated: [] })
     expect(steps).toHaveLength(1)
     await steps[0]({ signal: new AbortController().signal, progress: () => {}, phase: () => {} })
 
-    expect(server.requests).toEqual([{ path: '/wpf.zip', range: undefined }])
+    expect(server.requests).toEqual([{ path: '/wpf.zip', range: start ? `bytes=${start}-` : undefined }])
+    await expect(fs.stat(join(dir, 'wpf.zip'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(ini.get('wpf_version')).toBe('7')
     expect(await fs.readFile(shared)).toEqual(content)
-    expect(componentSteps(dir, new Map(), { wpf: null, sdk: null, plugins: [], deprecated: [] }, work)).toEqual([])
+    expect(componentSteps(dir, new Map(), { wpf: null, sdk: null, plugins: [], deprecated: [] })).toEqual([])
   })
 
   it('accepts an optional cancellation signal for estimates', async () => {

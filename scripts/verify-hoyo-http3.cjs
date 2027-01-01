@@ -109,7 +109,7 @@ async function verifyElectron() {
     assert.ok(workerFile)
     await runWorker(path.join(buildDir, workerFile), {
       dir, userData: root, gameId: 'fixture', launcherVersion: '2.0.5-beta.2',
-      plan: { kind: 'chunk', build, mainBuild: build }, version: '1.0', predownload: false, blacklist: [], hpatchz: ''
+      plan: { kind: 'chunk', build, mainBuild: build }, version: '1.0', predownload: false, blacklist: [], patchReader: ''
     }, file => api.createHoYoDownloadWorker(file, { hoyoPortBudget: api.hoyoPortBudget }))
     assert.deepEqual(fs.readFileSync(path.join(dir, name)), payload)
     const observed = log()

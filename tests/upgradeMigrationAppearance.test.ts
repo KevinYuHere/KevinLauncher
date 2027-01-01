@@ -36,6 +36,9 @@ vi.mock('../theme-sdk/official.classics.kltheme?asset', () => ({
 vi.mock('../theme-sdk/official.kevinhud.kltheme?asset', () => ({
   default: resolve('theme-sdk/official.kevinhud.kltheme')
 }))
+vi.mock('../theme-sdk/official.qinglan.kltheme?asset', () => ({
+  default: resolve('theme-sdk/official.qinglan.kltheme')
+}))
 
 let root: string
 

@@ -1,7 +1,19 @@
 import { dataErrorDetails } from '@shared/dataErrors'
 import type { AddonId } from '@shared/types'
 
-/** Human-readable add-on names for gacha/archive labels. */
+/** Date and time for the current local offset. */
+export function localTime(ms: number): string {
+  const date = new Date(ms)
+  return new Date(ms - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' ')
+}
+
+/** Reject rollover dates and nonexistent local times (including daylight-saving gaps). */
+export function parseLocalTime(value: string): number {
+  const input = value.trim()
+  const time = Date.parse(input.replace(' ', 'T'))
+  return Number.isFinite(time) && localTime(time) === input ? time : NaN
+}
+
 const GAME_NAMES: Record<AddonId, string> = {
   genshin: '原神',
   starrail: '崩坏：星穹铁道',
@@ -55,6 +67,46 @@ export function rankClass(rank: number, topRank: number): string {
   if (rank >= topRank) return 'rank-top'
   if (rank === topRank - 1) return 'rank-second'
   return 'rank-third'
+}
+
+/** Keep units separate for large totals while sharing the rounding rule. */
+export function playTimeParts(seconds: number): [string, string] {
+  if (seconds >= 3600) return [(seconds / 3600).toFixed(1), '小时']
+  return [String(seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : 0), '分钟']
+}
+
+export function formatPlayTime(seconds: number): string {
+  return playTimeParts(seconds).join(' ')
+}
+
+/** Round the graph's upper bound upwards in four equal steps. A CDF uses
+ * 0–100% even for a pool with a nonzero probability of never succeeding. */
+export function probabilityScale(peak: number): number {
+  if (peak <= 0 || peak >= 1) return 1
+  const base = 10 ** Math.floor(Math.log10(peak / 4))
+  return Math.min(1, Math.ceil(peak / (4 * base)) * base * 4)
+}
+
+/** Keep the actual last pull on the axis. Prefer round intermediate ticks,
+ * dropping the last one if it would crowd the endpoint. */
+export function drawAxisTicks(last: number, intervals: number): number[] {
+  if (last === 0) return [0]
+  const target = last / intervals
+  const unit = 10 ** Math.max(0, Math.floor(Math.log10(target)))
+  const step = [1, 2, 2.5, 3, 4, 5, 6, 8, 10].map(n => n * unit)
+    .find(n => Number.isInteger(n) && n >= target * .82)!
+  const ticks = [0]
+  for (let pull = step; pull <= last - target * .72; pull += step) ticks.push(pull)
+  ticks.push(last)
+  return ticks
+}
+
+/** The gallery is sorted and filtered by local modification time. */
+export function formatPhotoTime(mtimeMs: number): string {
+  const date = new Date(mtimeMs)
+  if (!Number.isFinite(date.getTime())) return '时间未知'
+  const pair = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}/${pair(date.getMonth() + 1)}/${pair(date.getDate())} ${pair(date.getHours())}:${pair(date.getMinutes())}`
 }
 
 /** Byte size with an automatically chosen unit (B / KB / MB / GB / TB). */

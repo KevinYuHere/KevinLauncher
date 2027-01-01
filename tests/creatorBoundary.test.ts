@@ -12,7 +12,7 @@ import { dispatchModuleEvent, registerThemeModulesIpc } from '../src/main/ipc/th
 import { moduleHost } from '../src/main/services/moduleHost'
 import { appWorkParamsFor, boundThemeValues } from '../src/shared/themeParameters'
 import { EMPTY_THEME_CHOICE, themeParameterKey, type ThemeRegistrySnapshot } from '../src/shared/themePack'
-import { extensionEnabled, isOfficialPack, OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD, OFFICIAL_SIGNAL_DECK } from '../src/shared/officialExtensions'
+import { extensionEnabled, isOfficialPack, OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD, OFFICIAL_QINGLAN, OFFICIAL_SIGNAL_DECK } from '../src/shared/officialExtensions'
 import type { ModuleData } from '../src/shared/themeModules'
 import type { IpcMainInvokeEvent } from 'electron'
 
@@ -39,6 +39,7 @@ vi.mock('../src/main/services/powershell', async importOriginal => ({
 vi.mock('../theme-sdk/creators.signal-deck.kltheme?asset', () => ({default: resolve('theme-sdk/creators.signal-deck.kltheme')}))
 vi.mock('../theme-sdk/official.classics.kltheme?asset', () => ({default: resolve('theme-sdk/official.classics.kltheme')}))
 vi.mock('../theme-sdk/official.kevinhud.kltheme?asset', () => ({default: resolve('theme-sdk/official.kevinhud.kltheme')}))
+vi.mock('../theme-sdk/official.qinglan.kltheme?asset', () => ({default: resolve('theme-sdk/official.qinglan.kltheme')}))
 vi.mock('../theme-sdk/KevinLauncher-Theme-SDK.zip?asset', () => ({default: resolve('theme-sdk/KevinLauncher-Theme-SDK.zip')}))
 
 const owner = 'local.counter', second = 'local.notes'
@@ -254,7 +255,7 @@ describe('creator package admission', () => {
     expect((await AppStore.load()).apps[1].themeWorkParams).toEqual({[click]:0,[hold]:false})
   })
   it('admits the shipped extensions from the versioned payload and rejects impersonation and removal', async () => {
-    const main = event('app'), ids = [OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD, OFFICIAL_SIGNAL_DECK]
+    const main = event('app'), ids = [OFFICIAL_CLASSICS, OFFICIAL_KEVIN_HUD, OFFICIAL_SIGNAL_DECK, OFFICIAL_QINGLAN]
     const library = await invoke(main, 'themes:list') as ThemeRegistrySnapshot
     expect(library.warnings).toEqual([])
     expect(library.packs.filter(isOfficialPack).map(p => p.manifest.id)).toEqual(ids)

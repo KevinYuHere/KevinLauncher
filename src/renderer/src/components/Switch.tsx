@@ -67,7 +67,7 @@ export default function Switch({
     if (disabled) return
     if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault()
-      onChange(!checked)
+      if (!event.repeat) onChange(!checked)
     }
   }
 
@@ -97,7 +97,11 @@ export default function Switch({
         {/* transform (position + jelly pop) is driven by useJelly. */}
         <span ref={knobRef} className="switch-knob" />
       </span>
-      {label != null && <span id={labelId}>{label}</span>}
+      {label != null && (
+        <span id={labelId} className="switch-label" onClick={disabled ? undefined : () => onChange(!checked)}>
+          {label}
+        </span>
+      )}
     </span>
   )
 }

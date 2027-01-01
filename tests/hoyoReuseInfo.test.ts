@@ -200,13 +200,20 @@ describe('miHoYo local-reuse update information', () => {
 
   it('computes formal and pre-download remaining bytes only on a detailed check', async () => {
     stubChunk('starrail')
-    estimates.chunk.mockImplementation(async (...args: unknown[]) => args[4] === true ? 5678 : 1234)
+    estimates.chunk.mockImplementation(async (...args: unknown[]) => {
+      const report = args[6] as (bytes: number) => void
+      report(3000)
+      report(args[4] ? 7000 : 2000)
+      return args[4] === true ? 5678 : 1234
+    })
     const info = await getHoYoUpdateInfo('starrail', gameDir, { detail: true })
     expect(info).toMatchObject({
       mainSizeBytes: 9000,
       preDownloadSizeBytes: 10000,
       mainRemainingBytes: 1234,
       preDownloadRemainingBytes: 5678,
+      mainFootprint: { format: 'CHUNK', transfer: 1234, outputs: 5000 },
+      preDownloadFootprint: { format: 'CHUNK', transfer: 5678, outputs: 10000 },
       localReuseChecked: true
     })
     expect(estimates.chunk).toHaveBeenCalledTimes(2)
@@ -216,7 +223,8 @@ describe('miHoYo local-reuse update information', () => {
       gameDir,
       [],
       false,
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      expect.any(Function)
     ])
     expect(estimates.chunk.mock.calls[1]).toMatchObject([
       expect.objectContaining({ tag: '3.0' }),
@@ -224,7 +232,8 @@ describe('miHoYo local-reuse update information', () => {
       gameDir,
       [],
       true,
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      expect.any(Function)
     ])
   })
 

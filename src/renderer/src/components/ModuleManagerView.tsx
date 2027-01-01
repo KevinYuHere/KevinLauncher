@@ -131,6 +131,7 @@ function LinkedPanel({
         <>
           <Row name="默认关联启动" desc="点击主页关联启动按钮时默认启动的项">
             <Select
+              ariaLabel="默认关联启动"
               value={defaultId ?? ''}
               options={items.map((l) => ({ value: l.id, label: l.name }))}
               onChange={(value) => apply(others, value)}
@@ -285,6 +286,7 @@ export default function ModuleManagerView({
                     {module.id === 'info' && (
                       <Row name="模块文字" desc="信息卡片中显示的名称；留空则使用绑定的游戏模块名">
                         <InlineEdit
+                          ariaLabel="模块文字"
                           value={entry.moduleLabel ?? ''}
                           placeholder="例如：原神"
                           onCommit={(v) => onSetModuleLabel(v.trim() ? v.trim() : null)}

@@ -33,6 +33,15 @@ describe('Collapse headers', () => {
     }
   })
 
+  it('only builds a deferred editor on demand while ordinary children stay mounted', () => {
+    const render = (open: boolean): string => renderToStaticMarkup(createElement(Collapse, {
+      open, header: header('工具箱'), children: () => content('已选择的应用')
+    }))
+    expect(render(false)).toContain('工具箱')
+    expect(render(false)).not.toContain('已选择的应用')
+    expect(render(true)).toContain('已选择的应用')
+  })
+
   it('renders nested triggers with their own sticky offset slot', () => {
     const inner = createElement(Collapse, {
       open: true,
@@ -64,9 +73,16 @@ describe('Collapse sticky CSS chain', () => {
 
     expect(headerRule).toContain('position: sticky')
     expect(headerRule).toContain('top: var(--collapse-sticky-top, 0px)')
+    expect(headerRule).toContain('container: drawer-title / scroll-state')
+    expect(css).toContain('@container drawer-title scroll-state(stuck: top)')
     expect(revealRule).toContain('grid-template-rows: 0fr')
+    expect(revealRule).toContain('grid-template-columns: minmax(0, 1fr)')
+    expect(innerRule).toContain('min-width: 0')
     expect(innerRule).toContain('overflow: clip')
     expect(settingsRule).toContain('overflow: clip')
+    expect(headerRule).toContain('z-index: 3')
+    expect(innerRule).toContain('position: relative')
+    expect(innerRule).toContain('z-index: 0')
   })
 
   it('keeps the closed reveal free of intrinsic box-model height', () => {

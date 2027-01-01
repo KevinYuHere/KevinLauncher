@@ -65,10 +65,14 @@
   .theme-param-surface,
   .depth-settings,
   .wl-thumb,
+  .method-card,
+  .method-index,
+  .ll-apps img,
   .kh-copy .collapse-head,
   .kh-copy-head,
   .kh-copy-body,
   .cutout-area,
+  .crop-stage,
   .cutout-status,
   .settings-color-panel,
   .color-editor .react-colorful,
@@ -167,6 +171,7 @@
     linear-gradient(90deg, color-mix(in oklch, var(--hk-core) 28%, transparent) 0%, color-mix(in oklch, var(--hk-core) 10%, transparent) 30%, transparent 66%) !important;
   box-shadow:
     inset 2px 0 0 var(--hk-bar, var(--hk-core)),
+    var(--field-shade, inset 0 0 transparent),
     inset 10px 0 18px -12px var(--hk-core) !important;
 }
 
@@ -203,16 +208,19 @@
     [data-kl-area='segmented'],
     [data-kl-area='tabs']
   ):not(.home *):not(.games-wrap *):focus-visible {
-  outline: 2px solid var(--hk-glow) !important;
-  outline-offset: 2px !important;
+  --focus-source: var(--hk-glow);
+  outline: 2px solid var(--focus-ink, var(--hk-glow)) !important;
+  outline-offset: var(--focus-gap, 2px) !important;
   /* Replace the stock focus ring/box-shadow with the same left light. */
   box-shadow:
     inset 2px 0 0 var(--hk-bar, var(--hk-core)),
+    var(--field-shade, inset 0 0 transparent),
     inset 10px 0 18px -12px var(--hk-core) !important;
 }
 [data-kl-optical][data-kl-area='dropdowns'] .select-option:focus-visible {
-  outline: 2px solid var(--hk-glow) !important;
-  outline-offset: 2px !important;
+  --focus-source: var(--hk-glow);
+  outline: 2px solid var(--focus-ink, var(--hk-glow)) !important;
+  outline-offset: var(--focus-gap, 2px) !important;
 }
 
 /* Flat, minimal panel treatment: a single 1px theme edge, never a bevel or a

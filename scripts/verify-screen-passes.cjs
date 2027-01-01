@@ -23,12 +23,12 @@ async function main() {
   pack.launchTransition={runtime:'screen-pass',screenPass:'sobel',sweepMs:950}
   const choice={global:null,areas:{},scopes:{},materials:null,ambience:null,click:null,hold:null,pageTransition:null,
     launchTransition:null,disabled:[],params:{},snow:{},independentEffects:true}
-  const fixtures={'modules:data':{version:1,instances:{},disabledPacks:[],enabledPacks:[]},'addons:list':[],'apps:list':[entry],
+  const fixtures={...require('./fixtures/renderer-defaults.cjs')(),
+    'modules:data':{version:1,instances:{},disabledPacks:[],enabledPacks:[]},'addons:list':[],'apps:list':[entry],
     'ui:getPrefs':{},'runtime:list':[],'linked:list':[],'playtime:totals':{},'launcher:getSettings':{themeAreas:{},themeLocks:{}},
-    'themes:list':{packs:[pack],choice,warnings:[],safe:false},'fonts:list':[],'app:version':'3.1.0-beta.3','app:ready':null,
-    'app:upgradeFeatures':null,'wallpaper:desktop':null,'dataDir:get':{},'housekeeping:usage':{},'kevinHud:updateLive':null,
-    'upgrade:migrationStatus':null,'appUpdate:hostNeeded':false,'appUpdate:status':{},'appUpdate:state':{},
-    'update:status':{phase:'idle'},'window:isMaximized':false,'window:activity':true}
+    'themes:list':{packs:[pack],choice,warnings:[],safe:false},'fonts:list':[],'app:version':'3.1.0-beta.3',
+    'dataDir:get':{},'housekeeping:usage':{},'kevinHud:updateLive':null,
+    'update:status':{phase:'idle'}}
   for(const [channel,value] of Object.entries(fixtures)) ipcMain.handle(channel,()=>value)
   const win=new BrowserWindow({width:800,height:520,frame:false,show:false,focusable:false,skipTaskbar:true,
     webPreferences:{preload:path.join(out,'preload/index.js'),sandbox:true,offscreen:true,backgroundThrottling:false}})

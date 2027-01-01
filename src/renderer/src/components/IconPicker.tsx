@@ -29,7 +29,7 @@ export default function IconPicker({
   return (
     <div className={`launcher-brand${small ? ' icon-picker-sm' : ''}`}>
       <button
-        className={`launcher-icon${src ? ' has-image' : ' empty'}`}
+        className={`launcher-icon${src ? ' has-image' : ' is-placeholder'}`}
         onClick={onPick}
         title={src ? '更换图标' : '选择图标'}
         aria-label={src ? `更换${label}` : `选择${label}`}

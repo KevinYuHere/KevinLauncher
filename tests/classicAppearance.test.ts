@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { unzipSync } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { compileTheme } from '../src/main/services/themePackage'
 import { normalizeLauncherConfig } from '../src/main/services/configValidation'
@@ -9,9 +10,8 @@ import { OFFICIAL_CLASSICS } from '../src/shared/officialExtensions'
 import { EMPTY_THEME_CHOICE, offersThemeWork, type ThemeRegistrySnapshot } from '../src/shared/themePack'
 import { DEFAULT_GLASS_APPEARANCE, MATERIAL_DEFAULTS } from '../src/shared/types'
 
-const packagePath = join(process.cwd(), 'theme-sdk', OFFICIAL_CLASSICS)
-const files = new Map(['manifest.json', 'areas/classics.css', 'areas/classics.json'].map(name =>
-  [name, readFileSync(join(packagePath, name))]))
+const archive = unzipSync(readFileSync(join(process.cwd(), 'theme-sdk', OFFICIAL_CLASSICS + '.kltheme')))
+const files = new Map(Object.entries(archive).map(([name, value]) => [name, Buffer.from(value)]))
 const classic = {...compileTheme(files, '3.0.0'), source:'bundled' as const}
 const selected = validateChoice({ ...EMPTY_THEME_CHOICE,
   global:'mitia', click:'starsnow', launchTransition:'gravity', materials:OFFICIAL_CLASSICS+'/astral'
@@ -21,6 +21,8 @@ const disabled = {...enabled, choice:applyThemeChoiceEdit(selected,{enable:{id:O
 
 describe('classic package contributions', () => {
   it('loads two themes and their styles, two materials, three launch works and two independent interactions', () => {
+    expect(classic.warnings).toEqual([])
+    expect(classic.svg[classic.manifest.preview!]).toContain('viewBox="0 0 720 240"')
     const catalog = classicCatalog(enabled)!
     expect(catalog.themes.map(t => t.id)).toEqual(['starsnow','mitia'])
     expect(catalog.stylesheet).toContain("[data-special-transition='mitia']")
@@ -71,7 +73,7 @@ describe('classic package contributions', () => {
   })
   it('offers only the public works in a manifest while preserving private material and ambience recipes', () => {
     const pack = compileTheme(new Map([
-      ['manifest.json', Buffer.from(JSON.stringify({...classic.manifest,id:'test.crystal',capabilities:['materials','ambience','effects','transitions'],works:['theme','click','launchTransition']}))],
+      ['manifest.json', Buffer.from(JSON.stringify({...classic.manifest,preview:undefined,id:'test.crystal',capabilities:['materials','ambience','effects','transitions'],works:['theme','click','launchTransition']}))],
       ['materials/ice.json', Buffer.from('{"name":"Ice"}')], ['ambience/snow.json',Buffer.from('{"kind":"snow"}')],
       ['effects/hold.json',Buffer.from('{"kind":"spark"}')], ['effects/launchTransition.json',Buffer.from('{"template":"bloom"}')]
     ]), '3.0.0')

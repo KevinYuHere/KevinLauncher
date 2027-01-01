@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { assertCiRun, assertLocalReleaseBlockers, isMainRecoveryEvent, isReleaseSourceEvent } from '../scripts/release-source.mjs'
 import { betaPackageMetadata, copyBetaBuildInputs, moveArtifact } from '../scripts/package-test.mjs'
+import { shippedThemePacks } from '../scripts/shipped-theme-packs.mjs'
 import { assertNoWallpaperHostInPayload, copyWallpaperHost } from '../scripts/verify-wallpaper-host.mjs'
 import { ensureWallpaperModelAssets } from '../scripts/prepare-wallpaper-models.mjs'
 import wallpaperAssets from '../src/shared/wallpaperModelAssets.json'
@@ -22,6 +23,13 @@ async function temp(): Promise<string> {
 
 afterEach(async () => {
   await Promise.all(temps.splice(0).map(path => fs.rm(path, { recursive: true, force: true })))
+})
+
+test('checks the official artwork carried by each immutable build', () => {
+  const earlier = ['official.classics', 'official.kevinhud', 'creators.signal-deck']
+  for (const version of ['3.1.6','3.1.7-beta.5','3.1.7-beta.10']) expect(shippedThemePacks(version)).toEqual(earlier)
+  for (const version of ['3.1.7-beta.11','3.1.7','3.2.0-beta.1'])
+    expect(shippedThemePacks(version)).toEqual([...earlier, 'official.qinglan'])
 })
 
 test('Beta changes only the version in separate package and lock manifests', () => {
@@ -100,7 +108,7 @@ test('Beta staging includes only the shipped packs and no retired Frostcrown arc
   const source = join(root, 'staged')
   await copyBetaBuildInputs(root, source)
   const names = await fs.readdir(join(source, 'theme-sdk'))
-  for (const id of ['official.classics', 'official.kevinhud', 'creators.signal-deck'])
+  for (const id of ['official.classics', 'official.kevinhud', 'creators.signal-deck', 'official.qinglan'])
     expect(names).toContain(id + '.kltheme')
   expect(names).not.toContain('official.frostcrown.kltheme')
   expect(names).not.toContain('official.frostcrown')

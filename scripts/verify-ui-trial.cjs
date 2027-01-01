@@ -56,6 +56,7 @@ async function verify() {
   const answers = {
     'themes:list':{packs:require('./fixtures/bundled-extensions.cjs')(),warnings:[],safe:false,choice:{global:null,areas:{},scopes:{},materials:'official.classics/astral',ambience:'off',click:'mitia',hold:'mitia',pageTransition:'starsnow',launchTransition:'gravity',disabled:[],params:{}}},
     'modules:data':{version:1,instances:{},disabledPacks:[],enabledPacks:[]},'addons:list':[], 'ui:getPrefs':{},'apps:list':apps,'runtime:list':[], 'linked:list':[],
+    'boot:discoveryStatus':{active:false,phase:'inactive'}, 'modules:context':undefined, 'upgrade:migrationStatus':null,
     'playtime:totals':{},'launcher:getSettings':settings,'fonts:list':[],'app:version':'trial','app:ready':null,
     // Hidden fixture: no visible main window, so the contract result is "no intro".
     'app:upgradeFeatures':null,
@@ -220,8 +221,8 @@ async function verify() {
     await click('应用外观')
     await run("document.querySelector('[aria-label=启动特效]').click()")
     await click(id === 'mitia' ? '星轨坍缩' : '星屑碎裂', '.select-option')
-    await until("!document.querySelector('button[aria-label=预览应用启动特效]').disabled",'ready launch preview')
-    await run("document.querySelector('button[aria-label=预览应用启动特效]').click()")
+    await until("!!document.querySelector('button[data-preview-effect]:enabled:not([aria-busy=true])')",'ready launch preview')
+    await run("document.querySelector('button[data-preview-effect]').click()")
     const launch = id === 'mitia' ? '.mitia-nova' : '.launch-burst'
     await until("!!document.querySelector("+JSON.stringify(launch)+")",'native launch preview '+id)
     await until("!document.querySelector("+JSON.stringify(launch)+")",'native preview completion '+id)

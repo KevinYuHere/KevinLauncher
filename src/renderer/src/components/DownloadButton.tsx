@@ -141,7 +141,12 @@ export default function DownloadButton({
         {active && <svg className="kl-progress" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
           <polygon points="1,20 8,5 24,1 78,2 92,7 99,20 90,35 73,39 18,38 6,31 1,20" pathLength="100"
             strokeDasharray={`${percent} 100`} /></svg>}
-        <span className="start-label">{label}</span>
+        <span className="start-label">
+          {!hasCircle && !launchThemed && tone === 'plain' && (
+            <span className="launch-play" aria-hidden="true"><Icon name="play" size={20} /></span>
+          )}
+          {label}
+        </span>
         {active && (ringTone === 'pre' || paused) && <small className="kl-download-percent">{percent}%</small>}
       </button>
       {launchThemed && (

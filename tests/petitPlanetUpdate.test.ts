@@ -361,6 +361,7 @@ describe('Petit Planet update information', () => {
     await expect(prepareHoYoJob(GAME, gameDir, 'preDownload', {
       worker: join(root, 'sophon-worker.js'),
       hpatchz: join(root, 'hpatchz.exe'),
+      patchReader: join(root, 'KevinPatch.exe'),
       userData: join(root, 'user-data'),
       launcherVersion: '3.0.0'
     }, signal)).rejects.toThrow(/官方尚未发布预下载版本/)

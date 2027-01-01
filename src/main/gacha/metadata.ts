@@ -58,7 +58,7 @@ export const MIHOYO: Record<MiHoYoGame, MiHoYoMeta> = {
       // These two character banners share one history query.
       { type: '400', name: '角色活动祈愿-2', displayOnly: true },
       { type: '302', name: '武器活动祈愿' },
-      { type: '500', name: '集录祈愿' }
+      { type: '500', name: '集录 / 溯光祈愿' }
     ],
     webCacheDirs: ['YuanShen_Data/webCaches', 'GenshinImpact_Data/webCaches'],
     urlPrefixes: [
@@ -211,7 +211,10 @@ export function poolGroup(game: GachaGame, gachaType: string, poolId?: string, u
     // board/arc (NTE) can never collapse into one counter.
     return `${gachaType}\u0000${pool}`
   }
-  if (game === 'genshin') return uigfType ?? (gachaType === '400' ? '301' : gachaType)
+  if (game === 'genshin') {
+    if (gachaType === '301' || gachaType === '400') return '301'
+    return uigfType ?? gachaType
+  }
   return gachaType
 }
 

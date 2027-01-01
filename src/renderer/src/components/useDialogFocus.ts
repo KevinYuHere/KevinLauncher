@@ -47,7 +47,7 @@ export function useDialogFocus(
       if (stack.at(-1) === modal && !modal.contains(event.target as Node)) focusFirst()
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (stack.at(-1) !== modal || event.defaultPrevented) return
+      if (stack.at(-1) !== modal || event.defaultPrevented || event.isComposing) return
       if (event.key === 'Escape' && escape.current) {
         event.preventDefault()
         escape.current()

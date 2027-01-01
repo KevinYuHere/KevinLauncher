@@ -15,7 +15,7 @@ import { cleanHoYoTempFiles } from './hoyoCleanup'
 import type { UpdateMode } from '@shared/types'
 
 export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMode, paths: {
-  worker: string; hpatchz: string; userData: string; launcherVersion: string
+  worker: string; hpatchz: string; patchReader: string; userData: string; launcherVersion: string
 }, signal: AbortSignal, activity: HoYoActivity = { phase() {}, progress() {} }): Promise<HoYoSteps> {
   const ini = await validateHoYoInstall(dir, game)
   const local = ini.get('game_version')!
@@ -61,7 +61,7 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
         const plan = await getSophonPlan(main, target, local, signal, audio, ignoreFields, warm, scenario)
         worker = new HoYoWorker(paths.worker)
         const setup: SophonSetup = { dir, gameId: GAME_IDS[game], userData: paths.userData, launcherVersion: paths.launcherVersion,
-          plan, version: local, predownload, hpatchz: paths.hpatchz, blacklist, work }
+          plan, version: local, predownload, patchReader: paths.patchReader, blacklist, work }
         await worker.run({ type: 'prepare', setup }, { signal, ...activity })
       }
       const [chunk, extra] = await Promise.allSettled([prepareChunks(), prepareExtra()])
@@ -76,7 +76,7 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
         await moveCachedResources(dir, config, ctx.signal)
         await worker!.run({ type: 'verify' }, ctx)
       })
-      if (extra.value) steps.push(...componentSteps(dir, ini, extra.value, work))
+      if (extra.value) steps.push(...componentSteps(dir, ini, extra.value))
     } else {
       const packages = await getHoYoPackages(game, local, signal)
       const target = predownload ? packages.preDownload : packages.main
@@ -112,7 +112,7 @@ export async function prepareHoYoJob(game: HoYoGame, dir: string, mode: UpdateMo
         await moveCachedResources(dir, config, ctx.signal)
         await verifyUpdatedPackages(dir, checkedFiles, ctx.signal, ctx.progress, work, ctx, concurrency.download, verification.progress)
       })
-      if (extra.value) steps.push(...componentSteps(dir, ini, extra.value, work))
+      if (extra.value) steps.push(...componentSteps(dir, ini, extra.value))
     }
     steps.push(async ctx => {
       ctx.phase('正在保存游戏版本…', 'checking', 1)

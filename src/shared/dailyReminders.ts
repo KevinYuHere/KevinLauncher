@@ -49,6 +49,33 @@ export interface ReminderSnapshot {
   }>
 }
 
+// Use local calendar dates even on days with fewer/more than 24 hours.
+function local(date: Date, minute: number, offset: number): number {
+  const result = new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset, 0, minute)
+  // A time in a spring-forward gap resolves to the first available minute.
+  if (result.getHours() * 60 + result.getMinutes() > minute) {
+    const before = new Date(result.getTime() - 60000)
+    while (before.getHours() * 60 + before.getMinutes() > minute) {
+      result.setTime(before.getTime())
+      before.setTime(before.getTime() - 60000)
+    }
+  }
+  return result.getTime()
+}
+
+export function reminderDay(now: number, rule: DailyReminder) {
+  const date = new Date(now)
+  const offset = now < local(date, rule.reset, 0) ? -1 : 0
+  const at = (minute: number, day = 0): number => local(date, minute, offset + day + Number(minute < rule.reset))
+  const start = at(rule.reset)
+  const end = at(rule.reset, 1)
+  const urgentAt = rule.urgent ? at(urgentMinute(rule)) : end
+  const due = at(rule.at)
+  const previous = at(rule.at, -1)
+  const minute = date.getHours() * 60 + date.getMinutes()
+  return { start, end, due, urgentAt, previous, previousStart: at(rule.reset, -1), minute }
+}
+
 export function reminderTime(minutes: number): string {
   return [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
 }

@@ -1,4 +1,5 @@
-import { BrowserWindow, ClipboardItem, clipboard, Menu, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, ClipboardItem, clipboard, Menu, nativeImage, shell } from 'electron'
+import { albumItems, mergeAlbum } from '../services/gameArchive'
 import { handleIpc } from './access'
 import { extname, isAbsolute } from 'path'
 import { AppStore, requireApp } from '../services/appStore'
@@ -42,32 +43,25 @@ async function copyImage(image: NativeImageType): Promise<void> {
 export function registerGalleryIpc(): void {
   handleIpc('gallery:list', async (_e, appId: string) => {
     if (typeof appId !== 'string') return []
-    const entry = await AppStore.findApp(appId)
+    const entry = await AppStore.findApp(appId) ?? (await AppStore.archivedApps()).find(a => a.id === appId)
+    const saved = entry?.savedPhotos?.length ? albumItems(app.getPath('userData'), entry) : []
+    const fallback = (error?: unknown) => {
+      rememberGalleryDirectory(appId, null)
+      rememberGalleryListing(appId, saved.map(photo => photo.path))
+      if (error && !saved.length) throw error
+      return saved
+    }
     const dir = entry?.screenshotDirectory
-    if (!dir || typeof dir !== 'string' || !isAbsolute(dir)) {
-      rememberGalleryDirectory(appId, null)
-      rememberGalleryListing(appId, [])
-      return []
-    }
-    let directory: string
+    if ((entry?.archivedAt && saved.length) || !dir || typeof dir !== 'string' || !isAbsolute(dir)) return fallback()
     try {
-      directory = await resolveScreenshotDirectory(dir)
-    } catch (error) {
-      // A previous listing must not stay readable when the configured root is
-      // no longer the same real directory the trust was established for.
-      rememberGalleryDirectory(appId, null)
-      rememberGalleryListing(appId, [])
-      throw error
-    }
-    rememberGalleryDirectory(appId, directory)
-    try {
-      const items = await collectGalleryImages(directory)
-      rememberGalleryListing(appId, items.map((item) => item.path))
+      const directory = await resolveScreenshotDirectory(dir)
+      const items = mergeAlbum(await collectGalleryImages(directory), saved)
+      rememberGalleryDirectory(appId, directory)
+      rememberGalleryListing(appId, items.map(item => item.path))
       return items
     } catch (error) {
-      // A failed refresh must not leave the previous directory's files readable.
-      rememberGalleryListing(appId, [])
-      throw error
+      // A failed refresh must revoke access to the old directory and its contents.
+      return fallback(error)
     }
   })
 

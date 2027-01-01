@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { type LaunchMethod } from '@shared/types'
 import { dataErrorDetails } from '@shared/dataErrors'
-import Sortable from './Sortable'
+import Sortable, { type SortableHandle } from './Sortable'
+import Icon from './Icon'
 import SortableGrip from './SortableGrip'
 import Select from './Select'
 import Switch from './Switch'
 import InlineEdit from './InlineEdit'
 import PathField from './PathField'
+import Row from './KevinHudRow'
 import { confirm } from './confirm'
 import { showToast } from './toast'
 
@@ -21,6 +23,32 @@ interface LaunchMethodsEditorProps {
    * `card` = a flatter layout tailored to the add-app dialog's card.
    */
   variant?: 'drawer' | 'card'
+}
+
+/** The same fields are used for an app method and a launcher-wide shortcut.
+ * The caller owns draft lifetime, ordering and persistence. */
+export function renderLaunchFields(method: LaunchMethod, patch: (changes: Partial<LaunchMethod>) => void): ReactElement {
+  const pick = async (field: 'targetPath' | 'workingDirectory'): Promise<void> => {
+    const path = field === 'targetPath' ? await window.api.pickExecutable() : await window.api.pickDirectory()
+    if (path) patch({ [field]: path })
+  }
+
+  return (
+    <>
+      <Row name="启动文件" desc="支持 exe、bat、cmd、ps1 和 lnk 文件">
+        <PathField value={method.targetPath} placeholder="点击选择文件" onPick={() => void pick('targetPath')} />
+      </Row>
+      <Row name="启动参数" desc="按需填写，含空格的参数请加引号">
+        <InlineEdit ariaLabel="启动参数" value={method.arguments} placeholder="无" onCommit={(value) => patch({ arguments: value })} />
+      </Row>
+      <Row name="工作目录" desc="留空时使用启动文件所在目录">
+        <PathField value={method.workingDirectory} placeholder="点击选择目录" onPick={() => void pick('workingDirectory')} />
+      </Row>
+      <Row name="管理员身份运行" desc="启动时请求管理员权限。仅在程序需要更改受保护的系统设置或文件时开启。">
+        <Switch checked={method.runAsAdmin} label="管理员" onChange={(value) => patch({ runAsAdmin: value })} />
+      </Row>
+    </>
+  )
 }
 
 /**
@@ -95,82 +123,54 @@ export default function LaunchMethodsEditor({
     commit(draft.current.methods.filter((m) => m.id !== id))
   }
 
-  const pickFile = async (id: string): Promise<void> => {
-    const path = await window.api.pickExecutable()
-    if (path) patch(id, { targetPath: path })
+  const renderMethod = (method: LaunchMethod, index?: number, handle?: SortableHandle): ReactElement => {
+    const identity = (
+      <>
+        {handle && <SortableGrip handle={handle} />}
+        {index === undefined ? (
+          <span className="method-index" role="img" aria-label="默认启动方式" title="默认启动方式">
+            <Icon name="gacha" size={15} />
+          </span>
+        ) : (
+          <span className="method-index">#{index + 1}</span>
+        )}
+        <InlineEdit
+          ariaLabel="启动方式名称"
+          className="method-name"
+          value={method.name}
+          placeholder="名称"
+          onCommit={name => patch(method.id, { name })}
+        />
+      </>
+    )
+    const removeButton = (
+      <button
+        type="button"
+        className="btn sm danger"
+        aria-label={`删除启动方式「${method.name || '未命名'}」`}
+        disabled={methods.length <= 1}
+        onClick={() => void remove(method.id)}
+      >
+        删除
+      </button>
+    )
+    const drawer = variant === 'drawer'
+    return (
+      <div className={drawer ? `method-card${handle ? '' : ' method-card-pinned'}` : 'method-block'}>
+        {drawer ? (
+          <div className="method-card-head">{identity}{removeButton}</div>
+        ) : (
+          <div className="settings-row">
+            <div className="settings-main">
+              <div className="method-head-inline">{identity}</div>
+            </div>
+            <div className="settings-action">{removeButton}</div>
+          </div>
+        )}
+        {renderLaunchFields(method, changes => patch(method.id, changes))}
+      </div>
+    )
   }
-
-  const pickDir = async (id: string): Promise<void> => {
-    const path = await window.api.pickDirectory()
-    if (path) patch(id, { workingDirectory: path })
-  }
-
-  const fields = (method: LaunchMethod): ReactElement => (
-    <>
-      <div className="settings-row field-row">
-        <div className="settings-main">
-          <div className="settings-name">启动文件</div>
-          <div className="settings-desc">支持 exe / bat / cmd / ps1 / lnk；可留空，稍后再设置</div>
-        </div>
-        <div className="settings-action">
-          <PathField
-            value={method.targetPath}
-            placeholder="点击选择文件"
-            onPick={() => void pickFile(method.id)}
-          />
-        </div>
-      </div>
-      <div className="settings-row field-row">
-        <div className="settings-main">
-          <div className="settings-name">启动参数</div>
-          <div className="settings-desc">按程序需要填写，通常可以留空；含空格的参数请加引号</div>
-        </div>
-        <div className="settings-action">
-          <InlineEdit
-            value={method.arguments}
-            placeholder="无"
-            onCommit={(v) => patch(method.id, { arguments: v })}
-          />
-        </div>
-      </div>
-      <div className="settings-row field-row">
-        <div className="settings-main">
-          <div className="settings-name">工作目录</div>
-          <div className="settings-desc">留空则使用启动文件所在目录</div>
-        </div>
-        <div className="settings-action">
-          <PathField
-            value={method.workingDirectory}
-            placeholder="点击选择目录"
-            onPick={() => void pickDir(method.id)}
-          />
-        </div>
-      </div>
-      <div className="settings-row field-row">
-        <div className="settings-main">
-          <div className="settings-name">管理员身份运行</div>
-          <div className="settings-desc">启动时请求管理员权限；仅在程序确实需要修改受保护的系统设置或文件时开启</div>
-        </div>
-        <div className="settings-action">
-          <Switch
-            checked={method.runAsAdmin}
-            label="管理员"
-            onChange={(v) => patch(method.id, { runAsAdmin: v })}
-          />
-        </div>
-      </div>
-    </>
-  )
-
-  const row = (name: string, desc: string, action: ReactElement): ReactElement => (
-    <div className="settings-row">
-      <div className="settings-main">
-        <div className="settings-name">{name}</div>
-        <div className="settings-desc">{desc}</div>
-      </div>
-      <div className="settings-action">{action}</div>
-    </div>
-  )
 
   const addButton = (
     <button
@@ -179,14 +179,14 @@ export default function LaunchMethodsEditor({
       onClick={() =>
         commit([
           ...methods,
-              {
-                id: crypto.randomUUID(),
-                name: `启动方式 ${methods.length + 1}`,
-                targetPath: '',
-                arguments: '',
-                workingDirectory: '',
-                runAsAdmin: true
-              }
+          {
+            id: crypto.randomUUID(),
+            name: `启动方式 ${methods.length + 1}`,
+            targetPath: '',
+            arguments: '',
+            workingDirectory: '',
+            runAsAdmin: true
+          }
         ])
       }
     >
@@ -197,68 +197,18 @@ export default function LaunchMethodsEditor({
   return (
     <div className={`settings launch-editor launch-editor--${variant}`}>
       {title && <div className="settings-group-title">{title}</div>}
-      {row(
-        '默认启动方式',
-        '点击启动按钮时直接使用；它会排在列表最前，不能拖动排序',
+      <Row
+        name="默认启动方式"
+        desc={variant === 'card' ? '稍后可以在「高级功能 → 模块管理」中设置' : '点击启动按钮时使用，固定在列表首位'}
+      >
         <Select
+          ariaLabel="默认启动方式"
           value={defaultId}
           options={methods.map((m) => ({ value: m.id, label: m.name || '未命名' }))}
           onChange={(value) => commit(methods, value)}
         />
-      )}
-      {variant === 'drawer'
-        ? def && (
-            <div className="method-card method-card-pinned">
-              <div className="method-card-head">
-                <span className="method-index">默认</span>
-                <InlineEdit
-                  className="method-name"
-                  value={def.name}
-                  placeholder="名称"
-                  onCommit={(v) => patch(def.id, { name: v })}
-                />
-                <span className="method-spacer" />
-                <button
-                  type="button"
-                  className="btn sm danger"
-                  disabled={methods.length <= 1}
-                  onClick={() => void remove(def.id)}
-                >
-                  删除
-                </button>
-              </div>
-              {fields(def)}
-            </div>
-          )
-        : def && (
-            <div className="method-block">
-              <div className="settings-row">
-                <div className="settings-main">
-                  <div className="method-head-inline">
-                    <span className="method-index">默认</span>
-                    <InlineEdit
-                      className="method-name"
-                      value={def.name}
-                      placeholder="名称"
-                      onCommit={(v) => patch(def.id, { name: v })}
-                    />
-                  </div>
-                </div>
-                <div className="settings-action">
-                  <button
-                    type="button"
-                    className="btn sm danger"
-                    disabled={methods.length <= 1}
-                    onClick={() => void remove(def.id)}
-                  >
-                    删除
-                  </button>
-                </div>
-              </div>
-              {fields(def)}
-            </div>
-          )}
-
+      </Row>
+      {def && renderMethod(def)}
       <Sortable
         items={others}
         getKey={(m) => m.id}
@@ -267,69 +217,10 @@ export default function LaunchMethodsEditor({
           const ordered = ids.map((id) => byId.get(id)).filter((m): m is LaunchMethod => !!m)
           commit(def ? [def, ...ordered] : ordered)
         }}
-        renderItem={(method, index, handle) =>
-          variant === 'drawer' ? (
-            <div className="method-card">
-              <div className="method-card-head">
-                <SortableGrip handle={handle} />
-                <span className="method-index">{`#${index + 1}`}</span>
-                <InlineEdit
-                  className="method-name"
-                  value={method.name}
-                  placeholder="名称"
-                  onCommit={(v) => patch(method.id, { name: v })}
-                />
-                <span className="method-spacer" />
-                <button
-                  type="button"
-                  className="btn sm danger"
-                  disabled={methods.length <= 1}
-                  onClick={() => void remove(method.id)}
-                >
-                  删除
-                </button>
-              </div>
-              {fields(method)}
-            </div>
-          ) : (
-            <div className="method-block">
-              <div className="settings-row">
-                <div className="settings-main">
-                  <div className="method-head-inline">
-                    <SortableGrip handle={handle} />
-                    <span className="method-index">{`#${index + 1}`}</span>
-                    <InlineEdit
-                      className="method-name"
-                      value={method.name}
-                      placeholder="名称"
-                      onCommit={(v) => patch(method.id, { name: v })}
-                    />
-                  </div>
-                </div>
-                <div className="settings-action">
-                  <button
-                    type="button"
-                    className="btn sm danger"
-                    disabled={methods.length <= 1}
-                    onClick={() => void remove(method.id)}
-                  >
-                    删除
-                  </button>
-                </div>
-              </div>
-              {fields(method)}
-            </div>
-          )
-        }
+        renderItem={renderMethod}
       />
 
-      <div className="settings-row">
-        <div className="settings-main">
-          <div className="settings-name">更多启动方式</div>
-          <div className="settings-desc">为同一个应用添加另一套启动文件、参数或工作目录</div>
-        </div>
-        <div className="settings-action">{addButton}</div>
-      </div>
+      <Row name="更多启动方式" desc="为同一应用设置其他启动文件、参数或工作目录">{addButton}</Row>
     </div>
   )
 }

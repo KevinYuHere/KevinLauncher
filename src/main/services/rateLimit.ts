@@ -10,6 +10,8 @@ import { MessageChannel, type MessagePort, Worker, workerData } from 'worker_thr
 import { performance } from 'perf_hooks'
 
 let limitBps = 0
+let configuredBps = 0
+let playingBps = 0
 let nextAt = 0
 let timer: NodeJS.Timeout | null = null
 
@@ -57,7 +59,20 @@ function requestSlot(bytes: number, signal?: AbortSignal): Promise<void> {
 /** Configure the limit from the launcher setting (MB/s; 0 = unlimited). */
 export function configureRateLimit(megabytesPerSecond: number): void {
   const mbps = Number.isFinite(megabytesPerSecond) ? Math.max(0, megabytesPerSecond) : 0
-  limitBps = mbps * 1024 * 1024
+  configuredBps = mbps * 1024 * 1024
+  applyLimit()
+}
+
+/** A scheduled job may temporarily lower the shared cap. It never rewrites the setting. */
+export function setPlayingLimit(mbps: number): void {
+  playingBps = Number.isFinite(mbps) && mbps > 0 ? mbps * 1024 * 1024 : 0
+  applyLimit()
+}
+
+function applyLimit() {
+  const limit = configuredBps && playingBps ? Math.min(configuredBps, playingBps) : configuredBps || playingBps
+  if (limit === limitBps) return
+  limitBps = limit
   nextAt = 0
   wake()
 }

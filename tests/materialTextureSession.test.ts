@@ -161,9 +161,15 @@ describe('material texture regression guards', () => {
     expect(css).toContain('var(--glass-texture-module-x, 0px)')
   })
 
-  it('preserves the wallpaper-region background layers', () => {
-    expect(css).toMatch(
-      /background-position:\s*var\(--glass-texture-x[^;]*center,\s*center,\s*var\(--wp-x/
-    )
+  it('anchors popup wallpaper and material independently, with the blur inside the crop', () => {
+    const layer = /\.wp-region-layer\s*\{([^}]+)\}/.exec(css)?.[1] ?? ''
+    const finish = /\.wp-region-layer::after\s*\{([^}]+)\}/.exec(css)?.[1] ?? ''
+    expect(layer).toContain('var(--wallpaper-image)')
+    expect(layer).toMatch(/background-position:\s*center,\s*var\(--wp-x[^;]*var\(--wp-y/)
+    expect(layer).toContain('overflow: hidden')
+    expect(layer).not.toMatch(/filter:\s*blur/)
+    expect(finish).toMatch(/background-position:\s*var\(--glass-texture-x[^;]*var\(--glass-texture-y/)
+    expect(finish).toContain('var(--glass-sheen)')
+    expect(finish).toMatch(/backdrop-filter:[^;]*--wallpaper-blur[^;]*--glass-backdrop/)
   })
 })

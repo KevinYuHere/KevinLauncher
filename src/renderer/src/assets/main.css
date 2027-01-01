@@ -10,10 +10,12 @@
   --brand-hover: #4d86e9;
   --brand-dim: rgba(55, 120, 229, 0.18);
   --brand-line: rgba(55, 120, 229, 0.5);
-  --on-brand: #ffffff;
-  --on-brand-soft: rgba(255, 255, 255, 0.6);
+  --on-brand: #000;
+  --on-brand-soft: rgba(0, 0, 0, 0.65);
 
   --error: #ff5a5f;
+  --danger-fill: color-mix(in srgb, var(--error) 68%, #440815);
+  --on-danger: #fff;
   --success: #4cd964;
   --purple: #b98cff;
 
@@ -22,9 +24,9 @@
   --r-third: #5b9dff;
 
   --fg: #ffffff;
-  --fg-2: rgba(255, 255, 255, 0.72);
-  --fg-3: rgba(255, 255, 255, 0.5);
-  --fg-4: rgba(255, 255, 255, 0.32);
+  --fg-2: rgba(255, 255, 255, 0.8);
+  --fg-3: rgba(255, 255, 255, 0.65);
+  --fg-4: rgba(255, 255, 255, 0.42);
 
   /* Over-background foreground (page titles, top bar): black or white, chosen
      from the composited wallpaper/scrim. `contrast.ts` overrides these. */
@@ -69,8 +71,34 @@
   --glass-texture-x: 0px;
   --glass-texture-y: 0px;
 
+  /* These dimensions are shared by the stage, panels and their nested forms.
+     Surface pigments, typography and decorations still belong to each area. */
+  --page-inset: clamp(16px, 2.2vw, 32px);
+  --panel-inset: 20px;
+  --section-gap: 16px;
+  --panel-radius: 16px;
+  --control-height: 36px;
+  --type-body: 14px;
+  --type-label: 13px;
+  --type-caption: 12px;
+  --control-radius: 10px;
+  --hairline: color-mix(in srgb, var(--line) 75%, transparent);
+  --shadow-panel: 0 2px 4px rgb(0 0 0 / 5%), 0 8px 24px rgb(0 0 0 / 13%);
+  --shadow-popup: 0 3px 8px rgb(0 0 0 / 9%), 0 16px 42px rgb(0 0 0 / 24%);
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
   color-scheme: dark;
+}
+@media (max-width: 980px), (max-height: 680px) {
+  :root {
+    --panel-inset: 16px;
+    --section-gap: 12px;
+  }
+}
+@media (max-width: 540px) {
+  :root {
+    --panel-inset: 12px;
+    --panel-radius: 12px;
+  }
 }
 
 * {
@@ -82,6 +110,53 @@ body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+/* Keep ink local. A transparent widget on a bright part of a dark wallpaper
+   can use dark text without changing the rest of the page or the saved tint. */
+[data-ink-surface='glass'] {
+  /* Area palettes can declare these on the element itself. The sampler keeps
+     readable authored inks and adapts only those with insufficient contrast. */
+  --fg: var(--local-ink) !important;
+  --fg-2: var(--local-ink-2) !important;
+  --fg-3: var(--local-ink-3) !important;
+  --fg-4: var(--local-ink-4) !important;
+  --line: color-mix(in srgb, var(--fg) 14%, transparent);
+  --line-strong: color-mix(in srgb, var(--fg) 26%, transparent);
+  --hairline: color-mix(in srgb, var(--fg) 10%, transparent);
+  color-scheme: var(--local-scheme);
+}
+:where([data-ink-surface='glass']:is(.glass,.panel,.settings,.modal,.toast,.glass-pop,.gacha-toast,.pool-col,
+    .stat-card,.select-menu,.draw-latest b,.hub-identity b,.panel-head > b,.select-option)) {
+  color: var(--fg);
+}
+[data-ink-surface='chrome'] {
+  --chrome-fg: var(--local-ink) !important;
+  --chrome-fg-2: var(--local-ink-2) !important;
+  --chrome-fg-3: var(--local-ink-3) !important;
+}
+[data-ink-surface='rail'] {
+  --contrast-rail-fg: var(--local-ink);
+  --contrast-rail-fg-2: var(--local-ink-2);
+  --contrast-rail-fg-3: var(--local-ink-3);
+}
+[data-ink-surface='accent'] { --on-brand: var(--local-ink) !important; }
+/* Selected menu rows can use a translucent fill with the normal foreground. */
+.select-option[data-ink-surface='accent'] { --fg: var(--local-ink) !important; }
+[data-ink-surface='selected'] { --on-brand: var(--contrast-selection-fg) !important; }
+:is(.page-title, .page-subtitle, .settings-name, .settings-desc, .settings-group-title, .settings-section-title, .field > .label, .field-hint) {
+  width: fit-content;
+  max-width: 100%;
+}
+/* Clip the split ink to glyphs. Transparent glass stays fully transparent,
+   and forced-colour mode retains its system foreground. */
+@media (forced-colors: none) {
+  [data-ink-gradient] {
+    background-image: var(--ink-gradient);
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-shadow: none;
+  }
 }
 
 /* ---- Glass materials (selected per app; colour tokens are set inline by
@@ -156,6 +231,10 @@ textarea {
   height: 100%;
   background: #0b0d12;
 }
+.app:not(:has(> .bg-layer)) {
+  /* Empty libraries and removed wallpapers keep the chosen light/dark tone. */
+  background-color: color-mix(in srgb, rgb(var(--scrim-rgb)) 90%, var(--brand));
+}
 
 .bg-layer {
   position: fixed;
@@ -176,32 +255,7 @@ textarea {
 .depth-settings > .media-row, .depth-settings > .btn { margin: 8px 6px; }
 .depth-settings .settings-row, .cutout-tools .settings-row { min-height: 44px; padding: 8px 6px; gap: 10px; }
 .depth-settings .media-row, .cutout-tools .media-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.cutout-workbench { position: fixed; inset: 0; z-index: 45; display: flex; flex-direction: column; gap: 12px; background: var(--glass); color: var(--fg); backdrop-filter: var(--glass-backdrop); padding: clamp(12px, 2vw, 24px); -webkit-app-region: no-drag; }
-.cutout-workbench header { display: flex; gap: 12px; align-items: center; min-width: 0; }
-.cutout-workbench header h2 { margin: 0; font-size: 20px; }
-.cutout-workbench header span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
-.cutout-content { display: grid; grid-template-columns: minmax(0, 1fr) clamp(245px, 27vw, 330px); grid-template-rows: minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; }
-.cutout-content[data-tools-open=false] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.cutout-area { container-type: size; display: grid; place-items: center; background: var(--field-bg); overflow: hidden; min-height: 0; min-width: 0; border-radius: 10px; }
-.cutout-area canvas, .cutout-area .cutout-lasso { grid-area: 1 / 1; display: block; height: auto; max-width: 100%; max-height: 100%; }
-.cutout-area canvas { touch-action: none; }
-.cutout-area .cutout-lasso { pointer-events: none; }
-.cutout-status { padding: 6px 12px; background: var(--glass); backdrop-filter: var(--glass-backdrop); border-radius: 8px; color: var(--fg); font-size: 13px; }
-.cutout-tools { display: flex; flex-direction: column; gap: 6px; border: 0; margin: 0; padding: 0; min-width: 0; }
-.cutout-tools .settings-row { display: flex; flex-wrap: wrap; }
-.cutout-tools .settings-main { flex: 1 1 75px; }
-.cutout-tools .settings-action { max-width: 100%; }
-.cutout-tools .settings-action .select-box { min-width: 0; width: 145px; max-width: 100%; }
-.cutout-tools .range-row .slider { width: 95px; }
-.cutout-tools p, .cutout-workbench aside [role=status] { margin: 2px 0; color: var(--fg-2); line-height: 1.5; font-size: 12px; }
-.cutout-workbench aside { padding: 12px; overflow: auto; min-height: 0; }
 @media (max-width: 640px) {
-  .cutout-content { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1.65fr) minmax(132px, 1fr); }
-  .cutout-workbench { gap: 8px; padding: 8px; }
-  .cutout-workbench header { gap: 6px; flex-wrap: wrap; }
-  .cutout-workbench header h2 { font-size: 17px; }
-  .cutout-workbench header span { min-width: 24px; }
-  .cutout-workbench aside { padding: 8px 10px; }
   .depth-settings .settings-row { display: flex; flex-wrap: wrap; justify-content: space-between; }
   .depth-settings .settings-action .select-box { min-width: 140px; }
 }
@@ -373,7 +427,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 8px 0 4px;
+  padding: 0 8px 0 var(--page-inset);
   -webkit-app-region: drag;
 }
 .games {
@@ -424,7 +478,7 @@ textarea {
   display: grid;
   place-items: center;
   border-radius: 12px;
-  border: 1px dashed var(--line-strong);
+  border: 1px dashed color-mix(in srgb, var(--chrome-fg) 46%, transparent);
   background: transparent;
   color: var(--chrome-fg);
   cursor: pointer;
@@ -491,7 +545,14 @@ textarea {
 .games-collapser:not(.collapsed) > .games[data-overflow] {
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: none;
 }
+/* Keep the animated sweep's mask in charge while the games bar is moving. */
+.games-wrap:not([data-kl-games-sweep]) .games[data-overflow]:not(:has(.sortable-dragging)) {
+  mask-image: linear-gradient(90deg, var(--edge-start, transparent), black 16px, black calc(100% - 16px), var(--edge-end, transparent));
+}
+.games[data-overflow='right'] { --edge-start: black; }
+.games[data-overflow='left'] { --edge-end: black; }
 /* The game-bar reveal is the rain frontier, not a second CSS width wipe.
    `startGamesBarSignal` writes one paint-only mask with the same
    `hudSweepEdgePx` boundary as the HUD and keeps the real row at the measured
@@ -587,9 +648,12 @@ textarea {
   background: var(--glass-hover);
   color: var(--chrome-fg);
 }
+:root[data-special-titlebar='starsnow'] .win-btn[data-ink-surface='chrome']:not(.close:hover) {
+  color: var(--chrome-fg);
+}
 .win-btn.close:hover {
-  background: var(--error);
-  color: #fff;
+  background: var(--danger-fill);
+  color: var(--on-danger);
 }
 
 /* --------------------------------------------------------------- stage */
@@ -609,44 +673,100 @@ textarea {
   inset: 0;
 }
 .home-info {
-  max-width: 440px;
-  padding: 20px 22px;
-  border-radius: 18px;
+  width: clamp(268px, 31vw, 324px);
+  max-width: 100%;
+  padding: var(--panel-inset);
+  border-radius: var(--panel-radius);
+  font-variant-numeric: tabular-nums;
 }
-.hi-title {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--fg);
+.home-info:not(:has(.home-insight)) {
+  width: clamp(232px, 27vw, 280px);
 }
-.hi-sub {
+@media (max-width: 600px) {
+  .home-info, .home-info:not(:has(.home-insight)) { width: calc(100vw - 116px); }
+}
+.hi-heading,
+.hi-sub,
+.hi-state,
+.hi-stats {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 8px;
+  gap: 8px;
+}
+.hi-heading { justify-content: space-between; gap: 12px; }
+.hi-title {
+  min-width: 0;
+  font-size: clamp(21px, 2vw, 26px);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hi-state {
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.hi-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.hi-state.live::before {
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+}
+.hi-sub {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  margin-top: 6px;
   color: var(--fg-2);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
-.hi-sub .sep {
-  width: 1px;
-  height: 12px;
-  background: var(--line-strong);
+.hi-sub > span { color: var(--fg-2); }
+.hi-version {
+  padding-left: 8px;
+  border-left: 1px solid var(--line-strong);
+  line-height: 1.1;
 }
 .hi-stats {
+  width: 100%;
   margin-top: 14px;
-  padding: 0;
+  padding: 12px 0 0;
   border: none;
   background: transparent;
-  color: var(--fg);
+  color: var(--fg-2);
   font-size: 13px;
+  text-align: left;
   cursor: pointer;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.5);
+  border-top: 1px solid var(--line);
 }
-.hi-stats:hover {
-  color: #cfe0ff;
+.hi-stats strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.hi-stats svg { flex: none; }
+.hi-stats svg:last-child {
+  margin-inline-start: auto;
+  transition: transform 160ms var(--ease);
+}
+.hi-stats:hover { color: var(--fg); }
+@media (prefers-reduced-motion: no-preference) {
+  .hi-stats:hover svg:last-child { transform: translateX(2px); }
 }
 .live {
-  color: var(--success);
+  color: var(--readable-color, var(--success));
 }
 
 /* Positionable home modules (see HomeView.tsx). */
@@ -697,23 +817,41 @@ textarea {
   position: relative;
   border-radius: 50%;
   background: none;
-  /* Pre-download: theme-coloured progress on a light-grey track. */
-  color: var(--brand);
-  --ring-track: rgba(17, 24, 39, 0.14);
+  color: var(--on-brand);
+  --ring-track: color-mix(in srgb, currentColor 25%, transparent);
   --ring-track-opacity: 1;
   cursor: pointer;
   transition: filter 0.15s var(--ease), transform 0.15s var(--ease);
 }
-/* Game update: white progress on a light-white track (the button is themed). */
-.pre-circle.update-circle {
-  color: #ffffff;
-  --ring-track: rgba(255, 255, 255, 0.5);
+/* The cap is a separate button. A themed launch surface can override the
+   neutral cap, but the update ring always tracks its own button fill. */
+/* The two bundled launch marks surround the same progress control. Keep
+   the small concentric outline lighter than the progress reading. */
+.pre-ring circle {
+  stroke-width: 1.5;
+  stroke-opacity: 0.58;
+  fill: currentColor;
+  fill-opacity: 0.08;
+}
+.pre-circle:hover .pre-ring circle { stroke-opacity: 1; }
+:root[data-special-launch-button='starsnow'] .pre-circle:not(.update-circle) {
+  color: var(--sn-ink, #141a2b);
+}
+:root[data-special-launch-button='mitia'] .pre-circle:not(.update-circle) {
+  color: var(--mt-paper);
+}
+/* Let the orbit glow at the cap and rim, away from the label. */
+:root[data-special-launch-button='mitia'] .start-btn:not(.update):not(.stop)::before {
+  mask-image: linear-gradient(90deg, currentColor, rgb(0 0 0 / 30%) 44% 84%, currentColor);
+}
+.start-btn[data-kl-optical] ~ .pre-wrap .pre-circle:not(.update-circle) {
+  color: var(--contrast-brand-fg);
 }
 .ring-track {
   stroke: var(--ring-track, currentColor);
   stroke-opacity: var(--ring-track-opacity, 0.22);
 }
-/* The cap circles own their colour (theme / white); the global `.ring { --fg }`
+/* The cap circles own their colour; the global .ring { --fg }
    must not leak into them. The wrapper is a 0-line-height grid so the SVG sits
    exactly on the circle's centre (an inline span used to be ~2px high). */
 .pre-circle .ring-layer {
@@ -738,7 +876,7 @@ textarea {
   pointer-events: none;
 }
 .pre-circle:hover {
-  filter: brightness(1.18);
+  transform: scale(1.06);
 }
 .pre-circle:active {
   transform: scale(0.94);
@@ -777,7 +915,7 @@ textarea {
 .module-controls {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 10px 16px;
 }
 /* Per-module settings: a caret that expands an inline settings panel. */
 .module-caret {
@@ -803,6 +941,7 @@ textarea {
 }
 .collapse.open > .collapse-head {
   position: sticky;
+  container: drawer-title / scroll-state;
   top: var(--collapse-sticky-top, 0px);
   z-index: 3;
   background-color: var(--glass-2);
@@ -815,43 +954,59 @@ textarea {
   );
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
-  box-shadow: 0 12px 24px -20px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 1px 0 var(--hairline);
+}
+/* A pinned row can scroll over text, not only over the wallpaper. Use the
+   solid colour of this material only while it is pinned. No scroll listeners
+   or background copies are needed, even when blur and tint are both zero. */
+@container drawer-title scroll-state(stuck: top) {
+  .collapse.open > .collapse-head > :only-child {
+    background-color: rgb(from var(--glass-2) r g b / 1);
+    background-image: var(--glass-sheen);
+    background-position: var(--glass-texture-x) var(--glass-texture-y);
+    box-shadow: var(--glass-rim);
+  }
 }
 /* The wrapper is the row's parent, so the global `:last-child` rule would
    remove the separator an ordinary settings row has. */
 .collapse-head .settings-row:last-child {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid var(--hairline);
 }
 .collapse-reveal {
   display: grid;
+  /* The implicit auto column otherwise adopts the longest editable label.
+     overflow:clip on the inner wrapper would hide every action to its right. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   transition: grid-template-rows 0.26s var(--ease);
 }
 .collapse.open > .collapse-reveal {
   grid-template-rows: 1fr;
 }
-/* One 3px vertical line down the whole drawer, inset from the left, coloured
-   with the current text colour; rows keep a gap to its right. `clip` (rather
-   than `hidden`) clips the reveal without creating a scroll container, so a
-   nested header can still stick against the page scroller. */
+/* Keep the reveal clipped without creating a second scroll container. */
 .collapse-inner {
   position: relative;
+  /* Keep every nested trigger below this drawer's sticky header, including
+     when the inner trigger comes later in DOM order and shares its z-index. */
+  z-index: 0;
   overflow: clip;
+  min-width: 0;
   min-height: 0;
 }
 .collapse-inner::before {
   content: '';
   position: absolute;
-  left: 7px;
-  top: 6px;
-  bottom: 6px;
-  width: 1.5px;
+  left: 9px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
   border-radius: 2px;
-  background: currentColor;
+  background: color-mix(in srgb, var(--fg) 16%, transparent);
+  pointer-events: none;
 }
 .collapse-inner .settings-row {
-  padding-left: 22px;
-  padding-right: 18px;
+  padding-left: calc(var(--panel-inset) + 12px);
+  padding-right: var(--panel-inset);
 }
 .collapse-inner .input {
   width: min(320px, 46vw);
@@ -878,39 +1033,6 @@ textarea {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.start-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px 44px;
-  border: none;
-  border-radius: 999px;
-  background: #fff;
-  color: #16181d;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-  transition: background 0.15s var(--ease);
-}
-.start-btn:hover {
-  background: #e9edf3;
-}
-.start-btn.stop {
-  background: var(--error);
-  color: #fff;
-}
-.start-btn.stop:hover {
-  background: #e34b50;
-}
-.start-btn.update {
-  background: #f5a623;
-  color: #1a1400;
-}
-.start-btn.update:hover {
-  background: #ffb63d;
-}
 .gear-btn {
   width: 50px;
   height: 50px;
@@ -931,47 +1053,122 @@ textarea {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 11px clamp(16px, 3.34vw, 30px) 30px;
+  padding: 12px var(--page-inset) 32px;
+  scroll-padding-block: 12px 24px;
 }
+/* Keep spacing above page titles in the document flow. Scrolling this
+   spacing out closes the gap above the first sticky drawer. */
+.page:has(> .page-header:first-child) { padding-top: 0; }
+.page > .page-header:first-child { margin-top: 12px; }
 .page-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line-strong);
+  gap: 12px 20px;
+  padding-bottom: var(--section-gap);
+  border-bottom: 1px solid color-mix(in srgb, var(--chrome-fg) 18%, transparent);
 }
 .page-header > :first-child {
+  flex: 1 1 min(230px, 100%);
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-.page-header > .page-actions {
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.page-header > :is(.page-actions, .btn) {
   margin-inline-start: auto;
+  max-width: 100%;
+}
+.page-header > .page-actions {
+  justify-content: flex-end;
+  gap: 10px;
+}
+.page-header .tabs {
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px;
+}
+.page-header .tab {
+  height: calc(var(--control-height) - 8px);
+  padding-inline: 16px;
+  border-radius: 7px;
+}
+.page-header .tab-thumb {
+  top: 3px;
+  bottom: 3px;
+  border-radius: 7px;
 }
 .page-title {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 12px;
+  flex-wrap: wrap;
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: clamp(22px, 2.1vw, 28px);
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--chrome-fg);
+}
+/* Keep the caption separate from the title. A long name may span a
+   wallpaper boundary even though the heading itself fits on one side. */
+.page-header > :first-child:has(> .page-title > .page-context) {
+  container: heading-copy / inline-size;
+}
+.page-title:has(> .page-context) { flex-wrap: nowrap; }
+.page-heading { flex: none; max-width: 100%; color: var(--chrome-fg); }
+.page-context {
+  max-width: 100%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: normal;
+  color: var(--chrome-fg-2);
+  min-width: 0;
+  line-height: 1.5;
+}
+.page-heading::after {
+  content: '';
+  display: inline-block;
+  height: 0.72em;
+  margin-inline-start: 12px;
+  border-inline-start: 1px solid var(--chrome-fg-3);
+  vertical-align: -0.08em;
+}
+@container heading-copy (max-width: 275px) {
+  .page-title:has(> .page-context) { flex-direction: column; align-items: flex-start; }
+  .page-heading::after { content: none; }
 }
 .page-subtitle {
   margin: 4px 0 0;
   font-size: 13px;
-  color: var(--chrome-fg-3);
-}
-.page-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  line-height: 1.55;
+  color: var(--chrome-fg-2);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .page-body {
-  padding-top: 20px;
+  padding-top: var(--section-gap);
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--section-gap);
+}
+.page-body > * {
+  min-width: 0;
+}
+@media (max-width: 650px) {
+  .page-header { gap: 10px 12px; }
+  .page-header > :first-child { flex-basis: min(156px, 100%); }
+  .page-header > .page-actions { gap: 8px; }
+  .page-header .tab { padding-inline: 12px; }
 }
 
 /* ---------------------------------------------------------------- panels */
@@ -980,50 +1177,72 @@ textarea {
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--panel-radius);
 }
 .panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--line);
+  gap: 8px 12px;
+  padding: 14px var(--panel-inset);
+  border-bottom: 1px solid var(--hairline);
 }
 .panel-title {
-  font-size: 14px;
+  min-width: 0;
+  font-size: 16px;
   font-weight: 600;
+  line-height: 1.45;
   color: var(--fg);
+  overflow-wrap: anywhere;
 }
 .panel-body {
-  padding: 18px;
+  padding: var(--panel-inset);
 }
+.panel-body > .hint:first-child { margin-top: 0; }
+.panel-body > .hint:last-child { margin-bottom: 0; }
 
 /* ---------------------------------------------------------------- stats */
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(152px, 100%), 1fr));
   gap: 12px;
 }
 .stat-card {
-  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px var(--panel-inset);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--panel-radius);
   background: var(--glass);
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
 }
 .stat-value {
-  font-size: 30px;
-  font-weight: 700;
-  line-height: 1;
+  font-size: clamp(24px, 2.15vw, 32px);
+  font-weight: 600;
+  line-height: 1.25;
   font-variant-numeric: tabular-nums;
   color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.stat-value small {
+  font-size: 14px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--fg-2), var(--fg) 50%);
+  white-space: nowrap;
+}
+.stat-label,
+.stat-value {
+  width: fit-content;
+  max-width: 100%;
 }
 .stat-label {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--fg-3);
+  order: -1;
+  font-size: 13px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
 }
 
 /* ---------------------------------------------------------------- pity */
@@ -1124,13 +1343,13 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 .rank-top {
-  color: var(--r-top);
+  color: var(--readable-color, var(--r-top));
 }
 .rank-second {
-  color: var(--r-second);
+  color: var(--readable-color, var(--r-second));
 }
 .rank-third {
-  color: var(--r-third);
+  color: var(--readable-color, var(--r-third));
 }
 .cell-main {
   min-width: 0;
@@ -1166,31 +1385,31 @@ textarea {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 60px 20px;
-  color: var(--fg-3);
+  gap: 12px;
+  padding: clamp(36px, 7vh, 72px) var(--panel-inset);
+  color: var(--fg-2);
   text-align: center;
 }
 .empty-icon {
-  width: 60px;
-  height: 60px;
+  width: 56px;
+  height: 56px;
   display: grid;
   place-items: center;
-  border-radius: 50%;
+  border-radius: var(--panel-radius);
   font-size: 24px;
   color: var(--brand);
-  background: var(--brand-dim);
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
 }
-.empty-title {
-  color: var(--fg-2);
-  font-size: 14px;
-  font-weight: 600;
-}
+/* Read the theme's original pigment on the plate and adjust only its icon.
+   This keeps the next contrast pass independent of its previous correction. */
+.empty-icon[data-ink-surface] > svg { color: var(--readable-color, currentColor); }
+.empty-title { color: var(--fg); font-size: 17px; font-weight: 600; }
+.empty > p { max-width: min(36em, 100%); margin: 0; color: var(--fg-2); line-height: 1.7; text-wrap: pretty; }
 
 /* ------------------------------------------------------------ settings */
 .settings {
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--panel-radius);
   /* `clip` keeps the rounded corners while allowing sticky drawer headers to
      reach the page scroll container (`hidden` would become their scrollport). */
   overflow: clip;
@@ -1202,27 +1421,30 @@ textarea {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 16px;
-  min-height: 64px;
-  padding: 12px 18px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 12px 20px;
+  min-height: 62px;
+  padding: 12px var(--panel-inset);
+  border-bottom: 1px solid var(--hairline);
 }
 .settings-row:last-child {
   border-bottom: none;
 }
 .settings-main {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .settings-name {
-  font-size: 13px;
+  font-size: var(--type-body);
+  line-height: 1.45;
   font-weight: 600;
   color: var(--fg);
 }
 .settings-desc {
-  margin-top: 3px;
-  font-size: 12px;
+  margin-top: 4px;
+  font-size: var(--type-label);
+  line-height: 1.5;
   color: var(--fg-3);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 .settings-action {
   flex-shrink: 0;
@@ -1293,7 +1515,7 @@ textarea {
   place-items: center;
   /* Light veil only (no blur) so the dialog's own backdrop-filter shows the
      actual wallpaper, not a greyed/blurred mask. */
-  background: rgba(6, 8, 12, 0.26);
+  background: rgba(var(--scrim-rgb), .31);
   animation: maskIn 0.18s var(--ease) both;
 }
 @keyframes maskIn {
@@ -1339,7 +1561,8 @@ textarea {
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
   border: 1px solid var(--line-strong);
-  border-radius: 16px;
+  border-radius: calc(var(--panel-radius) + 4px);
+  --dialog-inset: clamp(16px, 2vw, 24px);
   overflow: hidden;
   /* Expand-in / collapse back to where the dialog was OPENED (snapshotted onto
      the modal as --open-dx/--open-dy); dialogs without a clear origin stay
@@ -1361,28 +1584,36 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 22px;
-  border-bottom: 1px solid var(--line);
+  gap: 16px;
+  min-height: 60px;
+  padding: 12px var(--dialog-inset);
+  border-bottom: 1px solid var(--hairline);
   flex: 0 0 auto;
 }
 .modal-header h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 18px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--fg);
 }
 .modal-close {
-  width: 30px;
-  height: 30px;
+  flex: none;
+  width: var(--control-height);
+  height: var(--control-height);
   display: grid;
   place-items: center;
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: var(--fg-3);
+  color: var(--fg-2);
   cursor: pointer;
+  transition: background-color .16s, color .16s, transform .12s;
 }
-.modal-close:hover {
+.modal-close:disabled { opacity: .45; cursor: not-allowed; }
+.modal-close:enabled:active { transform: scale(.94); }
+.modal-close:enabled:hover {
   background: var(--glass-hover);
   color: var(--fg);
 }
@@ -1391,79 +1622,54 @@ textarea {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 22px;
+  padding: var(--dialog-inset);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--section-gap);
+  scroll-padding-block: var(--dialog-inset);
 }
 /* Cards keep their content height so the body scrolls instead of shrinking and
    clipping them. */
 .modal-body > * {
   flex: 0 0 auto;
 }
+/* A dialog can be much narrower than its viewport. Reserve label space
+   relative to the form, including when a file field has a second action. */
+.modal-body > .settings { container: dialog-form / inline-size; }
+.modal-body > .settings .settings-action:has(> :is(.inline-edit,.path-field,.select-box)) {
+  width: min(268px, 45cqi);
+  max-width: 100%;
+}
+.modal-body > .settings .settings-action > :is(.inline-edit,.path-field,.select-box) {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+@container dialog-form (width < 528px) {
+  .settings-row:has(> .settings-action > :is(.inline-edit,.path-field,.select-box)) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .modal-body > .settings .settings-action:has(> :is(.inline-edit,.path-field,.select-box)) {
+    width: 100%;
+  }
+  .settings-action :is(.path-field,.inline-edit) {
+    min-height: 30px;
+    max-height: none;
+  }
+}
 .modal-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  padding: 14px 22px;
-  border-top: 1px solid var(--line);
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px var(--dialog-inset);
+  border-top: 1px solid var(--hairline);
   flex: 0 0 auto;
 }
 
-/* Dialog buttons share the frosted "card" look of the gacha panels. */
-.modal .btn {
-  height: 38px;
-  padding: 0 20px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--glass);
-  backdrop-filter: var(--glass-backdrop);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  box-shadow:
-    0 8px 22px rgba(0, 0, 0, 0.25),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  transition:
-    background 0.15s var(--ease),
-    border-color 0.15s var(--ease),
-    box-shadow 0.2s var(--ease);
-}
-.modal .btn:hover {
-  background: var(--glass-hover);
-  border-color: var(--line-strong);
-  box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.32),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.modal .btn.primary {
-  background: var(--brand);
-  border-color: transparent;
-  box-shadow:
-    0 10px 26px rgba(55, 120, 229, 0.4),
-    inset 0 1px 0 rgba(255, 255, 255, 0.25);
-}
-.modal .btn.primary:hover {
-  background: var(--brand-hover);
-}
-.modal .btn.ghost {
-  background: var(--glass);
-  border-color: var(--line);
-}
-.modal .btn.ghost:hover {
-  background: var(--glass-hover);
-}
-.modal .btn.danger {
-  background: rgba(255, 90, 95, 0.1);
-  border-color: rgba(255, 90, 95, 0.5);
-  color: var(--error);
-}
-.modal .btn.danger:hover {
-  background: var(--error);
-  color: #fff;
-}
-.modal .btn.sm {
-  height: 32px;
-  padding: 0 14px;
-}
+.modal-footer > .btn:not(.sm) { min-width: 88px; }
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1472,25 +1678,28 @@ textarea {
 
 /* ----------------------------------------------------------- descriptions */
 .desc {
-  display: grid;
-  grid-template-columns: 200px 1fr;
-  gap: 0;
-  font-size: 14px;
-}
-.desc dt,
-.desc dd {
-  padding: 11px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-}
-.desc dt {
-  color: var(--fg-3);
-  font-size: 12px;
-}
-.desc dd {
   margin: 0;
-  color: var(--fg);
-  word-break: break-all;
-  font-variant-numeric: tabular-nums;
+  display: grid;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.desc :is(dt, dd) { width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
+.desc dt { color: var(--fg-2); font-size: 13px; }
+.desc dd { margin: 0; font-variant-numeric: tabular-nums; color: var(--fg); }
+.version-summary {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  gap: 4px var(--section-gap);
+  padding-bottom: var(--section-gap);
+  border-bottom: 1px solid var(--hairline);
+}
+.version-summary dd { font-size: clamp(18px, 2vw, 24px); font-weight: 600; }
+.version-facts {
+  grid-template-columns: minmax(96px, min(33%, 160px)) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px var(--section-gap);
+  padding-top: var(--section-gap);
 }
 
 /* --------------------------------------------------------------- media */
@@ -1845,14 +2054,15 @@ textarea {
   text-align: start;
   cursor: pointer;
   pointer-events: auto;
-  padding: 10px 18px;
-  border-radius: 10px;
-  border: 1px solid var(--line-strong);
+  padding: 12px 16px;
+  line-height: 1.5;
+  border-radius: var(--control-radius);
+  border: 1px solid var(--line);
   background-color: var(--glass-2);
   background-image: var(--glass-sheen);
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
-  box-shadow: var(--glass-rim);
+  box-shadow: var(--glass-rim), var(--shadow-popup);
   font-size: 13px;
   color: var(--fg);
   animation: glassPopIn 0.18s cubic-bezier(0.22, 1.3, 0.36, 1) both;
@@ -1861,6 +2071,7 @@ textarea {
   animation: glassPopOut 0.17s var(--ease) both;
 }
 .select-menu.closing {
+  pointer-events: none;
   animation: glassPopOut 0.15s var(--ease) both;
 }
 /* Whole-page overlays (installer / uninstaller / gallery viewer) fade+scale in. */
@@ -1941,70 +2152,85 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 34px;
+  height: var(--control-height);
   padding: 0 16px;
-  /* Same frosted glass fill as the cards, so buttons track the current
-     material (blur/refraction …) too. */
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--control-radius);
   background: var(--glass);
-  backdrop-filter: var(--glass-backdrop);
-  -webkit-backdrop-filter: var(--glass-backdrop);
   color: var(--fg);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.25;
   white-space: nowrap;
   transition:
-    background 0.12s var(--ease),
-    border-color 0.12s var(--ease),
+    background-color 0.15s var(--ease),
+    color 0.15s var(--ease),
+    border-color 0.15s var(--ease),
+    box-shadow 0.15s var(--ease),
     transform 0.12s var(--ease);
 }
-.btn:hover {
-  background: var(--glass-hover);
+.btn:enabled:hover {
+  background-color: var(--glass-hover);
   border-color: var(--line-strong);
 }
-/* Press feedback (a small zoom, à la the liquid-glass demos). */
-.btn:active {
-  transform: scale(0.96);
-}
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.btn:enabled:active {
+  transform: scale(0.97);
 }
 .btn.primary {
   border-color: var(--brand);
   background: var(--brand);
   color: var(--on-brand);
+  font-weight: 600;
+  box-shadow: 0 2px 6px var(--brand-dim);
 }
-.btn.primary:hover {
-  background: var(--brand-hover);
+.btn.primary:enabled:hover {
+  background-color: var(--brand-hover);
   border-color: var(--brand-hover);
 }
 .btn.danger {
-  border-color: rgba(255, 90, 95, 0.6);
+  border-color: color-mix(in srgb, var(--error) 52%, transparent);
   background: transparent;
-  color: var(--error);
+  color: var(--readable-color, color-mix(in srgb, var(--error) 74%, var(--fg)));
 }
-.btn.danger:hover {
-  background: var(--error);
-  color: #fff;
+.btn.danger:enabled:hover {
+  background-color: color-mix(in srgb, var(--error) 15%, transparent);
+  border-color: var(--error);
 }
 .btn.ghost {
   border-color: transparent;
-  /* Frosted glass fill like the cards (never the theme colour). */
-  background: var(--glass);
   color: var(--fg-2);
 }
-.btn.ghost:hover {
-  background: var(--glass-hover);
+.btn.ghost:enabled:hover {
   color: var(--fg);
 }
+.btn.page-back {
+  padding-inline: 10px 14px;
+  gap: 4px;
+  color: var(--fg);
+  border-color: var(--line);
+}
 .btn.sm {
-  height: 28px;
+  height: 32px;
   padding: 0 12px;
-  font-size: 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+/* Disabled actions keep readable type. Remove the active fill and glow
+   independently of the foreground; group opacity also dims the label. */
+.btn:disabled {
+  cursor: not-allowed;
+  color: var(--fg-3);
+  border-color: var(--hairline);
+  box-shadow: none;
+}
+.btn.primary:disabled {
+  color: var(--fg-2);
+  background-color: color-mix(in srgb, var(--brand) 13%, var(--field-bg));
+  border-color: var(--line);
+}
+@media (forced-colors: active) {
+  .btn:disabled { color: GrayText; border-color: GrayText; }
 }
 /* Keep text/glyphs optically centred in every button-like control. */
 .win-btn,
@@ -2043,7 +2269,7 @@ textarea {
   position: relative;
   z-index: 1;
   height: 28px;
-  padding: 0 14px;
+  padding: 0 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2051,7 +2277,9 @@ textarea {
   border-radius: 7px;
   background: transparent;
   color: var(--fg-2);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
   cursor: pointer;
   transition: color 0.15s var(--ease);
 }
@@ -2095,38 +2323,53 @@ textarea {
 
 /* --------------------------------------------------------------- slider */
 .slider {
-  -webkit-appearance: none;
+  /* React mirrors the controlled range into the value attribute. The same
+     track can show a percentage, an angle, zoom or a negative adjustment. */
+  --range-min: attr(min type(<number>), 0);
+  --range-max: attr(max type(<number>), 100);
+  --range-now: attr(value type(<number>), 0);
+  --range-ratio: clamp(0, (var(--range-now) - var(--range-min)) /
+    max(.000001, var(--range-max) - var(--range-min)), 1);
+  --range-ink: var(--readable-color, var(--brand));
+  --range-pos: calc(9px + (100% - 18px) * var(--range-ratio));
   appearance: none;
   width: 190px;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.slider::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 999px;
   background: var(--line-strong);
-  outline: none;
-  cursor: pointer;
+  background-image: linear-gradient(to right, var(--range-ink) 0 var(--range-pos), transparent var(--range-pos));
 }
 .slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
   border-radius: 50%;
   background: var(--brand);
-  border: 2px solid var(--contrast-brand-fg, var(--on-brand));
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-  cursor: pointer;
-  transition:
-    transform 0.28s cubic-bezier(0.22, 1.5, 0.36, 1),
-    box-shadow 0.15s var(--ease);
+  border: 3px solid var(--contrast-brand-fg, var(--on-brand));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .32);
+  transition: transform 160ms var(--ease), box-shadow 160ms var(--ease);
 }
-.slider:hover::-webkit-slider-thumb {
-  transform: scale(1.2);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
+.slider:hover:enabled::-webkit-slider-thumb {
+  transform: scale(1.1);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
 }
-.slider:active::-webkit-slider-thumb {
-  transform: scale(1.35);
+.slider:active:enabled::-webkit-slider-thumb {
+  transform: scale(.92);
 }
-.slider::-webkit-slider-thumb:hover {
-  background: var(--brand-hover);
+.slider:disabled { cursor: default; opacity: .55; }
+.slider:focus-visible { outline-color: var(--range-ink); border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  .slider:enabled::-webkit-slider-thumb { transition: none; transform: none; }
 }
 
 /* ----------------------------------------------------------------- tabs */
@@ -2193,9 +2436,9 @@ textarea {
 .launcher-brand {
   display: flex;
   align-items: center;
-  gap: 20px;
-  padding: 20px 22px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  gap: var(--panel-inset);
+  padding: 18px var(--panel-inset);
+  border-bottom: 1px solid var(--hairline);
 }
 .launcher-icon {
   flex: 0 0 auto;
@@ -2282,44 +2525,80 @@ textarea {
 }
 
 /* ------------------------------------------------------------ crop dialog */
+.modal.crop-dialog {
+  width: min(460px, 92vw);
+}
+.crop-dialog .modal-body {
+  display: grid;
+  height: 488px;
+  gap: 8px;
+  grid-template-rows: minmax(168px, 1fr) auto auto;
+  padding-block: var(--panel-inset);
+}
 .crop-stage {
-  position: relative;
+  container-type: size;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
-  margin: 0 auto;
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.5);
+  border-radius: var(--control-radius);
+  background: var(--field-bg);
   touch-action: none;
   cursor: grab;
+}
+.crop-stage:active { cursor: grabbing; }
+.crop-box {
+  position: relative;
+  width: min(260px, 86cqmin);
+  aspect-ratio: 1;
+  background:
+    conic-gradient(var(--hairline) 25%, transparent 0 50%, var(--hairline) 0 75%, transparent 0) 0 0 / 16px 16px,
+    var(--field-bg);
+  pointer-events: none;
 }
 .crop-img {
   position: absolute;
   user-select: none;
   -webkit-user-drag: none;
 }
-.crop-box {
+/* A light and dark pair remains visible on either extreme of the image. */
+.crop-box::after {
+  content: '';
   position: absolute;
-  box-sizing: border-box;
-  border: 2px solid #ffffff;
-  border-radius: 4px;
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.6);
-  pointer-events: none;
+  inset: 0;
+  outline: 1px solid rgb(255 255 255 / 92%);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 55%), 0 0 0 560px rgb(0 0 0 / 48%);
+}
+.crop-stage:is(:active, :focus-visible) .crop-box::after {
+  --guide: rgb(255 255 255 / 54%) 0 1px, transparent 1px;
+  background:
+    linear-gradient(90deg, var(--guide)) 0 0 / calc(100% / 3) 100%,
+    linear-gradient(var(--guide)) 0 0 / 100% calc(100% / 3);
 }
 .crop-zoom {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 14px;
-  font-size: 12px;
-  color: var(--fg-3);
+  font-size: var(--type-label);
+  color: var(--fg-2);
 }
 .crop-zoom .slider {
   flex: 1;
+  min-width: 0;
   width: auto;
 }
+.crop-zoom > span { color: var(--fg-2); }
+.crop-zoom output {
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
 .crop-hint {
-  margin-top: 8px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(--type-caption);
+  line-height: 1.5;
   color: var(--fg-3);
 }
 
@@ -2327,10 +2606,11 @@ textarea {
 .input,
 .select {
   width: 100%;
-  height: 34px;
-  padding: 0 11px;
+  min-width: 0;
+  height: var(--control-height);
+  padding: 0 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   background: var(--field-bg);
   color: var(--fg);
   font-size: 14px;
@@ -2338,22 +2618,23 @@ textarea {
   outline: none;
   transition: border-color 0.12s var(--ease);
 }
+/* Keep the field tint under the text, above the existing glass texture. */
+:is(input.input, textarea.input, .inline-edit-input) {
+  box-shadow: var(--field-shade, none);
+}
 .input::placeholder {
-  color: var(--fg-4);
+  color: var(--fg-3);
 }
 .input:focus,
 .select:focus {
   border-color: var(--brand);
 }
-/* Keep the browse button the same height as the input beside it. */
-.row .btn {
-  height: 34px;
-}
 .select {
   cursor: pointer;
 }
 .select option {
-  color: #16181d;
+  color: var(--fg);
+  background: Canvas;
 }
 
 /* ----------------------------------------------------------- custom select */
@@ -2363,14 +2644,14 @@ textarea {
 }
 .select-trigger {
   width: 100%;
-  height: 34px;
-  padding: 0 11px;
+  height: var(--control-height);
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: var(--control-radius);
   background: var(--field-bg);
   color: var(--fg);
   font-size: 14px;
@@ -2390,25 +2671,29 @@ textarea {
   white-space: nowrap;
 }
 .select-caret {
+  display: inline-flex;
   flex: 0 0 auto;
-  color: var(--fg-3);
-  font-size: 11px;
+  color: var(--fg-2);
+  transition: transform 0.18s var(--ease);
+}
+.select-trigger.open .select-caret {
+  transform: rotate(180deg);
 }
 .select-menu {
   position: fixed;
   z-index: 60;
-  padding: 6px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
   max-height: 260px;
-  overflow-y: auto;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--glass-2);
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  /* A short shadow keeps the trigger legible when the menu opens above it. */
+  box-shadow: var(--glass-rim), var(--shadow-panel);
   animation: selectIn 0.14s var(--ease);
 }
 @keyframes selectIn {
@@ -2419,12 +2704,23 @@ textarea {
     opacity: 1;
   }
 }
+.select-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 5px;
+}
 .select-option {
   flex: 0 0 auto;
   min-height: 36px;
-  padding: 6px 10px;
+  padding: 6px 7px;
   display: flex;
   align-items: center;
+  gap: 4px;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -2435,7 +2731,10 @@ textarea {
   cursor: pointer;
   transition: background 0.12s var(--ease);
 }
+.select-option svg { flex: none; }
 .select-option-label {
+  flex: 1;
+  line-height: 1.45;
   white-space: normal;
   overflow-wrap: anywhere;
   min-width: 0;
@@ -2443,6 +2742,9 @@ textarea {
 .select-option:hover,
 .select-option.highlighted {
   background: var(--glass-hover);
+}
+.select-option.highlighted:not(.active) {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .select-option.active {
   background: var(--brand);
@@ -2487,12 +2789,14 @@ textarea {
 }
 
 .error {
-  color: var(--error);
+  color: var(--readable-color, var(--error));
   font-size: 13px;
 }
 .hint {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--fg-3);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 /* ----------------------------------------------------------- gacha pools */
@@ -2522,34 +2826,25 @@ textarea {
   width: 176px;
   max-width: 100%;
 }
-.gacha-rank-filter .select-box,
-.history-dialog .select-box,
-.history-fields > * {
-  min-width: 0;
-}
-.history-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-  align-items: end;
-  gap: 10px;
-}
-.history-ocr-columns {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  align-items: start;
-}
-.history-dialog [role='cell'] .select-trigger {
-  height: 30px;
-  gap: 4px;
-  padding-inline: 6px;
-  font-size: 13px;
-}
+.gacha-rank-filter .select-box { min-width: 0; }
 .gallery-page .empty .media-row,
 .update-page .panel-head,
 .update-page .dl-row {
   flex-wrap: wrap;
 }
-.update-page .desc {
-  grid-template-columns: minmax(90px, min(34%, 200px)) minmax(0, 1fr);
+.update-page .panel-body > .hint { margin: 10px 0 0; line-height: 1.65; }
+.update-page .panel-body > .hint:first-child { margin-top: 0; }
+.update-page .update-task .panel-head { gap: 10px var(--section-gap); }
+.update-page .update-task .panel-head .page-actions { margin-inline-start: auto; }
+.update-page .update-progress { gap: 10px; }
+.update-page .update-progress-meta { gap: 8px; flex-wrap: wrap; line-height: 1.5; }
+.update-page .update-progress-meta > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.update-page .update-progress-meta > :last-child:not(:first-child) { font-weight: 600; color: var(--fg); }
+.update-page .update-progress-meta:last-child:has(> :only-child:empty) { display: none; }
+@media (max-width: 560px) {
+  .version-summary dd { font-size: 16px; }
+  .version-summary { column-gap: 8px; }
+  .update-page .dl-row-info { flex-basis: 120px; }
 }
 /* The update page's panel owns the rounded edge. Clip the header and the themed
    ornament to that same edge instead of letting a smaller decorative corner
@@ -2565,7 +2860,9 @@ textarea {
 .update-page .panel > .kl-ornament {
   border-radius: inherit;
 }
-/* Over the game background (not inside a glass card) → theme-colour foreground. */
+.pools-bar :is(.switch, .hint) {
+  color: var(--chrome-fg-2);
+}
 .pools-bar .panel-title {
   color: var(--chrome-fg);
 }
@@ -2579,25 +2876,27 @@ textarea {
 .dl-row {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-bottom: 14px;
+  gap: 12px;
+  margin-bottom: 4px;
 }
 .dl-row-info {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 4px;
+  overflow-wrap: anywhere;
 }
 .dl-row-percent {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 600;
   color: var(--fg);
   font-variant-numeric: tabular-nums;
 }
 .dl-row-sub {
-  font-size: 12px;
-  color: var(--fg-3);
+  font-size: 13px;
+  color: var(--fg-2);
   font-variant-numeric: tabular-nums;
 }
 .dl-row-eta {
@@ -2658,7 +2957,7 @@ textarea {
   flex: 0 0 auto;
   width: 260px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--panel-radius);
   background: var(--glass);
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
@@ -2700,8 +2999,7 @@ textarea {
   gap: 8px;
 }
 .pp-tier {
-  font-size: 11px;
-  letter-spacing: 0.06em;
+  font-size: 13px;
   text-transform: uppercase;
   color: var(--fg-3);
 }
@@ -2721,14 +3019,14 @@ textarea {
   align-items: center;
   gap: 8px;
   padding: 7px 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid var(--hairline);
   font-size: 13px;
 }
 .pool-row:last-child {
   border-bottom: none;
 }
 .pool-row:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
 .pool-row-name {
   min-width: 0;
@@ -2759,6 +3057,16 @@ textarea {
   position: absolute;
   inset: 0;
 }
+/* Keep the curve outside the clipped stage. Its SVG starts 130px below
+   its origin. The axis is centred in a 9px strip above the 1px divider.
+   Native anchoring follows scroll, late fonts and wrapped page actions. */
+[data-special-theme~='mitia'] .stage .page-header { anchor-name: --kl-page-heading; }
+.page-curve {
+  display: none;
+  position-anchor: --kl-page-heading;
+  top: calc(anchor(bottom, -1000px) - 135.5px);
+}
+.stage:not(:has(.page-header)) + .page-curve { display: none; }
 .app-anim-run .stage {
   animation: appIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -2780,9 +3088,19 @@ textarea {
   font-size: 13px;
   color: var(--fg-2);
 }
-.switch.disabled {
-  opacity: 0.5;
+.switch-label {
+  color: var(--fg-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.switch.disabled, .switch.disabled .switch-track {
   cursor: default;
+}
+.switch.disabled .switch-track {
+  opacity: .48;
+}
+.switch.disabled .switch-label {
+  color: var(--fg-3);
 }
 .switch-track {
   position: relative;
@@ -2801,8 +3119,17 @@ textarea {
 .switch-track[data-on='true'] {
   background: var(--brand);
 }
+/* An idle switch sits on a neutral track. The sampled selection colour
+   belongs to the brand-filled track only. Keep the same travel and shape. */
+.switch-track:not([data-on='true']) {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.switch-track:not([data-on='true']) .switch-knob {
+  background-color: var(--fg-2);
+}
 .switch-track:focus-visible {
-  box-shadow: 0 0 0 2px var(--brand-line);
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
 }
 .switch-knob {
   position: absolute;
@@ -2933,7 +3260,6 @@ textarea {
   break-inside: avoid;
   content-visibility: auto;
   contain-intrinsic-size: 220px 150px;
-  transition: border-color 0.12s var(--ease), transform 0.12s var(--ease);
 }
 .gallery-thumb img {
   width: 100%;
@@ -2941,14 +3267,59 @@ textarea {
   object-fit: cover;
   display: block;
 }
-.gallery-thumb:hover {
+.gallery-thumb:is(:hover, :focus-visible) {
   border-color: var(--brand-line);
 }
+.gallery-thumb:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--on-brand);
+}
 .thumb-placeholder {
-  display: block;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
   width: 100%;
   height: 100%;
+  padding-inline: 12px;
+  background: rgb(from var(--glass-2) r g b / .96);
+  color: var(--fg-2);
+  font-size: 12px;
 }
+.thumb-placeholder > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thumb-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  position: absolute;
+  inset: auto 0 0;
+  padding: 8px 12px;
+  color: var(--fg);
+  background-color: rgb(from var(--glass-2) r g b / .98);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity .16s var(--ease), transform .18s var(--ease);
+  pointer-events: none;
+}
+.gallery-thumb:is(:hover, :focus-visible) .thumb-caption {
+  opacity: 1;
+  transform: none;
+}
+.thumb-caption > span { color: var(--fg-2); }
+.gallery-thumb[data-slim] .thumb-caption { padding-block: 1px; }
+.gallery-thumb[data-slim] .thumb-placeholder { display: flex; align-items: center; }
 /* Pause continuous decoration in the launcher and in the click-particle layers
    that live outside `.app` (portal popups keep their short entrance animation so
    static controls stay visible while a game is running). */
@@ -2980,9 +3351,9 @@ textarea {
   height: 100%;
   background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.06) 0%,
-    rgba(255, 255, 255, 0.14) 50%,
-    rgba(255, 255, 255, 0.06) 100%
+    color-mix(in srgb, var(--fg) 4%, transparent) 0%,
+    color-mix(in srgb, var(--fg) 13%, transparent) 50%,
+    color-mix(in srgb, var(--fg) 4%, transparent) 100%
   );
   background-size: 200% 100%;
   animation: shimmer 1.3s linear infinite;
@@ -3005,7 +3376,7 @@ textarea {
 .progress {
   height: 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--fg) 15%, transparent);
   overflow: hidden;
 }
 .progress-fill {
@@ -3016,98 +3387,155 @@ textarea {
 .update-progress-meta {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
-  color: var(--fg-3);
+  font-size: 13px;
+  color: var(--fg-2);
   font-variant-numeric: tabular-nums;
 }
 
-/* ----------------------------------------------------------- viewer */
-.viewer {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  background: #0b0d12;
-}
 /* The self-update dialog has no clear click origin → expand from the centre. */
 .update-modal {
   transform-origin: center center !important;
 }
 
-.viewer-bar {
-  height: 44px;
+/* ----------------------------------------------------------- viewer */
+/* Keep a neutral surround for photographs and colour-critical media. */
+.viewer {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, rgb(var(--scrim-rgb)) 90%, var(--glass-2));
+  color: var(--fg);
+}
+.viewer-bar,
+.viewer-file,
+.viewer-actions,
+.viewer-zoom {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 8px 0 14px;
-  -webkit-app-region: drag;
-  background: rgba(18, 20, 26, 0.7);
-  border-bottom: 1px solid var(--line);
 }
+.viewer-bar {
+  flex: none;
+  justify-content: space-between;
+  min-height: 52px;
+  gap: 14px;
+  padding: 6px 8px 6px 16px;
+  -webkit-app-region: drag;
+  background-color: var(--glass-2);
+  background-image: var(--glass-sheen);
+  border-bottom: 1px solid var(--hairline);
+}
+.viewer-file { min-width: 0; gap: 10px; }
+.viewer-file > svg { flex: none; color: var(--fg-2); }
 .viewer-name {
   font-size: 13px;
-  color: var(--fg-2);
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.viewer-resolution {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-3);
+}
 .viewer-actions {
-  display: flex;
-  flex: 0 0 auto;
+  flex: none;
+  gap: 4px;
   -webkit-app-region: no-drag;
 }
+.viewer-zoom {
+  margin-inline-end: 6px;
+  padding: 2px;
+  border-radius: 11px;
+  border: 1px solid var(--hairline);
+  background: var(--field-bg);
+}
+.viewer-zoom .win-btn { width: 32px; height: 30px; }
+.viewer-zoom .viewer-percent {
+  width: auto;
+  min-width: 56px;
+  padding: 0 6px;
+  color: var(--fg);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.viewer-zoom .win-btn:disabled { opacity: .48; cursor: default; }
 .viewer-stage {
+  position: relative;
+  display: grid;
   flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
   overflow: hidden;
-  padding: 12px;
 }
 .viewer-img {
-  transform-origin: center center;
-  will-change: transform;
+  grid-area: 1 / 1;
+  max-width: none;
+  max-height: none;
   user-select: none;
   -webkit-user-drag: none;
 }
-/* Circular prev/next buttons: fixed gaussian blur + jelly press. `top` uses a
-   calc (not translateY) so the press-jelly `transform: scale()` doesn't fight it. */
+.viewer-stage img {
+  transform-origin: center;
+  cursor: grab;
+  touch-action: none;
+}
+.viewer-stage[data-dragging] img { cursor: grabbing; }
+.viewer-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.viewer-error {
+  padding: 16px;
+  max-width: calc(100% - 124px);
+  font-size: 13px;
+}
+.viewer-error .empty-icon { color: var(--fg-2); }
 .viewer-nav {
+  --diameter: clamp(38px, 5vw, 46px);
   position: absolute;
-  top: calc(50% - 28px);
-  width: 56px;
-  height: 56px;
+  top: calc(50% - var(--diameter) / 2);
+  width: var(--diameter);
+  height: var(--diameter);
   display: grid;
   place-items: center;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: 50%;
-  background: rgba(20, 20, 24, 0.32);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: #ffffff;
-  font-size: 36px;
-  line-height: 1;
-  padding-bottom: 4px;
+  background-color: color-mix(in srgb, var(--glass-overlay) 60%, rgb(var(--scrim-rgb)));
+  background-image: var(--glass-sheen);
+  backdrop-filter: var(--glass-backdrop);
+  box-shadow: var(--glass-rim), var(--shadow-panel);
+  color: var(--fg);
   cursor: pointer;
-  z-index: 2;
-  transition:
-    opacity 0.25s var(--ease),
-    background 0.15s var(--ease);
+  z-index: 1;
+  transition: opacity .2s var(--ease), background-color .15s var(--ease), transform .16s var(--ease);
 }
-.viewer-nav.prev {
-  left: 16px;
+.viewer-nav.prev { left: clamp(12px, 2vw, 24px); }
+.viewer-nav.next { right: clamp(12px, 2vw, 24px); }
+.viewer-nav:active { transform: scale(.94); }
+.viewer-nav:is(:hover, :focus-visible) {
+  background-color: color-mix(in srgb, var(--brand) 26%, rgb(var(--scrim-rgb)));
 }
-.viewer-nav.next {
-  right: 16px;
-}
-.viewer-nav:hover {
-  background: rgba(40, 40, 46, 0.5);
-}
-/* Fade out after the pointer is idle (see Viewer.tsx). */
-.viewer-nav.hidden {
+.viewer-nav[data-idle]:not(:hover, :focus-visible) {
   opacity: 0;
   pointer-events: none;
+}
+.viewer :focus-visible { outline-color: var(--fg); outline-offset: 1px; }
+@media (max-width: 720px) {
+  .viewer-bar { padding-left: 12px; gap: 8px; }
+  .viewer-actions { gap: 0; }
+  .viewer-actions > .win-btn { width: 34px; }
+  .viewer-zoom { margin-inline-end: 4px; }
+  .viewer-resolution { display: none; }
+}
+@media (max-width: 520px) {
+  .viewer-file > svg { display: none; }
+  .viewer-zoom .viewer-percent { min-width: 50px; }
 }
 
 /* =========================================================================
@@ -3119,75 +3547,70 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/* Typed paint resolves colour-mix() to a computed colour for local contrast. */
+@property --focus-source {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: CanvasText;
+}
 :focus-visible {
-  outline: 2px solid var(--brand);
+  --focus-source: var(--kl-keyboard-color, var(--kl-focus-color, var(--brand)));
+  outline: 2px solid var(--focus-ink, var(--focus-source));
   outline-offset: 2px;
 }
-/* Text fields already get a ring from their focus style — avoid a double outline. */
-.input:focus-visible,
-.select:focus-visible,
-textarea:focus-visible {
-  outline: none;
+/* Clip-path cuts off external outlines on bevelled theme controls. */
+:root .app [data-inset-focus]:focus-visible {
+  --focus-gap: -3px;
+  outline-offset: var(--focus-gap) !important;
+}
+:root[data-special-focus-ring='mitia'] :focus-visible {
+  --focus-source: var(--kl-keyboard-color, var(--kl-focus-color, #e8c87a));
+}
+@media (forced-colors: none) {
+  /* Keep each theme's frame, underline, or corner shape. */
+  :root .app :focus-visible:not([data-kl-keyboard-focus='corners'], [data-kl-keyboard-focus='underline'],
+      .is-critical *, .theme-rescue *) {
+    outline-color: var(--focus-ink, var(--focus-source)) !important;
+  }
+}
+:is(.input,.select,textarea):focus-visible {
+  outline: 2px solid var(--focus-ink, var(--focus-source));
+  outline-offset: 1px;
+}
+:is(.seg,.tab):focus-visible {
+  z-index: 2;
+  outline-offset: 1px;
+}
+:where(.modal-body,.page-body,.select-options) { scroll-padding-block: 8px; }
+@media (forced-colors: active) {
+  :root .app :focus-visible { outline: 2px solid Highlight !important; }
 }
 
-/* Frosted panels get a soft elevation and a hairline top highlight. */
+/* Keep groups close to the page and reserve the stronger lift for popups. */
 .panel,
 .settings,
 .list,
 .pool-col,
 .stat-card,
 .glass,
-.pt-card,
+.pt-card {
+  box-shadow: var(--glass-rim), var(--shadow-panel);
+}
 .modal {
-  box-shadow:
-    0 12px 34px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-/* ---------- buttons ---------- */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
-  height: 36px;
-  border-radius: 10px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  transition:
-    background 0.15s var(--ease),
-    border-color 0.15s var(--ease),
-    box-shadow 0.15s var(--ease);
-}
-.btn.primary {
-  background: var(--brand);
-}
-.btn.primary:hover {
-  background: var(--brand-hover);
-}
-.btn.sm {
-  height: 30px;
-  border-radius: 8px;
-}
-
-/* ---------- rail ---------- */
-.rail-item {
-  transition:
-    background 0.15s var(--ease),
-    color 0.15s var(--ease);
-}
-.rail-item.active {
-  /* The themed thumb provides the background now; the icon follows the theme
-     colour (black or white), not the wallpaper. */
-  color: var(--on-brand);
+  box-shadow: var(--glass-rim), var(--shadow-popup);
 }
 
 /* ---------- top game switcher ---------- */
 .game-chip:hover {
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 19%);
 }
 .game-chip.active {
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--chrome-fg) 32%, transparent),
+    0 3px 12px rgb(0 0 0 / 24%);
+}
+.games[data-overflow] .game-chip.active {
+  border-width: 2px;
 }
 
 /* ---------- home ---------- */
@@ -3201,9 +3624,7 @@ textarea:focus-visible {
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
   border: 1px solid var(--line);
-  box-shadow:
-    0 10px 30px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--glass-rim), var(--shadow-panel);
 }
 .playtime-pill,
 .start-btn {
@@ -3213,40 +3634,52 @@ textarea:focus-visible {
   justify-content: center;
 }
 .playtime-pill {
-  padding: 0 22px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  padding: 0 20px;
+  font-weight: 600;
+  transition: border-color 160ms var(--ease), background-color 160ms var(--ease);
   cursor: pointer;
   color: var(--fg);
 }
 .playtime-pill:hover {
-  background: rgba(255, 255, 255, 0.16);
+  border-color: var(--line-strong);
+  background-color: color-mix(in srgb, var(--glass-overlay) 88%, var(--fg) 12%);
 }
 
-/* Start button: subtle theme glow + a white reflection that sweeps on hover. */
+/* Shared cap geometry keeps pause/resume and launch hit regions distinct. */
 .start-btn {
   --glow: var(--brand);
   position: relative;
   overflow: hidden;
-  /* Fixed width so every state (启动 / 开始更新 / 停止 / 进度) keeps the same
-     footprint and the home modules never shift. */
   width: 138px;
-  box-sizing: border-box;
   padding: 0;
-  background: #ffffff;
-  letter-spacing: 0.16em;
-  box-shadow:
-    0 12px 30px rgba(0, 0, 0, 0.34),
-    0 0 8px -3px var(--glow);
-  transition:
-    box-shadow 0.25s var(--ease),
-    transform 0.1s var(--ease);
+  border: 1px solid color-mix(in srgb, var(--on-brand) 12%, transparent);
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--on-brand);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 4px 14px rgb(0 0 0 / 18%),
+    0 7px 24px -6px color-mix(in srgb, var(--glow) 45%, transparent);
+  transition: background-color 160ms var(--ease), box-shadow 200ms var(--ease), transform 100ms var(--ease);
 }
+.start-label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  z-index: 1;
+}
+.launch-play { display: inline-flex; margin-inline-end: 2px; }
+.start-btn[data-kl-area] .launch-play { display: none; }
+.start-btn .scroll-text { min-width: 0; }
 /* States with a cap circle keep the label a fixed gap to the right of it, so
    the pre-download ("启动") and update ("42%") labels line up. */
 .start-btn.has-circle {
-  justify-content: flex-start;
-  padding-left: 62px;
+  padding-inline: 50px 12px;
+  letter-spacing: 0.035em;
 }
 .start-btn::after {
   content: '';
@@ -3255,23 +3688,23 @@ textarea:focus-visible {
   background: linear-gradient(
     115deg,
     rgba(255, 255, 255, 0) 34%,
-    rgba(255, 255, 255, 0.98) 50%,
+    rgba(255, 255, 255, 0.24) 50%,
     rgba(255, 255, 255, 0) 66%
   );
   transform: translateX(-130%);
   opacity: 0;
   pointer-events: none;
 }
-.start-btn:hover {
-  background: linear-gradient(180deg, #ffffff 0%, #eaeef6 100%);
-  box-shadow:
-    0 16px 40px rgba(0, 0, 0, 0.42),
-    0 0 13px -2px var(--glow),
-    0 0 22px -5px var(--glow);
+.start-btn:enabled:hover {
+  background-color: var(--brand-hover);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%), 0 5px 16px rgb(0 0 0 / 20%),
+    0 8px 28px -4px color-mix(in srgb, var(--glow) 55%, transparent);
 }
-.start-btn:hover::after {
-  opacity: 1;
-  animation: btnFlow 1.9s var(--ease) infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .start-btn:enabled:hover::after {
+    opacity: 1;
+    animation: btnFlow 1.1s var(--ease);
+  }
 }
 @keyframes btnFlow {
   0% {
@@ -3285,20 +3718,13 @@ textarea:focus-visible {
 .start-btn:active {
   transform: scale(0.975);
 }
-.start-btn.update {
-  --glow: var(--brand);
-  background: var(--brand);
-  color: var(--on-brand);
-}
-.start-btn.update:hover {
-  background: var(--brand-hover);
-}
 .start-btn.stop {
-  --glow: var(--error);
-  background: var(--error);
+  --glow: var(--danger-fill);
+  background-color: var(--danger-fill);
+  color: var(--on-danger);
 }
-.start-btn.stop:hover {
-  background: #e34b50;
+.start-btn.stop:enabled:hover {
+  background-color: color-mix(in srgb, var(--danger-fill) 88%, black);
 }
 
 .confirm-modal {
@@ -3306,6 +3732,8 @@ textarea:focus-visible {
 }
 .confirm-text {
   margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
   font-size: 14px;
   line-height: 1.6;
   color: var(--fg);
@@ -3363,20 +3791,6 @@ textarea:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- page ---------- */
-.page-title {
-  font-size: 24px;
-  letter-spacing: -0.02em;
-}
-.page-subtitle {
-  letter-spacing: 0.02em;
-}
-.panel-title {
-  letter-spacing: 0.01em;
-}
-
-/* ---------- stats ---------- */
-
 /* ---------- progress ---------- */
 .progress {
   height: 10px;
@@ -3390,7 +3804,7 @@ textarea:focus-visible {
 /* ---------- inputs ---------- */
 .input:focus,
 .select:focus {
-  box-shadow: 0 0 0 3px var(--brand-dim);
+  box-shadow: var(--field-shade, inset 0 0 transparent), 0 0 0 3px var(--brand-dim);
 }
 
 /* ---------- gallery / pools ---------- */
@@ -3401,97 +3815,115 @@ textarea:focus-visible {
     box-shadow 0.15s var(--ease);
 }
 .gallery-thumb:hover {
-  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-panel);
 }
 .pool-col:hover {
   border-color: var(--brand-line);
 }
 
-/* ---------- modal ---------- */
-.modal {
-  border-radius: 18px;
+/* Nested, independently scrollable lists need a visible position indicator.
+   Preserve a fixed gutter so the last column never moves when a list grows. */
+:where(.pool-records, .ticket-shelf, .draw-events, .select-options, .font-list) {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 36%, transparent) transparent;
 }
 
-/* ---------- toast ---------- */
-.toast {
-  border-radius: 12px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+/* The axes and the seven daily rows share one set of tracks. No JS sizing
+   pass, fractional-cell drift or extra scroll bar at a column boundary. */
+.playtime-page .panel {
+  --hm-ink: var(--readable-color, color-mix(in oklab, var(--brand) 82%, var(--fg)));
 }
-
-/* ---------- scrollbar ---------- */
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border-radius: 8px;
+.playtime-page .panel-head {
+  flex-wrap: wrap;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
+@media (max-width: 740px) {
+  .playtime-page .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-
-/* ---------- play-time heatmap (GitHub-style) ---------- */
 .heatmap-wrap {
-  overflow-x: auto;
-  overflow-y: hidden;
-  /* Room for the cell outline: it is drawn outside the cell and would otherwise
-     be clipped by `overflow` (worst on the top row). */
+  container-type: inline-size;
   padding: 4px;
 }
 .heatmap {
   display: grid;
-  grid-auto-flow: column;
-  grid-template-rows: repeat(7, var(--hm-cell, 13px));
-  grid-auto-columns: var(--hm-cell, 13px);
-  gap: var(--hm-gap, 3px);
+  gap: clamp(2px, 0.26vw, 5px);
+  grid-template-columns: 24px repeat(var(--hm-weeks), minmax(0, 1fr));
+  grid-template-rows: 26px repeat(7, auto);
+  color: var(--fg-2);
+  font-size: 12px;
+}
+.hm-months {
+  grid-area: 1 / 2 / 2 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  white-space: nowrap;
+}
+.hm-months > span {
   width: max-content;
+  grid-row: 1;
+  color: var(--fg);
+}
+.hm-weekday {
+  grid-column: 1;
+  align-self: center;
+  line-height: 8px;
+  color: var(--fg);
+}
+.hm-days {
+  display: grid;
+  grid-area: 2 / 2 / -1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  grid-auto-flow: column;
 }
 .hm-cell {
-  width: var(--hm-cell, 13px);
-  height: var(--hm-cell, 13px);
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.06);
-  border: none;
-  padding: 0;
-  /* Selection follows the pointer (see PlayTimeView), so no pointer cursor. */
-  cursor: default;
-  transition: outline-color 0.12s var(--ease);
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  border-radius: clamp(2px, 0.26vw, 5px);
   outline: 1px solid transparent;
-  outline-offset: 0;
 }
-.hm-cell:hover {
-  outline-color: var(--on-brand-soft);
+.hm-days .hm-cell {
+  width: 100%;
+  aspect-ratio: 1;
+  max-height: 26px;
 }
+/* Keep one week per column, including narrow embedded and zoomed layouts. */
+@container (width < 610px) {
+  .heatmap { gap: 2px 1px; }
+  .hm-month-unit { display: none; }
+  .hm-days .hm-cell { min-height: 7px; border-radius: 1.5px; }
+}
+@container (width < 430px) {
+  .hm-months > span:nth-child(even) { display: none; }
+}
+.hm-cell[data-level='1'] { background: color-mix(in srgb, var(--hm-ink) 32%, transparent); }
+.hm-cell[data-level='2'] { background: color-mix(in srgb, var(--hm-ink) 53%, transparent); }
+.hm-cell[data-level='3'] { background: color-mix(in srgb, var(--hm-ink) 76%, transparent); }
+.hm-cell[data-level='4'] { background: var(--hm-ink); }
 .hm-cell.selected {
-  outline: 1.5px solid var(--on-brand);
-}
-.hm-cell.empty {
-  display: block;
-  padding: 0;
-  gap: 0;
-  background: transparent;
-  cursor: default;
-  pointer-events: none;
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
 }
 .hm-legend {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 4px;
-  margin-top: 10px;
   font-size: 12px;
-  color: var(--fg-3);
+  color: var(--fg-2);
 }
 .hm-legend .hm-cell {
   width: 12px;
   height: 12px;
-  cursor: default;
-}
-.hm-legend .hm-cell:hover {
-  outline-color: transparent;
 }
 .hm-selected {
-  margin-top: 10px;
+  width: fit-content;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   color: var(--fg-2);
-  min-height: 18px;
 }
 .hm-selected b {
   color: var(--fg);
@@ -3499,30 +3931,38 @@ textarea:focus-visible {
 
 /* -------------------------------------------------- settings · about box */
 .settings-section {
-  /* Same 18px left/right inset as `.settings-row` so nothing looks flush. */
-  padding: 18px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: var(--panel-inset);
+  border-top: 1px solid var(--hairline);
+}
+.settings-section-title,
+.settings-group-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--fg);
+  font-size: 15px;
+  line-height: 1.5;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.settings-section-title::before,
+.settings-group-title::before {
+  content: '';
+  width: 3px;
+  height: 1em;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--brand) 80%, var(--fg));
+  border-radius: 2px;
 }
 .settings-section-title {
   margin-bottom: 12px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  opacity: 0.55;
 }
-/* Group heading inside a settings list / form. */
 .settings-group-title {
-  padding: 20px 18px 6px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  opacity: 0.5;
+  padding: 18px var(--panel-inset) 6px;
 }
-.settings-group-title:first-child {
-  /* The gap to the card's top edge must match the gap a later title has to the
-     previous row's border (which equals the title's own top padding). */
-  padding-top: 20px;
+.settings-group-title + .settings-row,
+.settings-group-title + .collapse > .collapse-head > .settings-row {
+  padding-top: 10px;
 }
 
 /* ---------------------------------------------------- game discovery */
@@ -3661,68 +4101,141 @@ textarea:focus-visible {
   padding: 12px 18px;
   border-top: 1px solid var(--line);
 }
+.storage-section, .about-section {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
 .about-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 8px 0;
 }
 .about-line.column {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding-top: 16px;
 }
-.about-key {
+.about-key, .usage-value {
+  min-width: 0;
   font-size: 13px;
-  font-weight: 600;
-  opacity: 0.7;
+  line-height: 1.5;
+  color: var(--fg-2);
 }
 .usage-value {
-  font-size: 13px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  opacity: 0.75;
+  white-space: nowrap;
+  color: var(--fg);
 }
+.usage-value small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-2);
+  margin-right: 4px;
+}
+.storage-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(256px, 1fr) max-content;
+  column-gap: 16px;
+}
+.storage-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.storage-row .about-key { color: var(--fg); font-size: 14px; }
+.storage-row .btn { width: 100%; }
+.storage-sizes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+  text-align: end;
+}
+.storage-sizes .usage-value:last-child { grid-column: 2; }
+.storage-summary { padding: 12px 0 16px; }
+.storage-summary .hint { flex: 1 1 200px; }
+.storage-kept {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(274px, 100%), 1fr));
+  gap: 8px 32px;
+  padding: 16px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  border-radius: var(--control-radius);
+}
+.storage-kept .settings-name { grid-column: 1 / -1; margin-bottom: 4px; }
+.storage-kept .about-line { padding: 0; }
+@container (width < 580px) {
+  .storage-list { grid-template-columns: minmax(0, 1fr) max-content; }
+  .storage-row { row-gap: 4px; padding-block: 12px; }
+  .storage-row .btn { grid-area: 1 / 2 / 3; }
+  .storage-sizes { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  .storage-kept { padding: 12px; gap: 6px; }
+}
+@container (width < 315px) {
+  .storage-list { grid-template-columns: minmax(0, 1fr); }
+  .storage-row .btn { grid-area: auto; margin-top: 4px; }
+}
+.about-section .about-line + .about-line {
+  margin-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.about-section .about-key { color: var(--fg); font-weight: 600; font-size: 14px; }
 .about-deps {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  gap: 16px 24px;
 }
 .about-dep {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: 3px;
   font-size: 13px;
+  line-height: 1.5;
+  min-width: 0;
 }
-.about-dep > span {
-  flex: 0 0 auto;
-  font-weight: 600;
-}
+.about-dep > span { font-weight: 600; color: var(--fg); }
 .about-dep > em {
-  flex: 1 1 auto;
   font-style: normal;
-  font-size: 12px;
-  opacity: 0.6;
+  color: var(--fg-2);
 }
-.about-link {
-  flex: 0 0 auto;
+.about-section .about-link[data-ink-surface], .about-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
   padding: 0;
   border: 0;
-  background: none;
-  color: var(--brand);
+  background-color: transparent;
+  color: var(--readable-color, var(--fg));
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
-  text-align: right;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
+.about-link svg { flex: none; }
 .about-link:hover {
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .about-disclaimer {
-  margin: 14px 0 0;
-  font-size: 12px;
-  line-height: 1.7;
-  opacity: 0.5;
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-3);
 }
 
 /* ------------------------------------------- rail: launcher update slot */
@@ -3840,179 +4353,7 @@ textarea:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-/* ------------------------------------- self-drawn installer / uninstaller */
-.setup {
-  position: fixed;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 18px;
-}
-.setup-drag {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 40px;
-  -webkit-app-region: drag;
-}
-.setup-card {
-  width: 100%;
-  max-width: 560px;
-  display: flex;
-  flex-direction: column;
-  border-radius: 16px;
-  border: 1px solid var(--line);
-  background: var(--glass);
-  backdrop-filter: var(--glass-backdrop);
-  -webkit-backdrop-filter: var(--glass-backdrop);
-  overflow: hidden;
-}
-.setup-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--line);
-}
-.setup-logo {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-}
-.setup-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--fg);
-}
-.setup-sub {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--fg-3);
-}
-.setup-close {
-  margin-left: auto;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--fg-2);
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-}
-.setup-close:hover {
-  background: var(--glass-hover);
-  color: var(--fg);
-}
-.setup-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 232px;
-  padding: 18px;
-}
-.setup-label {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  opacity: 0.55;
-}
-.setup-path {
-  display: flex;
-  gap: 8px;
-  -webkit-app-region: no-drag;
-}
-.setup-path input {
-  flex: 1;
-  min-width: 0;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: rgba(0, 0, 0, 0.25);
-  color: var(--fg);
-  font-size: 13px;
-}
-.setup-note {
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--fg-2);
-  word-break: break-all;
-}
-.setup-warn {
-  margin-top: 6px;
-  font-size: 12.5px;
-  line-height: 1.7;
-  color: #f0b429;
-}
-.setup-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--fg-3);
-  font-variant-numeric: tabular-nums;
-}
-.setup-current {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.setup-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.setup-list li {
-  display: flex;
-  justify-content: space-between;
-  gap: 14px;
-  font-size: 13px;
-  color: var(--fg);
-}
-.setup-list em {
-  font-style: normal;
-  text-align: right;
-  color: var(--fg-3);
-  word-break: break-all;
-}
-.setup-check {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--fg);
-  cursor: pointer;
-}
-.setup-check-path {
-  display: block;
-  font-style: normal;
-  font-size: 11.5px;
-  color: var(--fg-3);
-  word-break: break-all;
-}
-/* Plain theme-coloured progress bar — the ring is reserved for upgrades. */
-.setup-bar {
-  height: 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
-}
-.setup-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--brand);
-  transition: width 0.2s ease;
-}
+/* Indeterminate linear progress shared by the setup and game update views. */
 .setup-bar-indeterminate {
   width: 35%;
   animation: setup-bar-run 1.1s ease-in-out infinite;
@@ -4025,14 +4366,6 @@ textarea:focus-visible {
     margin-left: 100%;
   }
 }
-.setup-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 14px 18px;
-  border-top: 1px solid var(--line);
-}
-
 /* -------------------------------------------------- launcher update dialog */
 .update-modal {
   width: min(520px, 90vw);
@@ -4074,348 +4407,6 @@ textarea:focus-visible {
   opacity: 0.65;
 }
 
-/* ------------------------- installer / uninstaller: full-window redesign ---
-   (later rules override the earlier dialog-style .setup block) */
-.setup {
-  display: flex;
-  flex-direction: column;
-  place-items: unset;
-  padding: 30px 40px 24px;
-  overflow: hidden;
-  background: radial-gradient(120% 130% at 8% 0%, #0f5f86 0%, #0d2a4c 46%, #080e1a 100%);
-}
-/* Aurora: blurred blobs in the theme colour (+ two complements), slowly moving. */
-.setup-aurora {
-  position: absolute;
-  inset: -25%;
-  z-index: 0;
-  pointer-events: none;
-}
-.setup-aurora > span {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(90px);
-  opacity: 0.5;
-  will-change: transform;
-}
-.aurora-a {
-  width: 46vw;
-  height: 46vw;
-  left: 0;
-  top: -10%;
-  background: radial-gradient(circle at 40% 40%, var(--brand), transparent 68%);
-  animation: aurora-a 22s ease-in-out infinite;
-}
-.aurora-b {
-  width: 40vw;
-  height: 40vw;
-  right: 2%;
-  top: 6%;
-  opacity: 0.36;
-  background: radial-gradient(circle at 50% 50%, #26d0c8, transparent 70%);
-  animation: aurora-b 26s ease-in-out infinite;
-}
-.aurora-c {
-  width: 52vw;
-  height: 52vw;
-  left: 20%;
-  bottom: -28%;
-  opacity: 0.32;
-  background: radial-gradient(circle at 50% 50%, #6f5bff, transparent 70%);
-  animation: aurora-c 30s ease-in-out infinite;
-}
-@keyframes aurora-a {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(6%, 9%, 0) scale(1.18);
-  }
-}
-@keyframes aurora-b {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1.05);
-  }
-  50% {
-    transform: translate3d(-9%, 7%, 0) scale(0.92);
-  }
-}
-@keyframes aurora-c {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(10%, -7%, 0) scale(1.12);
-  }
-}
-/* Faint grid fading out towards the bottom, for a more "designed" feel. */
-.setup-grid {
-  position: absolute;
-  inset: 0;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
-  background-size: 46px 46px;
-  -webkit-mask-image: radial-gradient(130% 95% at 50% 0%, #000 28%, transparent 76%);
-  mask-image: radial-gradient(130% 95% at 50% 0%, #000 28%, transparent 76%);
-}
-.setup-top {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-.setup-logo {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
-}
-.setup-brand-name {
-  font-size: 22px;
-  font-weight: 800;
-  letter-spacing: 0.01em;
-  color: #ffffff;
-}
-.setup-brand-sub {
-  margin-top: 3px;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.62);
-}
-.setup-close {
-  margin-left: auto;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.8);
-}
-.setup-close:hover {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
-}
-.setup-main {
-  position: relative;
-  z-index: 2;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 18px;
-  padding: 10px 0;
-}
-.setup-center {
-  position: relative;
-  z-index: 2;
-  flex: 1;
-  display: grid;
-  place-content: center;
-  gap: 8px;
-  text-align: center;
-}
-.setup-steps {
-  display: flex;
-  gap: 20px;
-}
-.setup-step {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.45);
-}
-.setup-step > span {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  border: 1px solid currentColor;
-  font-size: 11px;
-  font-weight: 700;
-}
-.setup-step.active {
-  color: #ffffff;
-}
-.setup-step.active > span {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: var(--on-brand);
-}
-.setup-step.done {
-  color: rgba(255, 255, 255, 0.78);
-}
-.setup-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.setup-title-lg {
-  margin: 0;
-  font-size: 30px;
-  font-weight: 800;
-  letter-spacing: 0.01em;
-  color: #ffffff;
-}
-.setup-sub {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.75;
-  color: rgba(255, 255, 255, 0.66);
-}
-.setup-field {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.setup-field-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.62);
-}
-.setup-path {
-  display: flex;
-  gap: 10px;
-  max-width: 720px;
-}
-.setup-path input {
-  flex: 1;
-  min-width: 0;
-  height: 44px;
-  padding: 0 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(0, 0, 0, 0.32);
-  color: #ffffff;
-  font-size: 14px;
-}
-.setup-path input:focus {
-  outline: none;
-  border-color: var(--brand);
-}
-/* Match the input exactly (the plain .btn is 36px, the field is 44px). */
-.setup-path .btn {
-  height: 44px;
-  padding: 0 20px;
-  border-radius: 12px;
-  font-size: 14px;
-}
-.setup-note {
-  max-width: 760px;
-  font-size: 13.5px;
-  line-height: 1.8;
-  color: rgba(255, 255, 255, 0.8);
-  word-break: break-all;
-}
-.setup-warn {
-  margin-top: 6px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: #ffd166;
-}
-.setup-warn-block {
-  max-width: 760px;
-}
-.setup-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  max-width: 720px;
-  font-size: 12.5px;
-  color: rgba(255, 255, 255, 0.5);
-  font-variant-numeric: tabular-nums;
-}
-.setup-current {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.setup-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 28px;
-  max-width: 780px;
-}
-.setup-list li {
-  display: flex;
-  justify-content: space-between;
-  gap: 14px;
-  padding-bottom: 8px;
-  font-size: 13.5px;
-  color: #ffffff;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-}
-.setup-list em {
-  font-style: normal;
-  text-align: right;
-  color: rgba(255, 255, 255, 0.6);
-  word-break: break-all;
-}
-.setup-check {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  max-width: 760px;
-  font-size: 13.5px;
-  line-height: 1.7;
-  color: #ffffff;
-  cursor: pointer;
-}
-.setup-check .checkbox {
-  align-items: flex-start;
-  color: inherit;
-}
-.setup-check .checkbox-label {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.setup-check-path {
-  display: block;
-  font-style: normal;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.5);
-  word-break: break-all;
-}
-/* Plain theme-coloured progress bar — the ring is reserved for upgrades. */
-.setup-bar {
-  max-width: 720px;
-  height: 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
-}
-.setup-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--brand), #6fe3ff);
-  transition: width 0.2s ease;
-}
-.setup-bar-indeterminate {
-  width: 35%;
-  animation: setup-bar-run 1.1s ease-in-out infinite;
-}
-.setup-actions {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-.setup-actions .btn {
-  height: 40px;
-  padding: 0 22px;
-  border-radius: 11px;
-  font-size: 14px;
-}
-
 /* ---------------------------------------------------- material surface texture
    Every frosted surface paints the current material's `--glass-sheen` layer
    (云母颗粒 or 高光光带). Declared last so it wins over the `background`
@@ -4433,7 +4424,6 @@ textarea:focus-visible {
 .home-info,
 .playtime-pill,
 .welcome,
-.setup-card,
 .glass-pop {
   background-image: var(--glass-sheen);
   background-repeat: var(--glass-repeat, no-repeat);
@@ -4516,10 +4506,8 @@ textarea:focus-visible {
   }
 }
 
-/* ---------------------------------------------------- component surfaces
-   A component NOT wrapped in a material surface uses the current material as its
-   background; one that IS wrapped uses a light translucent black (just a slight
-   darken, no double material). Declared last so it wins (except `.primary`). */
+/* Material surfaces own their texture. Child controls use a single tint,
+   so changing brightness or material cannot paint a second backdrop. */
 .tabs,
 .segmented,
 .input,
@@ -4535,41 +4523,31 @@ textarea:focus-visible {
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
 }
-.settings .segmented,
-.settings .input,
-.settings .select,
-.settings .select-trigger,
-.settings .font-item,
-.settings .color-trigger,
-.settings .btn,
-.modal .btn,
-.modal .input,
-.modal .select,
-.modal .select-trigger,
-.modal .segmented,
-.panel .segmented,
-.list .segmented {
-  background: rgba(0, 0, 0, 0.16);
+/* Give controls over bare wallpaper a little extra separation. Child fields
+   already sit on their parent's glass and use the lighter fill below. */
+.page-header .btn:not(.primary,.danger,.ghost), .page-header .btn.page-back, .page-header > .page-actions > .tabs {
+  background-color: color-mix(in srgb, var(--glass) 64%,
+    rgba(var(--scrim-rgb), calc(2.4 * var(--scrim-strength, .5))));
+}
+.collapse.open > .collapse-head .btn.ghost {
+  color: var(--fg);
+}
+:where(.settings, .modal, .panel, .list) :is(.segmented, .input, .select, .select-trigger, .font-item, .color-trigger),
+:where(.settings, .modal, .panel, .list, .home-info, .method-card, .ll-card) .btn {
+  background-color: color-mix(in srgb, var(--field-bg) 68%, transparent);
   background-image: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-/* No material-on-material inside an existing glass surface. Controls keep a
-   flat translucent fill; only dialogs / floating layers may carry the material. */
-.panel .btn,
-.panel .input,
-.panel .select,
-.panel .select-trigger,
-.list .btn,
-.list .input,
-.list .select,
-.list .select-trigger,
-.home-info .btn,
-.method-card .btn,
-.ll-card .btn {
-  background-image: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+:where(.settings, .modal, .panel, .list, .home-info, .method-card, .ll-card) .btn {
+  background-color: color-mix(in srgb, var(--field-bg) 52%, transparent);
+}
+:where(.settings, .modal, .panel, .list) .btn.ghost {
+  /* Avoid a fill derived from its own ink, which can oscillate on grey. */
+  background-color: color-mix(in srgb, var(--field-bg) 32%, transparent);
+}
+:where(.settings, .modal, .panel, .list) .btn.ghost:enabled:hover {
+  background-color: color-mix(in srgb, var(--field-bg) 58%, transparent);
 }
 .settings .switch-track,
 .modal .switch-track,
@@ -4592,17 +4570,6 @@ textarea:focus-visible {
     rgba(255, 255, 255, 0) 55%
   );
 }
-/* Linked-launch capsules sit on the themed games-bar surface: use a flat fill
-   instead of a second glass layer. */
-.linked-cap {
-  background-color: rgba(8, 12, 20, 0.34);
-  background-image: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  box-shadow: none;
-  will-change: transform;
-}
-
 /* ================================================== launch drawer (multi method)
    The button + drawer together form a single-choice control: the button is the
    default choice, the drawer lists the others. Respects the current material. */
@@ -4694,9 +4661,13 @@ textarea:focus-visible {
   font-size: 13px;
   color: var(--fg-2);
 }
-.checkbox.disabled,
-.radio.disabled {
-  opacity: 0.5;
+.checkbox.disabled .checkbox-box, .radio.disabled .radio-dot {
+  cursor: not-allowed;
+  opacity: .58;
+}
+.checkbox.disabled .checkbox-label, .radio.disabled .radio-label {
+  color: var(--fg-3);
+  cursor: not-allowed;
 }
 .checkbox-box {
   width: 22px;
@@ -4719,6 +4690,7 @@ textarea:focus-visible {
 .checkbox-label,
 .radio-label {
   cursor: pointer;
+  color: var(--fg-2);
 }
 .radio-dot {
   width: 22px;
@@ -4751,22 +4723,22 @@ textarea:focus-visible {
 /* ---------------------------------------------------- wallpaper home module */
 .wallpaper-switch {
   display: flex;
-  gap: 15px;
+  gap: 8px;
 }
 .wp-btn {
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
   padding: 0;
-  border-radius: 16px;
+  border-radius: 12px;
   color: var(--fg);
   cursor: pointer;
   transition:
     transform 0.15s var(--ease),
     background-color 0.15s var(--ease);
 }
-.wp-btn:hover {
+.wp-btn:enabled:hover {
   background-color: var(--glass-hover);
 }
 .wp-btn:active {
@@ -4874,7 +4846,8 @@ textarea:focus-visible {
   padding: 0 14px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background-color: rgba(8, 12, 20, 0.34);
+  /* The row shares the games bar's surface. Keep a single, readable tint. */
+  background-color: color-mix(in srgb, var(--glass-overlay) 70%, rgb(var(--scrim-rgb)));
   background-image: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -4897,10 +4870,9 @@ textarea:focus-visible {
 }
 .linked-cap:hover {
   border-color: var(--line-strong);
-  filter: brightness(1.18);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 14%);
 }
 .linked-cap.running {
-  color: var(--error);
   border-color: var(--error);
 }
 .linked-cap-dot {
@@ -4960,15 +4932,37 @@ textarea:focus-visible {
   z-index: 3;
   transition: none;
 }
-.ll-card {
-  padding: 0 18px;
-  border-bottom: 1px solid var(--line);
-}
+.linked-page .sortable-vertical { gap: 0; }
+.linked-page .sortable-row:not(:last-child) > .ll-card { border-bottom: 1px solid var(--hairline); }
 .ll-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 64px;
+  min-height: 72px;
+  padding: 12px var(--panel-inset);
+}
+.ll-identity { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.ll-name { font-weight: 600; }
+.ll-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ll-meta > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ll-meta > span:first-child { flex-shrink: 1; }
+.ll-meta > span:last-child { font-variant-numeric: tabular-nums; }
+.ll-card .collapse-inner::before { left: calc(var(--panel-inset) + 14px); }
+.ll-card .collapse-inner :is(.settings-row, .check-group-title, .ll-apps) {
+  padding-inline-start: calc(var(--panel-inset) + 38px);
 }
 .ll-grip {
   width: 30px;
@@ -4991,68 +4985,116 @@ textarea:focus-visible {
 .ll-grip:active {
   cursor: grabbing;
 }
-.ll-name {
-  flex: 1;
-}
 .ll-apps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 20px;
-  padding: 6px 18px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(184px, 100%), 1fr));
+  align-items: stretch;
+  gap: 6px 12px;
+  padding: 2px var(--panel-inset) var(--panel-inset);
 }
-/* A checkbox-group title styled like a normal row's first line (not the grey
-   uppercase group heading). */
+.ll-apps .checkbox,
+.ll-apps .checkbox-label {
+  min-width: 0;
+  gap: 8px;
+}
+.ll-apps .checkbox-label {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-height: 38px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.ll-apps img {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+.ll-apps .checkbox-label > span {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.ll-apps .checkbox:is(:hover, :focus-within, :has(.checkbox-box[data-on='true'])) .checkbox-label {
+  color: var(--fg);
+}
 .check-group-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--fg);
-  padding: 16px 18px 8px;
+  padding: var(--panel-inset) var(--panel-inset) 8px;
 }
-.collapse-inner .check-group-title {
-  padding-left: 22px;
+.collapse-inner :is(.check-group-title, .ll-apps) {
+  padding-inline-start: calc(var(--panel-inset) + 12px);
 }
-.ll-app {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--fg-2);
-  cursor: pointer;
+.launch-editor > .settings-row > .settings-action > .select-box {
+  min-width: min(200px, 100%);
+  width: clamp(200px, 27vw, 320px);
+  max-width: 100%;
 }
+.launch-editor--drawer > .sortable { gap: 0; }
 .method-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 18px;
+  margin: 12px var(--panel-inset) 12px calc(var(--panel-inset) + 12px);
+  padding-inline: var(--panel-inset);
+  border: 1px solid var(--hairline);
+  border-radius: calc(var(--panel-radius) - 4px);
+  background-color: color-mix(in srgb, var(--field-bg) 40%, transparent);
 }
 .method-card-head {
   display: flex;
   align-items: center;
+  min-width: 0;
+  min-height: 52px;
   gap: 10px;
+  border-bottom: 1px solid var(--hairline);
 }
-.method-spacer {
-  flex: 1;
-}
-.method-default {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 13px;
+.method-index {
+  flex: none;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--fg-2);
-  white-space: nowrap;
-  cursor: pointer;
+}
+.method-card-pinned .method-index, .method-head-inline > .method-index:first-child {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--brand-line);
+  border-radius: 6px;
+  background-color: var(--brand-dim);
+  color: var(--fg);
+}
+@media (max-width: 760px) {
+  .ll-card .collapse-inner::before { left: var(--panel-inset); }
+  .ll-card .collapse-inner :is(.settings-row, .check-group-title, .ll-apps) {
+    padding-inline-start: calc(var(--panel-inset) + 12px);
+  }
+  .ll-head { gap: 6px; }
+  .ll-meta { gap: 1px 8px; }
+  .method-card { margin-inline-end: 8px; }
+  .ll-card .settings-action :is(.path-field, .inline-edit),
+  .launch-editor--drawer .settings-action :is(.path-field, .inline-edit) {
+    max-width: 100%;
+    min-width: 0;
+  }
 }
 .wl-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 52px;
-  min-height: 52px;
-  padding: 0 18px;
+  gap: 12px;
+  height: 64px;
+  min-height: 64px;
+  padding: 0 var(--panel-inset);
+  border-bottom: 1px solid var(--hairline);
 }
 .wl-thumb {
-  width: 46px;
-  height: 30px;
+  width: 64px;
+  height: 40px;
   flex: 0 0 auto;
   border-radius: 7px;
   object-fit: cover;
@@ -5060,15 +5102,32 @@ textarea:focus-visible {
 }
 .wl-thumb-btn {
   flex: 0 0 auto;
+  position: relative;
   display: block;
+  line-height: 0;
+  border-radius: 7px;
   padding: 0;
   border: none;
   background: none;
   cursor: pointer;
 }
 .wl-row.current .wl-name {
-  color: var(--brand);
   font-weight: 600;
+  color: var(--readable-color, var(--fg));
+}
+.wl-row.current .wl-thumb-btn {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.wl-row.current .wl-thumb-btn::after {
+  content: '';
+  position: absolute;
+  inset: auto 3px 3px auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 0 0 2px var(--on-brand);
 }
 .wl-name {
   flex: 1;
@@ -5076,7 +5135,7 @@ textarea:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg);
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
   padding: 0;
   border: none;
@@ -5084,21 +5143,19 @@ textarea:focus-visible {
   cursor: pointer;
 }
 .wl-name:hover {
-  color: var(--brand);
+  color: var(--readable-color, var(--fg));
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .settings-empty {
-  padding: 10px 18px;
+  padding: 10px var(--panel-inset);
   color: var(--fg-3);
   font-size: 13px;
 }
 
-/* Selected launch button (the "default" choice of the launch drawer). */
 .start-btn.selected {
-  background: var(--brand);
-  color: var(--on-brand);
-}
-.start-btn.selected:hover {
-  background: var(--brand-hover);
+  outline: 2px solid var(--on-brand);
+  outline-offset: -4px;
 }
 
 /* The select box is at least as wide as its content so labels are not cramped. */
@@ -5123,6 +5180,30 @@ textarea:focus-visible {
   max-width: 100%;
   white-space: nowrap;
   vertical-align: bottom;
+}
+/* Keep the glyph mask on the same paint layer as the moving text.
+   A scrollport can retain the mask at the initial text position. */
+.scroll-reveal { min-width: 0; overflow: clip; text-overflow: ellipsis; }
+.scroll-reveal > .scroll-text-copy { text-indent: 0; }
+.scroll-reveal[tabindex]:not(:hover, :focus-visible) {
+  mask-image: linear-gradient(90deg, #000 calc(100% - 1.25em), transparent);
+}
+.scroll-reveal[tabindex]:is(:hover, :focus-visible) {
+  text-overflow: clip;
+  animation-name: revealText;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+@keyframes revealText {
+  0%, 8% { text-indent: 0; }
+  90%, 100% { text-indent: var(--scroll-dist); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scroll-reveal[tabindex]:is(:hover, :focus-visible) {
+    animation: none;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
 }
 .scroll-text.overflow {
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 9px, #000 calc(100% - 9px), transparent);
@@ -5164,10 +5245,10 @@ textarea:focus-visible {
   min-width: 0;
   width: 280px;
   max-width: 100%;
-  height: 20px;
+  height: 26px;
   padding: 0;
 }
-.inline-edit:hover .inline-edit-btn {
+.inline-edit:is(:hover, :focus-within) .inline-edit-btn {
   color: var(--fg);
   background: var(--glass-hover);
 }
@@ -5181,17 +5262,11 @@ textarea:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+  color: var(--fg);
   line-height: 1.4;
 }
-.inline-edit-text.empty {
-  display: block;
-  padding: 0;
-  gap: 0;
-  flex-direction: row;
-  align-items: normal;
-  justify-content: normal;
-  color: var(--fg-4);
-  text-align: left;
+.inline-edit-text.is-placeholder, .path-field-text.is-placeholder {
+  color: color-mix(in srgb, var(--fg-3), var(--fg) 42%);
 }
 .inline-edit-field {
   position: relative;
@@ -5206,8 +5281,9 @@ textarea:focus-visible {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 2px;
-  height: 1px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
   background: currentColor;
   transform: scaleX(0);
   transform-origin: left;
@@ -5224,13 +5300,13 @@ textarea:focus-visible {
   border: none;
   outline: none;
   background: transparent;
-  color: inherit;
+  color: var(--fg, inherit);
   font: inherit;
   line-height: 1.4;
   padding: 0;
 }
 .inline-edit-input::placeholder {
-  color: var(--fg-4);
+  color: var(--fg-3);
 }
 /* File / directory picker field: shows the path + a folder icon; clicking the
    text or the icon opens the picker (no text editing). */
@@ -5266,18 +5342,6 @@ textarea:focus-visible {
   white-space: nowrap;
   text-align: right;
 }
-.path-field-text.empty {
-  /* `.empty` is also the generic empty-state class; reset its flex/padding so the
-     inline path placeholder stays one 20px line instead of a tall click target. */
-  display: block;
-  padding: 0;
-  gap: 0;
-  flex-direction: row;
-  align-items: normal;
-  justify-content: normal;
-  color: var(--fg-4);
-  text-align: right;
-}
 .path-field-icon {
   flex: 0 0 auto;
   display: grid;
@@ -5302,7 +5366,7 @@ textarea:focus-visible {
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  padding: 2px;
+  padding: 4px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -5322,12 +5386,8 @@ textarea:focus-visible {
   width: auto;
 }
 
-/* New controls match the height of the existing buttons (36px). */
-.input,
-.select,
-.select-trigger,
 .row .btn {
-  height: 36px;
+  height: var(--control-height);
 }
 .row {
   align-items: center;
@@ -5340,10 +5400,10 @@ textarea:focus-visible {
   height: 72px;
 }
 /* No icon yet: the same dashed box + plus as the games-bar "add app" button. */
-.launcher-icon.empty {
-  border: 1.5px dashed var(--line-strong);
+.launcher-icon.is-placeholder {
+  border: 1.5px dashed color-mix(in srgb, var(--fg) 34%, transparent);
   background: transparent;
-  color: var(--fg-3);
+  color: var(--fg-2);
 }
 .linked-launch-pill svg {
   flex: 0 0 auto;
@@ -5364,21 +5424,20 @@ textarea:focus-visible {
   padding-left: 0;
   padding-right: 0;
 }
-/* The launch-file/args/dir rows get a little extra left inset. */
-.method-card .settings-row.field-row {
-  padding-left: 16px;
-}
 /* Slider rows: the value (with unit) sits to the left of the slider. */
 .range-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  gap: 12px;
 }
 .range-value {
-  min-width: 46px;
+  min-width: 54px;
   text-align: right;
-  font-size: 12px;
-  color: var(--fg-2);
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--fg);
   font-variant-numeric: tabular-nums;
 }
 /* Keep the link and scan status on their own row above the wrapping actions. */
@@ -5421,37 +5480,27 @@ textarea:focus-visible {
   border-radius: inherit;
   overflow: hidden;
   pointer-events: none;
-  background-color: var(--glass-2);
-  background-image: var(--glass-sheen), linear-gradient(var(--glass), var(--glass)),
-    linear-gradient(rgba(0, 0, 0, var(--wallpaper-dim, 0)), rgba(0, 0, 0, var(--wallpaper-dim, 0))),
-    var(--wallpaper-image);
-  background-size: var(--glass-size, auto), auto, auto,
-    var(--wallpaper-display-w, 100%) var(--wallpaper-display-h, 100%);
-  /* First layer is the material texture; the remaining layers keep the exact
-     wallpaper region position (an inline position used to overwrite all four). */
-  background-position: var(--glass-texture-x, 0px) var(--glass-texture-y, 0px),
-    center, center, var(--wp-x, 0px) var(--wp-y, 0px);
-  background-repeat: var(--glass-repeat, no-repeat), no-repeat, no-repeat, no-repeat;
-  /* Apply the current material's blur / saturation (and the wallpaper blur) to
-     the region image itself. The liquid filter overrides this for liquid/shine. */
-  filter: blur(calc(var(--glass-blur, 0px) + var(--wallpaper-blur, 0px)))
-    saturate(var(--glass-saturate, 100%));
-}
-/* Dialogs apply only the wallpaper (no material): no tint / sheen, just the
-   (blurred, dimmed) region image. */
-.modal.wallpaper-region .wp-region-layer {
-  background-color: transparent;
-  background-image: linear-gradient(
-      rgba(0, 0, 0, var(--wallpaper-dim, 0)),
-      rgba(0, 0, 0, var(--wallpaper-dim, 0))
-    ),
+  /* Blur the copied wallpaper from inside the clip. A filter on the whole
+     layer fades to transparent at the edge and exposes the page underneath. */
+  background-color: rgb(var(--scrim-rgb));
+  background-image: linear-gradient(rgba(0, 0, 0, var(--wallpaper-dim, 0)), rgba(0, 0, 0, var(--wallpaper-dim, 0))),
     var(--wallpaper-image);
   background-size: auto, var(--wallpaper-display-w, 100%) var(--wallpaper-display-h, 100%);
   background-position: center, var(--wp-x, 0px) var(--wp-y, 0px);
-  background-repeat: no-repeat, no-repeat;
-  filter: blur(var(--wallpaper-blur, 0px));
+  background-repeat: no-repeat;
 }
-.wallpaper-region > *:not(.wp-region-layer) {
+.wp-region-layer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-color: var(--glass);
+  background-image: var(--glass-sheen);
+  background-size: var(--glass-size, auto);
+  background-position: var(--glass-texture-x, 0px) var(--glass-texture-y, 0px);
+  background-repeat: var(--glass-repeat, no-repeat);
+  backdrop-filter: blur(var(--wallpaper-blur, 0px)) var(--region-backdrop, var(--glass-backdrop));
+}
+.wallpaper-region > *:not(.wp-region-layer, .kl-ornament) {
   position: relative;
   z-index: 1;
 }
@@ -5470,27 +5519,24 @@ textarea:focus-visible {
   backdrop-filter: var(--glass-backdrop);
   -webkit-backdrop-filter: var(--glass-backdrop);
 }
-/* The pinned (default) method is slightly emphasised. */
-.method-card-pinned .method-index {
-  color: var(--fg-2);
-}
-
-
-
 /* ------------------------------------------------ settings theme drawer */
 /* Group titles inside the theme drawer line up with `.collapse-inner` rows. */
 .collapse-inner .settings-group-title {
-  padding-left: 22px;
-  padding-right: 22px;
+  padding-left: calc(var(--panel-inset) + 12px);
+  padding-right: var(--panel-inset);
 }
 .theme-group {
   display: contents;
 }
-/* A locked row still looks like every other settings row. */
+/* Keep read-only values legible. Remove the active rim and mute the arrow
+   independently, without lowering the opacity of the text and glass. */
 .settings-action .select-trigger:disabled {
-  opacity: 0.55;
+  color: var(--fg-3);
+  border-color: var(--line);
+  box-shadow: none;
   cursor: default;
 }
+.settings-action .select-trigger:disabled .select-caret { color: var(--fg-4); }
 
 /* ------------------------------------------------ critical update blocker */
 .critical-blocker {

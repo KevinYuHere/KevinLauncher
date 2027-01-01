@@ -2,7 +2,7 @@ import { BrowserWindow, dialog } from 'electron'
 import { handleIpc } from './access'
 import type { GachaUpdateResult, PetitManualSaveResult } from '@shared/types'
 import type { PetitManualSubmission } from '@shared/petitManual'
-import { AppStore, requireApp } from '../services/appStore'
+import { AppStore } from '../services/appStore'
 import { writeFileAtomic } from '../services/atomicFile'
 import { TokenStore } from '../services/tokenStore'
 import { log } from '../services/logger'
@@ -14,14 +14,17 @@ import { scanWebCache } from '../gacha/urlSource'
 import { gameInstallDirectory } from '../services/gameInstallDirectory'
 import { isGachaGameId, isMiHoYoGameId } from '../gacha/newGames'
 import { buildPetitManualRecords } from '../gacha/petitManual'
-import { broadcast, gacha } from './context'
+import { broadcast, gacha, notifyAppsChanged } from './context'
+import { changeDrawPlan } from '../gacha/drawPlanStore'
+import { saveReportImage } from './reportImage'
 import { errorText } from './util'
 
 const fetching = new Map<string, AbortController>()
+export const gachaBusy = (appId: string) => fetching.has(appId)
 const tokens = new TokenStore()
 
-async function requireGame(appId: string, expected?: string) {
-  const entry = requireApp(await AppStore.load(), appId)
+async function requireGame(appId: string, expected?: string, archived = false) {
+  const entry = await AppStore.gameBinding(appId, archived)
   if (!entry.addonId) throw new Error('请先为这个应用绑定游戏模块，再获取抽卡记录')
   const addonId = String(entry.addonId)
   // Identity V intentionally has no gacha support. This must run before the
@@ -51,10 +54,13 @@ async function withFetch(appId: string, fetchAndSave: (signal: AbortSignal) => P
   }
 }
 
-export function registerGachaIpc(): void {
+export function registerGachaIpc(historyBusy: (appId: string) => boolean = () => false): void {
+  const ensureIdle = (id: string) => {
+    if (gachaBusy(id) || historyBusy(id)) throw new Error('正在获取抽卡记录，请稍候')
+  }
   handleIpc('gacha:stats', async (_e, appId: string) => {
-    const entry = await requireGame(appId)
-    return gacha.stats(appId, entry.addonId)
+    const entry = await requireGame(appId, undefined, true)
+    return gacha.overview(appId, entry.addonId)
   })
   handleIpc('gacha:page', async (
     _e,
@@ -64,7 +70,7 @@ export function registerGachaIpc(): void {
     offset: number,
     rank?: unknown
   ) => {
-    const entry = await requireGame(appId)
+    const entry = await requireGame(appId, undefined, true)
     if (typeof group !== 'string' || !group.startsWith(`[${JSON.stringify(entry.addonId)},`)) {
       throw new Error('卡池列表已过期，请重新打开抽卡记录')
     }
@@ -73,10 +79,18 @@ export function registerGachaIpc(): void {
     }
     return gacha.page(appId, group, showSecond, offset, 40, rank as number | undefined)
   })
-  handleIpc('gacha:clear', async (_e, appId: string) => {
+  handleIpc('gacha:ticket', (event, bytes: Uint8Array) =>
+    saveReportImage(event, bytes, '出金纪念票根', 'KevinLauncher-出金纪念票根.png', 720))
+  handleIpc('gacha:plan', async (_e, appId: string, account: string, rule: string, plan: unknown) => {
     await requireGame(appId)
-    if (fetching.has(appId)) throw new Error('正在获取抽卡记录，请稍候')
-    await gacha.clear(appId)
+    await AppStore.mutateApp(appId, entry => changeDrawPlan(entry, account, rule, plan))
+    notifyAppsChanged()
+  })
+  handleIpc('gacha:clear', async (_e, appId: string, account?: string) => {
+    const entry = await requireGame(appId)
+    ensureIdle(appId)
+    if (typeof account !== 'string') throw new Error('请先选择要清空的账号')
+    await gacha.clear(appId, entry.addonId, account)
     broadcast('gacha:changed', appId)
   })
 
@@ -120,7 +134,7 @@ export function registerGachaIpc(): void {
         const records = await fetchArknightsGacha(token, appId, signal)
         await requireGame(appId, 'arknights')
         signal.throwIfAborted()
-        const added = await gacha.add(appId, records)
+        const added = await gacha.add(appId, records, { online: true })
         log(`gacha: arknights +${added} (fetched ${records.length})`)
         broadcast('gacha:changed', appId)
         return { added, total: await gacha.count(appId, 'arknights') }
@@ -166,17 +180,16 @@ export function registerGachaIpc(): void {
   })
 
   handleIpc('gacha:scanUrl', async (_e, appId: string) => {
-    const store = await AppStore.load()
-    const entry = store.apps.find((a) => a.id === appId)
+    const entry = await AppStore.findApp(appId)
     const addonId = entry?.addonId
     if (!addonId || !isMiHoYoGameId(addonId)) return null
     const gameDir = gameInstallDirectory(entry)
     return gameDir ? scanWebCache(gameDir, addonId) : null
   })
 
-  handleIpc('gacha:export', async (_e, appId: string) => {
-    const entry = await requireGame(appId)
-    const archive = await gacha.exportArchive(appId)
+  handleIpc('gacha:export', async (_e, appId: string, account?: string) => {
+    const entry = await requireGame(appId, undefined, true)
+    const archive = await gacha.exportArchive(appId, entry.addonId, account)
     const name = entry.name.replace(/[\\/:*?"<>|]/g, '_')
     const result = await dialog.showSaveDialog({
       title: '导出抽卡记录',
@@ -197,7 +210,7 @@ export function registerGachaIpc(): void {
     // bound to Petit Planet can reach the existing manual decoder and store.
     // It never accepts a path, a URL or another game id.
     await requireGame(appId, 'petitplanet')
-    if (fetching.has(appId)) throw new Error('正在获取抽卡记录，请稍候')
+    ensureIdle(appId)
     const records = buildPetitManualRecords(appId, submission)
     await requireGame(appId, 'petitplanet')
     const added = await gacha.add(appId, records)
@@ -218,9 +231,10 @@ export function registerGachaIpc(): void {
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
     if (result.canceled || !result.filePaths[0]) return null
-    if (fetching.has(appId)) throw new Error('正在获取抽卡记录，请稍候')
+    ensureIdle(appId)
     const records = await readGachaArchive(result.filePaths[0], appId, entry.addonId)
     await requireGame(appId, entry.addonId)
+    ensureIdle(appId)
     const added = await gacha.add(appId, records)
     broadcast('gacha:changed', appId)
     return added

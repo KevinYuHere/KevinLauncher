@@ -1,6 +1,7 @@
 import { app, dialog, nativeImage } from 'electron'
 import { handleIpc } from './access'
 import { changeApp } from './changeApp'
+import { archiveApp, unshelve } from '../services/gameArchive'
 import { randomUUID } from 'crypto'
 import { copyFile } from 'fs/promises'
 import { basename, dirname, join } from 'path'
@@ -57,7 +58,7 @@ function readIconData(dataUrl: string): Buffer {
   return image.toPNG()
 }
 
-export function registerAppsIpc(): void {
+export function registerAppsIpc(ensureIdle?: (id: string) => void): void {
   const saveHud = coalescedSave(async (id: string, config: KevinHudConfig) => {
     const entry = await AppStore.patchApp(id, { kevinHud: config })
     notifyAppsChanged()
@@ -216,8 +217,13 @@ export function registerAppsIpc(): void {
     return updated
   })
 
-  handleIpc('apps:remove', async (_e, id: string) => {
-    await AppStore.mutate((store) => { store.apps = store.apps.filter((entry) => entry.id !== id) })
+  handleIpc('archive:list', () => AppStore.archivedApps())
+  handleIpc('archive:restore', async (_e, id: string) => {
+    await AppStore.mutate(config => unshelve(config, id))
+    notifyAppsChanged()
+  })
+  handleIpc('apps:remove', async (_e, id: string, includePhotos?: boolean) => {
+    await archiveApp(app.getPath('userData'), id, includePhotos === true, ensureIdle)
     notifyAppsChanged()
   })
 

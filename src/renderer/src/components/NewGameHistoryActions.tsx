@@ -18,6 +18,7 @@ import type {
 } from '@shared/gameHistoryImport'
 import { failureText } from '../format'
 import Select from './Select'
+import Icon from './Icon'
 import Checkbox from './Checkbox'
 import { useDialogFocus } from './useDialogFocus'
 import { useOpenOrigin } from './useOpenOrigin'
@@ -95,6 +96,13 @@ const RANK_OPTIONS = [
   { value: '4', label: '4★' },
   { value: '5', label: '5★' }
 ]
+
+const REVIEW_HEADERS = ['来源 / 页', '取得时间', '道具名', '数量', '星级', '卡池类型', '卡池名称', 'UID（可留空）']
+
+/** Use the same fallback for the visible selection and the submitted value. */
+function effectiveRank(row: DraftRow, batch: DraftBatch): string {
+  return row.rankTouched ? row.rankType : (batch.rankType !== '' ? batch.rankType : row.rankType) || '0'
+}
 
 function endfieldFailureText(result: EndfieldHistorySyncFailure): string {
   if (result.code === 'rate-limit') return `官方接口限流：${result.message}`
@@ -203,11 +211,7 @@ export function buildConfirmation(
     const poolName = row.poolName.trim() || batchPool
     if (!poolName) return { error: `第 ${row.position + 1} 行请填写所属卡池名称。` }
     if (poolName.length > 200) return { error: `第 ${row.position + 1} 行卡池名称过长。` }
-    const rank = Number(
-      row.rankTouched
-        ? row.rankType
-        : (draft.batch.rankType !== '' ? draft.batch.rankType : row.rankType) || '0'
-    )
+    const rank = Number(effectiveRank(row, draft.batch))
     if (!Number.isInteger(rank) || rank < 0 || rank > 5) {
       return { error: `第 ${row.position + 1} 行星级需在 0–5 之间；0 表示未确认。` }
     }
@@ -311,21 +315,17 @@ function ScreenshotPreviewModal({
   const issues = preview.issues
   const giftRows = draft.rows.filter((row) => row.kind === 'gift')
   const pullRows = draft.rows.filter((row) => row.kind === 'pull')
+  const submitHint = submitting ? '正在写入…'
+    : !pullRows.length ? '没有可写入的抽卡记录'
+    : !preview.canFinalize ? '请先处理截图问题'
+    : preview.requiresAcknowledgement && !draft.batch.acknowledge ? '请先确认页码'
+    : null
   const pageLabel = (row: DraftRow): string => {
     const source = `第 ${row.sourceIndex + 1} 张`
     if (row.pageNumber === null) return `${source} · 页码不明`
     const total = row.pageTotal === null ? '' : ` / ${row.pageTotal}`
     return `${source} · P${row.pageNumber}${total}`
   }
-  const gridStyle = {
-    display: 'grid',
-    gridTemplateColumns: '104px 158px minmax(160px, 1.2fr) 66px 76px 132px minmax(150px, 1fr) 128px',
-    gap: 8,
-    alignItems: 'center',
-    minWidth: 1060
-  } as const
-  const cellInput = { height: 30, padding: '0 8px', fontSize: 13 } as const
-
   return createPortal(
     <div className="modal-mask">
       <div
@@ -334,22 +334,17 @@ function ScreenshotPreviewModal({
         aria-modal="true"
         aria-label="核对异环历史截图"
         tabIndex={-1}
-        className="modal wallpaper-region history-dialog"
-        style={{ width: 'min(1240px, 96vw)' }}
+        className="modal wallpaper-region history-dialog history-screenshot"
         onClick={(event) => event.stopPropagation()}
       >
         <span className="wp-region-layer" aria-hidden="true" />
         <div className="modal-header">
           <div>
             <h2>核对异环历史截图</h2>
-            <div className="hint" style={{ marginTop: 4 }}>
+            <div className="hint">
               {preview.sources.length} 张截图 · {preview.rows.length} 行
-              {giftRows.length > 0
-                ? `（其中 ${giftRows.length} 行“集点赠礼”不计抽数，拟写入 ${pullRows.length} 条）`
-                : ` · 拟写入 ${pullRows.length} 条`}
-              {' '}· 页码{' '}
-              {preview.completeness.pagesSeen.length ? preview.completeness.pagesSeen.join('、') : '未识别'}
-              {preview.completeness.pagesTotal ? ` / ${preview.completeness.pagesTotal}` : ''}
+              {giftRows.length > 0 && ` · ${giftRows.length} 行赠礼`}
+              {' · '}拟写入 {pullRows.length} 条
             </div>
           </div>
           <button
@@ -359,33 +354,28 @@ function ScreenshotPreviewModal({
             disabled={submitting}
             onClick={onClose}
           >
-            ×
+            <Icon name="close" size={20} />
           </button>
         </div>
         <div className="modal-body">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div className="history-summary">
             <div className="hint">
-              每页最多 5 行；能确认是最后一页时可少于 5 行。页面完整性按截图中的原行数判断，包括赠礼行。
-              左栏是文字“集点赠礼”的行是赠礼，不是一抽：不会写入抽卡记录，也不计入抽数；左栏为骰子图标的行按一次抽取写入。
-              同一秒、同一名称的多次真实抽取会分行保留，不按时间或名称合并。
+              已识别页码　{preview.completeness.pagesSeen.length ? preview.completeness.pagesSeen.join('、') : '未识别'}
+              {preview.completeness.pagesTotal ? ` / ${preview.completeness.pagesTotal}` : ''}
             </div>
-            <div className="hint">
-              UID、卡池类型、卡池名称和星级不会从截图或骰子图标猜测；请按游戏内实际信息确认。
-              UID 可留空，不会自动补造。缺失页码时不会计算保底。
-            </div>
+            <details>
+              <summary>截图如何计数</summary>
+              <div className="hint">
+                每页最多 5 行，能确认是最后一页时可少于 5 行。页数完整性按原行数判断，包含集点赠礼。
+                左栏为骰子图标的行各计一次，同秒同名的多次抽取分行保存。左栏为「集点赠礼」的行不计抽数，也不会写入记录。
+              </div>
+            </details>
           </div>
 
           {(preview.issues.length > 0 || missingPages?.length || preview.requiresAcknowledgement) && (
             <div
               role="alert"
-              style={{
-                border: '1px solid var(--line)',
-                borderRadius: 12,
-                padding: '10px 12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5
-              }}
+              className="history-notice"
             >
               {issues.map((issue, index) => (
                 <div
@@ -396,7 +386,7 @@ function ScreenshotPreviewModal({
                 </div>
               ))}
               {missingPages !== null && missingPages.length > 0 && (
-                <div className="hint">缺少第 {missingPages.join('、')} 页；即使写入，本页也不会计算保底。</div>
+                <div className="hint">缺少第 {missingPages.join('、')} 页，写入后不计算保底。</div>
               )}
               {preview.requiresAcknowledgement && (
                 <Checkbox
@@ -408,197 +398,167 @@ function ScreenshotPreviewModal({
             </div>
           )}
 
-          <div className="history-fields">
-            <div className="field">
-              <label className="label" htmlFor="nte-batch-uid">批次 UID（可留空）</label>
-              <input
-                id="nte-batch-uid"
-                className="input"
-                value={draft.batch.uid}
-                placeholder="不填写则保留为未记录 UID"
-                aria-label="批次 UID，可留空"
-                onChange={(event) => setBatch({ uid: event.target.value })}
-              />
+          <div className="history-group">
+            <div className="hint">请按游戏内信息填写，启动器不会从截图推测 UID、卡池或星级。可批量应用，再逐行修改。</div>
+            <div className="history-fields history-batch">
+              <div className="field">
+                <label className="label" htmlFor="nte-batch-uid">批次 UID（可留空）</label>
+                <input
+                  id="nte-batch-uid"
+                  className="input"
+                  value={draft.batch.uid}
+                  placeholder="留空则不记录"
+                  aria-label="批次 UID，可留空"
+                  onChange={(event) => setBatch({ uid: event.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label className="label" htmlFor="nte-batch-category">批次卡池类型</label>
+                <Select
+                  ariaLabel="批次卡池类型"
+                  id="nte-batch-category"
+                  value={draft.batch.category}
+                  options={[
+                    { value: '', label: '逐行设置' },
+                    ...analysis.categories.map((category) => ({ value: category.id, label: category.label }))
+                  ]}
+                  onChange={(category) => setBatch({ category })}
+                  placeholder="请选择"
+                />
+              </div>
+              <div className="field">
+                <label className="label" htmlFor="nte-batch-pool">批次卡池名称</label>
+                <input
+                  className="input"
+                  id="nte-batch-pool"
+                  value={draft.batch.poolName}
+                  placeholder="游戏内显示的卡池名"
+                  aria-label="批次卡池名称"
+                  onChange={(event) => setBatch({ poolName: event.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label className="label" htmlFor="nte-batch-rank">批次星级</label>
+                <Select
+                  ariaLabel="批次星级"
+                  id="nte-batch-rank"
+                  value={draft.batch.rankType}
+                  options={RANK_OPTIONS}
+                  onChange={(rankType) => setBatch({ rankType })}
+                />
+              </div>
+              <button className="btn" type="button" onClick={applyBatch}>
+                应用到全部行
+              </button>
             </div>
-            <div className="field">
-              <label className="label" htmlFor="nte-batch-category">批次卡池类型</label>
-              <Select
-                id="nte-batch-category"
-                value={draft.batch.category}
-                options={[
-                  { value: '', label: '统一选择或逐行设置' },
-                  ...analysis.categories.map((category) => ({ value: category.id, label: category.label }))
-                ]}
-                onChange={(category) => setBatch({ category })}
-                placeholder="请选择"
-              />
-            </div>
-            <div className="field">
-              <label className="label">批次卡池名称</label>
-              <input
-                className="input"
-                value={draft.batch.poolName}
-                placeholder="例如游戏内显示的卡池名"
-                aria-label="批次卡池名称"
-                onChange={(event) => setBatch({ poolName: event.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label className="label" htmlFor="nte-batch-rank">批次星级</label>
-              <Select
-                id="nte-batch-rank"
-                value={draft.batch.rankType}
-                options={RANK_OPTIONS}
-                onChange={(rankType) => setBatch({ rankType })}
-              />
-            </div>
-            <button className="btn sm" type="button" onClick={applyBatch}>
-              应用到全部行
-            </button>
           </div>
 
-          <div style={{ overflowX: 'auto' }}>
-            <div role="table" aria-label="异环历史截图核对表">
-              <div role="row" className="hint" style={{ ...gridStyle, paddingBottom: 6 }}>
-                <span role="columnheader">来源 / 页</span>
-                <span role="columnheader">取得时间</span>
-                <span role="columnheader">道具名</span>
-                <span role="columnheader">数量</span>
-                <span role="columnheader">星级</span>
-                <span role="columnheader">卡池类型</span>
-                <span role="columnheader">卡池名称</span>
-                <span role="columnheader">UID（可留空）</span>
-              </div>
-              {draft.rows.map((row) => {
-                if (row.kind === 'gift') {
-                  return (
-                    <div
-                      role="row"
-                      key={row.key}
-                      style={{
-                        ...gridStyle,
-                        padding: '7px 0',
-                        borderTop: '1px solid var(--line)'
-                      }}
-                    >
-                      <span role="cell" className="hint" title={`第 ${row.position + 1} 行`}>
-                        {pageLabel(row)}
-                        <br />行 {row.position + 1}
-                      </span>
-                      <span role="cell" className="hint">{row.time}</span>
-                      <span role="cell">
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            border: '1px solid var(--line)',
-                            borderRadius: 999,
-                            padding: '1px 9px',
-                            fontSize: 12
-                          }}
-                        >
-                          集点赠礼
-                        </span>
-                        <span className="hint" style={{ marginLeft: 6 }}>
-                          不计抽数{row.count ? `，截图数量 ×${row.count}` : ''}
-                        </span>
-                      </span>
-                      <span role="cell" className="hint" style={{ gridColumn: '4 / -1' }}>
-                        赠礼不是一抽，不写入抽卡记录
-                      </span>
-                    </div>
-                  )
-                }
-                const rowCategoryOptions = [
-                  { value: '', label: draft.batch.category ? `使用批次（${categoryLabel(analysis.categories, draft.batch.category)}）` : '使用批次' },
-                  ...analysis.categories.map((category) => ({ value: category.id, label: category.label }))
-                ]
+          <div className="history-table history-pulls" role="table" aria-label="异环历史截图核对表">
+            <div role="row" className="history-head">
+              {REVIEW_HEADERS.map(label => <span role="columnheader" key={label}>{label}</span>)}
+            </div>
+            {draft.rows.map((row) => {
+              if (row.kind === 'gift') {
                 return (
                   <div
                     role="row"
                     key={row.key}
-                    style={{
-                      ...gridStyle,
-                      padding: '7px 0',
-                      borderTop: '1px solid var(--line)'
-                    }}
+                    className="history-record history-gift"
                   >
-                    <span role="cell" className="hint" title={`第 ${row.position + 1} 行`}>
+                    <span role="cell" className="history-origin" title={`第 ${row.position + 1} 行`}>
                       {pageLabel(row)}
-                      <br />行 {row.position + 1}
+                      <b>第 {row.position + 1} 行</b>
                     </span>
-                    <span role="cell">
-                      <input
-                        className="input"
-                        style={cellInput}
-                        value={row.time}
-                        aria-label={`第 ${row.position + 1} 行取得时间`}
-                        onChange={(event) => setRow(row.key, { time: event.target.value })}
-                      />
+                    <span role="cell" className="hint">{row.time}</span>
+                    <span role="cell" className="history-reward">
+                      <b>集点赠礼</b>{row.count && <span className="hint">×{row.count}</span>}
                     </span>
-                    <span role="cell">
-                      <input
-                        className="input"
-                        style={cellInput}
-                        value={row.itemName}
-                        aria-label={`第 ${row.position + 1} 行道具名`}
-                        aria-invalid={!row.itemName.trim()}
-                        placeholder={!row.itemName.trim() ? 'OCR 未识别，请填写' : undefined}
-                        onChange={(event) => setRow(row.key, { itemName: event.target.value })}
-                      />
-                    </span>
-                    <span role="cell">
-                      <input
-                        className="input"
-                        style={cellInput}
-                        value={row.count}
-                        inputMode="numeric"
-                        aria-label={`第 ${row.position + 1} 行数量`}
-                        aria-invalid={!COUNT_PATTERN.test(row.count)}
-                        placeholder={!COUNT_PATTERN.test(row.count) ? '请填写' : undefined}
-                        onChange={(event) => setRow(row.key, { count: event.target.value })}
-                      />
-                    </span>
-                    <span role="cell">
-                      <Select
-                        value={row.rankType}
-                        ariaLabel={`第 ${row.position + 1} 行星级`}
-                        options={RANK_OPTIONS}
-                        onChange={(rankType) => setRow(row.key, { rankType, rankTouched: true })}
-                      />
-                    </span>
-                    <span role="cell">
-                      <Select
-                        value={row.category}
-                        ariaLabel={`第 ${row.position + 1} 行卡池类型`}
-                        options={rowCategoryOptions}
-                        onChange={(category) => setRow(row.key, { category })}
-                      />
-                    </span>
-                    <span role="cell">
-                      <input
-                        className="input"
-                        style={cellInput}
-                        value={row.poolName}
-                        aria-label={`第 ${row.position + 1} 行卡池名称`}
-                        placeholder={draft.batch.poolName || '请填写卡池名称'}
-                        onChange={(event) => setRow(row.key, { poolName: event.target.value })}
-                      />
-                    </span>
-                    <span role="cell">
-                      <input
-                        className="input"
-                        style={cellInput}
-                        value={row.uid}
-                        aria-label={`第 ${row.position + 1} 行 UID，可留空`}
-                        placeholder={draft.batch.uid || '留空'}
-                        onChange={(event) => setRow(row.key, { uid: event.target.value })}
-                      />
-                    </span>
+                    <span role="cell" className="hint">不计抽数，不写入记录</span>
                   </div>
                 )
-              })}
-            </div>
+              }
+              const rowCategoryOptions = [
+                { value: '', label: draft.batch.category ? `使用批次（${categoryLabel(analysis.categories, draft.batch.category)}）` : '使用批次' },
+                ...analysis.categories.map((category) => ({ value: category.id, label: category.label }))
+              ]
+              return (
+                <div
+                  role="row"
+                  key={row.key}
+                  className="history-record"
+                >
+                  <span role="cell" className="history-origin" title={`第 ${row.position + 1} 行`}>
+                    {pageLabel(row)}
+                    <b>第 {row.position + 1} 行</b>
+                  </span>
+                  <span role="cell" data-column={REVIEW_HEADERS[1]}>
+                    <input
+                      className="input"
+                      value={row.time}
+                      aria-invalid={!WALL_CLOCK.test(row.time.trim())}
+                      aria-label={`第 ${row.position + 1} 行取得时间`}
+                      onChange={(event) => setRow(row.key, { time: event.target.value })}
+                    />
+                  </span>
+                  <span role="cell" data-column={REVIEW_HEADERS[2]}>
+                    <input
+                      className="input"
+                      value={row.itemName}
+                      aria-label={`第 ${row.position + 1} 行道具名`}
+                      aria-invalid={!row.itemName.trim()}
+                      placeholder={!row.itemName.trim() ? 'OCR 未识别，请填写' : undefined}
+                      onChange={(event) => setRow(row.key, { itemName: event.target.value })}
+                    />
+                  </span>
+                  <span role="cell" data-column={REVIEW_HEADERS[3]}>
+                    <input
+                      className="input"
+                      value={row.count}
+                      inputMode="numeric"
+                      aria-label={`第 ${row.position + 1} 行数量`}
+                      aria-invalid={!COUNT_PATTERN.test(row.count)}
+                      placeholder={!COUNT_PATTERN.test(row.count) ? '请填写' : undefined}
+                      onChange={(event) => setRow(row.key, { count: event.target.value })}
+                    />
+                  </span>
+                  <span role="cell" data-column={REVIEW_HEADERS[4]}>
+                    <Select
+                      value={effectiveRank(row, draft.batch)}
+                      ariaLabel={`第 ${row.position + 1} 行星级`}
+                      options={RANK_OPTIONS}
+                      onChange={(rankType) => setRow(row.key, { rankType, rankTouched: true })}
+                    />
+                  </span>
+                  <span role="cell" data-column={REVIEW_HEADERS[5]}>
+                    <Select
+                      value={row.category}
+                      ariaLabel={`第 ${row.position + 1} 行卡池类型`}
+                      options={rowCategoryOptions}
+                      onChange={(category) => setRow(row.key, { category })}
+                    />
+                  </span>
+                  <span role="cell" data-column={REVIEW_HEADERS[6]}>
+                    <input
+                      className="input"
+                      value={row.poolName}
+                      aria-label={`第 ${row.position + 1} 行卡池名称`}
+                      placeholder={draft.batch.poolName || '请填写卡池名称'}
+                      onChange={(event) => setRow(row.key, { poolName: event.target.value })}
+                    />
+                  </span>
+                  <span role="cell" data-column={REVIEW_HEADERS[7]}>
+                    <input
+                      className="input"
+                      value={row.uid}
+                      aria-invalid={!UID_PATTERN.test(row.uid.trim())}
+                      aria-label={`第 ${row.position + 1} 行 UID，可留空`}
+                      placeholder={draft.batch.uid || '留空'}
+                      onChange={(event) => setRow(row.key, { uid: event.target.value })}
+                    />
+                  </span>
+                </div>
+              )
+            })}
           </div>
 
           <div className="hint">
@@ -619,15 +579,10 @@ function ScreenshotPreviewModal({
           <button
             className="btn primary"
             type="button"
-            disabled={submitting || !preview.canFinalize || pullRows.length === 0 ||
-              (preview.requiresAcknowledgement && !draft.batch.acknowledge)}
+            disabled={submitHint !== null}
             onClick={submit}
           >
-            {submitting
-              ? '正在写入…'
-              : pullRows.length === 0
-                ? '没有可写入的抽卡记录'
-                : `确认写入 ${pullRows.length} 条`}
+            {submitHint ?? `确认写入 ${pullRows.length} 条`}
           </button>
         </div>
       </div>
@@ -828,41 +783,42 @@ export default function NewGameHistoryActions({
   return (
     <>
       {game === 'endfield' ? (
-        <div style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="hint" style={{ lineHeight: 1.6 }}>
-            在游戏内打开「寻访记录」并复制官方页面链接，再填写当前角色 ID 和区服 ID。
-            正常同步会在可信检查点处停止；重新完整同步会从头读取全部可用历史。
-            干员寻访与武库申领一起读取，分开计数。链接中的临时授权参数只用于本次读取，不写日志、不保存。
+        <div className="draw-form history-import">
+          <div className="hint">
+            在游戏内打开「寻访记录」，复制官方页面链接。干员寻访和武库申领一起读取，分开计数。
+            临时授权仅用于本次读取，不写日志、不保存。
           </div>
-          <div className="history-fields">
-            <div className="field" style={{ gridColumn: '1 / -1' }}>
-              <label className="label">官方寻访页面链接（含临时授权，仅本次使用）</label>
+          <div className="history-fields history-endfield">
+            <div className="field history-wide">
+              <label className="label" htmlFor="ef-url">官方寻访页面链接</label>
               <input
                 className="input"
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
                 value={url}
-                placeholder="https://ef-webview.hypergryph.com/page/gacha_char?... 或 gacha_weapon"
+                placeholder="粘贴干员寻访或武库申领链接"
+                id="ef-url"
                 aria-label="终末地官方寻访页面链接"
                 onChange={(event) => setUrl(event.target.value)}
               />
             </div>
             <div className="field">
-              <label className="label">当前角色 ID <span className="req">*</span></label>
+              <label className="label" htmlFor="ef-role">当前角色 ID <span className="req">*</span></label>
               <input
                 className="input"
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
                 value={uid}
-                placeholder="游戏内个人资料中的角色 ID"
+                placeholder="查看游戏内个人资料"
+                id="ef-role"
                 aria-label="当前终末地角色 ID"
                 onChange={(event) => setUid(event.target.value)}
               />
             </div>
             <div className="field">
-              <label className="label">当前区服 ID <span className="req">*</span></label>
+              <label className="label" htmlFor="ef-server">当前区服 ID <span className="req">*</span></label>
               <input
                 className="input"
                 type="text"
@@ -870,49 +826,44 @@ export default function NewGameHistoryActions({
                 autoComplete="off"
                 value={serverId}
                 placeholder="例如 1"
+                id="ef-server"
                 aria-label="当前终末地区服 ID"
                 onChange={(event) => setServerId(event.target.value)}
               />
             </div>
-            <div className="field">
-              <label className="label">操作</label>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  className="btn primary"
-                  type="button"
-                  disabled={locked}
-                  style={{ height: 34 }}
-                  onClick={() => void runEndfield('incremental')}
-                >
-                  {busy === 'endfield' ? '同步中…' : '正常同步'}
-                </button>
-                <button
-                  className="btn"
-                  type="button"
-                  disabled={locked}
-                  style={{ height: 34 }}
-                  onClick={() => void runEndfield('full')}
-                  title="忽略可信检查点，从官方可用历史的最早一页重新读取"
-                >
-                  重新完整同步
-                </button>
-                {busy === 'endfield' && (
-                  <button
-                    className="btn ghost"
-                    type="button"
-                    disabled={cancelRequested}
-                    style={{ height: 34 }}
-                    onClick={() => void cancelEndfield()}
-                  >
-                    {cancelRequested ? '正在取消…' : '取消同步'}
-                  </button>
-                )}
-              </div>
-            </div>
+          </div>
+          <div className="history-tools">
+            <button
+              className="btn primary"
+              type="button"
+              disabled={locked}
+              onClick={() => void runEndfield('incremental')}
+            >
+              {busy === 'endfield' ? '同步中…' : '正常同步'}
+            </button>
+            <button
+              className="btn"
+              type="button"
+              disabled={locked}
+              onClick={() => void runEndfield('full')}
+              title="忽略可信检查点，从官方可用历史的最早一页重新读取"
+            >
+              重新完整同步
+            </button>
+            {busy === 'endfield' && (
+              <button
+                className="btn ghost"
+                type="button"
+                disabled={cancelRequested}
+                onClick={() => void cancelEndfield()}
+              >
+                {cancelRequested ? '正在取消…' : '取消同步'}
+              </button>
+            )}
           </div>
           <div className="hint">
-            正常同步需要本机已有可信检查点；首次同步或检查点不可用时会完整读取，并在成功后保存检查点。
-            若官方接口限流，请稍后再试，不会把失败当成同步成功。
+            正常同步会读到上次的可信检查点。首次同步、检查点不可用或选择「重新完整同步」时，会读取全部可用历史。
+            同步成功后保存检查点，遇到限流请稍后重试。
           </div>
           {busy === 'endfield' && (
             <div className="hint" role="status" aria-live="polite">{progressText(progress, elapsed)}</div>
@@ -927,13 +878,12 @@ export default function NewGameHistoryActions({
           <StatusNotice notice={notice} />
         </div>
       ) : (
-        <div style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="hint" style={{ lineHeight: 1.6 }}>
-            一次选择一张或多张《异环》游戏内历史页截图（JPG/PNG，每页最多 5 行，底部有页码）。
-            识别完全在 Windows 本机离线完成，不会上传图片；只有你在核对表确认后，才会把表中条目写入当前应用。
-            左栏文字“集点赠礼”是赠礼，不计抽数，也不会写入抽卡记录；页面完整性仍按截图原行数判断。
+        <div className="draw-form history-import">
+          <div className="hint">
+            选择一张或多张游戏内历史页截图，支持 JPG 和 PNG。请保留底部页码，每页最多 5 行。
+            图片只在本机识别，你核对并确认后才写入。集点赠礼用于检查页数，不计抽数，也不会写入记录。
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div className="history-tools">
             <button
               className="btn primary"
               type="button"

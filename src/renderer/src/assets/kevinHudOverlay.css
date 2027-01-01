@@ -1120,7 +1120,8 @@
   max-width: none;
   min-inline-size: 0;
   background: transparent;
-  border-color: transparent;
+  /* The surrounding foreground already supplies the rim and its inset. */
+  border: 0;
   box-shadow: none;
 }
 

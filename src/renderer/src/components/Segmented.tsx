@@ -139,10 +139,11 @@ export default function Segmented({
     const index = options.findIndex((option) => option.value === value)
     if (index < 0) return
     const next = event.key === 'ArrowRight' ? Math.min(options.length - 1, index + 1)
-      : event.key === 'ArrowLeft' ? Math.max(0, index - 1) : null
+      : event.key === 'ArrowLeft' ? Math.max(0, index - 1)
+      : event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : null
     if (next !== null) {
       event.preventDefault()
-      onChange(options[next].value)
+      if (next !== index) onChange(options[next].value)
       ref.current?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus()
     }
   }

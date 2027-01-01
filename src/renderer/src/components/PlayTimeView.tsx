@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
+import Icon from './Icon'
+import ScrollText from './ScrollText'
 import type { AppEntry, PlayTimeDay, PlayTimeTotals } from '@shared/types'
-import { failureText } from '../format'
+import { failureText, playTimeParts as duration } from '../format'
 
 interface PlayTimeViewProps {
   entry: AppEntry
@@ -8,26 +10,14 @@ interface PlayTimeViewProps {
 }
 
 const DAYS = 371
-const GAP = 3
-
-function formatHours(sec: number): string {
-  const hours = sec / 3600
-  if (hours >= 1) return `${hours.toFixed(1)} 小时`
-  return `${Math.max(0, Math.round(sec / 60))} 分钟`
-}
-
-function hexToRgb(hex: string): { r: number; g: number; b: number } {
-  const match = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim())
-  const value = match ? parseInt(match[1], 16) : 0x3778e5
-  return { r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255 }
-}
+const SUMMARY = [
+  ['totalSec', '总时长'], ['todaySec', '今日'], ['weekSec', '近 7 天'], ['monthSec', '近 30 天']
+] as const
 
 export default function PlayTimeView({ entry, onBack }: PlayTimeViewProps): ReactElement {
   const [totals, setTotals] = useState<PlayTimeTotals | null>(null)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<PlayTimeDay | null>(null)
-  const [cell, setCell] = useState(13)
-  const wrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let active = true
@@ -53,134 +43,113 @@ export default function PlayTimeView({ entry, onBack }: PlayTimeViewProps): Reac
     }
   }, [entry.id])
 
-  const daily = totals?.daily ?? []
-  const maxSec = Math.max(1, ...daily.map((d) => d.sec))
-  const base = hexToRgb(entry.themeColor ?? '#3778e5')
-
-  const levelOf = (sec: number): number => {
-    if (sec <= 0) return 0
-    const ratio = sec / maxSec
-    if (ratio > 0.75) return 4
-    if (ratio > 0.5) return 3
-    if (ratio > 0.25) return 2
-    return 1
-  }
-
-  const colorOf = (level: number): string => {
-    if (level === 0) return 'rgba(255, 255, 255, 0.06)'
-    const alpha = [0, 0.28, 0.5, 0.72, 1][level]
-    return `rgba(${base.r}, ${base.g}, ${base.b}, ${alpha})`
-  }
-
-  const cells = useMemo<(PlayTimeDay | null)[]>(() => {
-    const list: (PlayTimeDay | null)[] = []
-    if (daily.length === 0) return list
-    const first = new Date(`${daily[0].date}T00:00:00`)
-    for (let i = 0; i < first.getDay(); i++) list.push(null)
-    for (const day of daily) list.push(day)
-    return list
+  const daily = totals?.daily
+  const calendar = useMemo(() => {
+    if (!daily?.length) return null
+    const offset = new Date(`${daily[0].date}T00:00:00`).getDay()
+    const weeks = Math.ceil((offset + daily.length) / 7)
+    const max = Math.max(0, ...daily.map(day => day.sec))
+    const months = daily.flatMap(({ date }, index) => {
+      if (!date.endsWith('-01')) return []
+      const column = 1 + Math.floor((offset + index) / 7)
+      return [{ date, column, month: Number(date.slice(5, 7)) }]
+    })
+    return { offset, weeks, months, max }
   }, [daily])
 
-  // Size the cells so all weeks fit the page width (only scroll if too narrow).
-  useEffect(() => {
-    const el = wrapRef.current
-    if (!el) return
-    const compute = (): void => {
-      const cols = Math.max(1, Math.ceil(cells.length / 7))
-      const width = el.clientWidth
-      const size = Math.floor((width - (cols - 1) * GAP) / cols)
-      setCell(Math.max(8, Math.min(16, size)))
+  const selectDate = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!daily?.length) return
+    const last = daily.length - 1
+    const index = selected ? daily.findIndex(day => day.date === selected.date) : last
+    const moves: Record<string, number> = {
+      ArrowUp: index - 1, ArrowDown: index + 1, ArrowLeft: index - 7, ArrowRight: index + 7, Home: 0, End: last
     }
-    compute()
-    const observer = new ResizeObserver(compute)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [cells.length])
-
-  const heatmapStyle = { '--hm-cell': `${cell}px`, '--hm-gap': `${GAP}px` } as CSSProperties
+    const target = moves[event.key]
+    if (target === undefined) return
+    event.preventDefault()
+    const next = Math.max(0, Math.min(last, target))
+    setSelected(daily[next])
+    event.currentTarget.querySelector(`[data-day="${next}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
 
   return (
     <div className="page playtime-page">
       <div className="page-header">
         <div>
-          <h1 className="page-title">使用时长 · {entry.name}</h1>
+          <h1 className="page-title"><span className="page-heading">使用时长</span><ScrollText className="page-context" text={entry.name} revealOnFocus /></h1>
           <p className="page-subtitle" role={error ? 'alert' : undefined}>
-            {error || (totals && totals.totalSec > 0 ? `累计 ${formatHours(totals.totalSec)}` : totals ? '暂无使用记录' : '正在读取使用时长…')}
+            {error || (!totals ? '正在读取使用时长…' : !totals.totalSec ? '暂无使用记录' :
+              daily?.length ? `${daily[0].date} 至 ${daily[daily.length - 1].date}` : '累计 ' + duration(totals.totalSec).join(' '))}
           </p>
         </div>
         <div className="page-actions">
-          <button className="btn ghost" onClick={onBack}>
-            返回主页
+          <button className="btn ghost page-back" onClick={onBack}>
+            <Icon name="chevronLeft" size={16} />
+            {entry.archivedAt ? '返回档案馆' : '返回主页'}
           </button>
         </div>
       </div>
 
       <div className="page-body">
         <div className="stat-grid">
-          <div className="stat-card">
-            <div className="stat-value">{formatHours(totals?.totalSec ?? 0)}</div>
-            <div className="stat-label">总时长</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-value">{formatHours(totals?.todaySec ?? 0)}</div>
-            <div className="stat-label">今日</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-value">{formatHours(totals?.weekSec ?? 0)}</div>
-            <div className="stat-label">近 7 天</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-value">{formatHours(totals?.monthSec ?? 0)}</div>
-            <div className="stat-label">近 30 天</div>
-          </div>
+          {SUMMARY.map(([key, label]) => {
+            const [amount, unit] = duration(totals?.[key] ?? 0)
+            return (
+              <div key={key} className="stat-card">
+                <div className="stat-label">{label}</div>
+                <div className="stat-value">
+                  {totals ? <>{amount} <small>{unit}</small></> : '—'}
+                </div>
+              </div>
+            )
+          })}
         </div>
 
         <div className="panel">
           <div className="panel-head">
-            <div className="panel-title">每日使用时长（近一年）</div>
-          </div>
-          <div className="panel-body">
-            {totals && daily.length === 0 ? (
-              <p className="hint">还没有使用记录。启动游戏并运行一段时间后，这里会显示每日使用时长。</p>
-            ) : (
-              <p className="hint">方格颜色越深，当天使用时间越长。鼠标移上去可查看具体日期与时长。</p>
-            )}
-            <div className="heatmap-wrap" ref={wrapRef}>
-              <div
-                className="heatmap"
-                role="img"
-                aria-label="近一年每日使用时长热力图：颜色越深，使用时间越长"
-                style={heatmapStyle}
-              >
-                {cells.map((day, index) =>
-                  day ? (
-                    <div
-                      key={index}
-                      className={`hm-cell${selected?.date === day.date ? ' selected' : ''}`}
-                      style={{ background: colorOf(levelOf(day.sec)) }}
-                      onMouseEnter={() => setSelected(day)}
-                    />
-                  ) : (
-                    <div key={index} className="hm-cell empty" />
-                  )
-                )}
-              </div>
-            </div>
-            <div className="hm-selected" aria-live="polite">
-              {selected ? (
-                <>
-                  日期 <b>{selected.date}</b> · 当天使用 <b>{formatHours(selected.sec)}</b>
-                </>
-              ) : (
-                '将鼠标移到方格上，查看当天日期与使用时长'
-              )}
-            </div>
+            <div className="panel-title">每日使用时长</div>
             <div className="hm-legend" role="group" aria-label="使用时长从少到多">
               <span>少</span>
-              {[0, 1, 2, 3, 4].map((level) => (
-                <span key={level} className="hm-cell" style={{ background: colorOf(level) }} />
-              ))}
+              {[0, 1, 2, 3, 4].map(level => <span key={level} className="hm-cell" data-level={level} />)}
               <span>多</span>
+            </div>
+          </div>
+          <div className="panel-body">
+            {calendar && daily && (
+              <div className="heatmap-wrap">
+                <div className="heatmap" role="group" tabIndex={0} onKeyDown={selectDate}
+                  aria-label="近一年每日使用时长。左右键按周切换，上下键按天切换"
+                  style={{ '--hm-weeks': calendar.weeks } as CSSProperties}>
+                  <div className="hm-months" aria-hidden="true">
+                    {calendar.months.map(({ date, column, month }) => (
+                      <span key={date} style={{ gridColumn: column, justifySelf: column > calendar.weeks - 2 ? 'end' : 'start' }}>
+                        {month}<span className="hm-month-unit"> 月</span>
+                      </span>
+                    ))}
+                  </div>
+                  {['一', '三', '五'].map((label, index) =>
+                    <span key={label} className="hm-weekday" aria-hidden="true" style={{ gridRow: index * 2 + 3 }}>{label}</span>
+                  )}
+                  <div className="hm-days" aria-hidden="true">
+                    {daily.map((day, index) => {
+                      const ratio = day.sec / Math.max(1, calendar.max)
+                      const level = ratio > 0.75 ? 4 : ratio > 0.5 ? 3 : ratio > 0.25 ? 2 : ratio > 0 ? 1 : 0
+                      return <div key={day.date} data-day={index} data-level={level}
+                        className={`hm-cell${selected?.date === day.date ? ' selected' : ''}`}
+                        style={index === 0 ? { gridRowStart: calendar.offset + 1 } : undefined}
+                        onPointerEnter={() => setSelected(day)} />
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="hm-selected" aria-live="polite">
+              <Icon name="clock" size={16} />
+              {selected ? (
+                <span>{selected.date} · 当天使用 <b>{duration(selected.sec).join(' ')}</b></span>
+              ) : !totals ? (error ? '暂无可用统计' : '正在整理记录…') : !calendar?.max ? (
+                '近一年还没有使用记录，运行应用后会在这里显示。'
+              ) : '移到方格上或用方向键查看当天时长'}
             </div>
           </div>
         </div>

@@ -49,7 +49,7 @@ async function videoStill(url: string, signal: AbortSignal) {
   }
 }
 
-async function bitmap(url: string, wall: boolean, signal: AbortSignal) {
+export async function bitmap(url: string, wall: boolean, signal: AbortSignal) {
   signal.throwIfAborted()
   if (wall && VIDEO_RE.test(url)) return videoStill(url,signal)
   const prepared = wall ? await prepareWallpaperForDisplay(url,1920,1080,1,signal).catch(() => null) : null
@@ -95,7 +95,8 @@ export async function annualSnapshot(
   const report: AnnualReport = await window.api.annualReport(year)
   signal.throwIfAborted()
   progress('正在整理游戏图标与壁纸')
-  const library = new Map(apps.map(app => [app.id,app]))
+  const archive = await window.api.archivedApps().catch(() => [])
+  const library = new Map([...archive, ...apps].map(app => [app.id,app]))
   const media = new Map<string,Blob>()
   const artByContent = new Map<string,string>()
   const artByFile = new Map<string,string>()
@@ -109,7 +110,7 @@ export async function annualSnapshot(
     signal.throwIfAborted()
     const app = library.get(game.id)
     if (!app || !/^[a-zA-Z0-9_-]+$/.test(game.id)) continue
-    const directory = app.screenshotDirectory?.toLowerCase()
+    const directory = app.savedPhotos?.length ? 'archive/' + app.id : app.screenshotDirectory?.toLowerCase()
     if (directory && !seen.has(directory)) {
       seen.add(directory)
       try {

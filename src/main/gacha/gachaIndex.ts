@@ -140,16 +140,13 @@ export function endfieldPoolVersion(record: GachaRecord): string | undefined {
  * UID on two servers from collapsing while still de-duplicating a confirmed
  * file import against the official-page sync.
  */
-function endfieldIdentity(record: GachaRecord): string | undefined {
-  if (record.game !== 'endfield') return undefined
+function endfieldIdentity(record: GachaRecord, server: string): string | undefined {
   if (recordExtra(record)?.identity_uncertain === true) return undefined
   const rawUid = typeof record.uid === 'string' ? record.uid.trim() : ''
   if (!rawUid) return undefined
   // A numeric UID with leading zeroes is the same account. Alphanumeric UIDs
   // are left exactly as supplied.
   const uid = ENDFIELD_SEQ.test(rawUid) ? rawUid.replace(/^0+(?=\d)/, '') : rawUid
-  const server = endfieldServerScope(record)
-  if (!server) return undefined
   if (record.gachaType !== 'character' && record.gachaType !== 'weapon') return undefined
   const poolId = typeof record.poolId === 'string' ? record.poolId.trim() : ''
   if (!poolId) return undefined
@@ -161,8 +158,13 @@ function endfieldIdentity(record: GachaRecord): string | undefined {
 }
 
 export function recordIdentity(record: GachaRecord): string {
-  return endfieldIdentity(record) ??
-    JSON.stringify([record.game, record.uid, sourceRecordId(record)])
+  if (record.game === 'endfield') {
+    const scope = endfieldServerScope(record)
+    // Preserve the legacy three-part key when the server is genuinely unknown.
+    if (scope) return endfieldIdentity(record, scope) ??
+      JSON.stringify([record.game, record.uid, scope, sourceRecordId(record)])
+  }
+  return JSON.stringify([record.game, record.uid, sourceRecordId(record)])
 }
 
 /**
@@ -365,7 +367,8 @@ export class GachaIndex {
             stats.lastUpdated = record.time
           }
         }
-        stats.pools.push(computed.stat)
+        const server = endfieldServerScope(list[0].record)
+        stats.pools.push(server ? { ...computed.stat, server } : computed.stat)
         this.pools.set(group, { top: computed.top, topAndSecond: computed.topAndSecond })
         if (includeAllRecords) {
           for (const record of computed.records) {
@@ -406,6 +409,7 @@ export class GachaIndex {
       }
       const fromStart = basis !== 'partial' && windowStart === 0
       const hasSecond = secondRank !== null
+      const topResetsSecond = game === 'zzz' || game === 'arknights'
 
       const stat: GachaPoolStat = {
         group, game, uid, poolType: list[0]?.record.gachaType, pityKnown: false,
@@ -479,8 +483,16 @@ export class GachaIndex {
           } else {
             if (record.rankType >= topRank) {
               if (unknownSinceTop === 0) {
-                if (lastTopPosition !== undefined) pityAtPull = position - lastTopPosition
-                else if (fromStart) pityAtPull = position
+                if (lastTopPosition !== undefined) {
+                  pityAtPull = position - lastTopPosition
+                  // A well-ordered first page is not proof that it starts with pull one.
+                  if (uid) {
+                    const sample = stat.topIntervals ??= { count: 0, total: 0, buckets: Array<number>(10).fill(0) }
+                    sample.count++
+                    sample.total += pityAtPull
+                    sample.buckets[Math.min(9, Math.floor((pityAtPull - 1) / 10))]++
+                  }
+                } else if (fromStart) pityAtPull = position
               }
               topPity = 0
               lastTopPosition = position
@@ -513,11 +525,14 @@ export class GachaIndex {
       stat.bannerName = poolName(game, pool, latestBanner)
       stat.topPityKnown = !fullHistory && Boolean(uid) && unknownSinceTop === 0 &&
         (lastTopPosition !== undefined || fromStart)
-      stat.secondPityKnown = !fullHistory && Boolean(uid) && hasSecond && unknownSinceSecond === 0 &&
-        (lastSecondPosition !== undefined || fromStart)
+      // Keep the row's historical interval since the exact same tier. The live
+      // lower-tier timer in these games restarts on either of the two tiers.
+      stat.secondPityKnown = !fullHistory && Boolean(uid) && hasSecond && (
+        (unknownSinceSecond === 0 && (lastSecondPosition !== undefined || fromStart)) ||
+        (topResetsSecond && stat.topPityKnown))
       stat.pityKnown = stat.topPityKnown && (!hasSecond || stat.secondPityKnown)
       stat.topPity = fullHistory ? 0 : topPity
-      stat.secondPity = hasSecond ? (fullHistory ? 0 : secondPity) : null
+      stat.secondPity = hasSecond ? (topResetsSecond ? Math.min(topPity, secondPity) : secondPity) : null
       stats.total += game === 'nte' ? stat.count : list.length
       // A pool containing only excluded legacy rows is not an effective pool.
       // Its rows remain in storage/export and are disclosed in `stats.nte`.

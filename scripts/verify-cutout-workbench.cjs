@@ -124,6 +124,7 @@ async function verify() {
   writeFileSync(AppStore.file(), JSON.stringify({version:14,apps:[entry]}))
   ipcMain.handle('apps:list', async () => (await AppStore.load()).apps)
   const answers = {
+    ...require('./fixtures/renderer-defaults.cjs')(),
     'modules:data': { version: 1, instances: {}, disabledPacks: [], enabledPacks: [] },
     'addons:list': [],
     'ui:getPrefs': {},
@@ -152,17 +153,9 @@ async function verify() {
     },
     'fonts:list': [],
     'app:version': 'trial',
-    'app:ready': null,
-    'app:upgradeFeatures': null,
-    'wallpaper:desktop': null,
     'dataDir:get': {},
     'housekeeping:usage': {},
-    'appUpdate:hostNeeded': false,
-    'appUpdate:status': {},
     'update:status': { phase: 'idle' },
-    'appUpdate:state': { phase: 'idle' },
-    'window:isMaximized': false,
-    'window:activity': true,
     'window:trackParallax': null
   }
   for (const [channel, value] of Object.entries(answers)) ipcMain.handle(channel, () => value)

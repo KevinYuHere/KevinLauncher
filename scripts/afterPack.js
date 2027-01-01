@@ -54,6 +54,8 @@ module.exports = async function afterPack(context) {
   const requiredPayload = [
     ['普通权限游戏启动程序', standardGame],
     ['Windows 解压工具', path.join(versionedOut, 'native', 'KevinArchive.exe')],
+    ['米游差量补丁工具', path.join(versionedOut, 'native', 'KevinPatch.exe')],
+    ['补丁工具许可声明', path.join(versionedOut, 'native', 'KevinPatch.NOTICE.txt')],
     ['Windows HUD 辅助程序', path.join(versionedOut, 'native', 'KevinHud.exe')],
     ['HUD 镜片合成程序', path.join(versionedOut, 'native', 'KevinHudLens.exe')],
     ['HUD 页面', path.join(versionedOut, 'renderer', 'hud.html')],

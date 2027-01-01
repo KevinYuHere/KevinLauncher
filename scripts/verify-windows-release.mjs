@@ -7,6 +7,7 @@ import { createServer } from 'node:net'
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isNewerVersion } from '../src/shared/version.ts'
+import { shippedThemePacks } from './shipped-theme-packs.mjs'
 import {
   isBetaVersion,
   isPositiveFileSize,
@@ -1546,15 +1547,14 @@ async function readFileTree(base, profile = '') {
   return indexed
 }
 
-const shippedThemePacks = ['official.classics', 'official.kevinhud', 'creators.signal-deck']
-function assertThemePayloadScope(files, label) {
+function assertThemePayloadScope(files, label, version) {
   const names = Object.keys(files)
   const baseNames = names.map(name => basename(name))
   for (let index = 0; index < names.length; index += 1) {
     assert.ok(!/^official\.frostcrown(?:-.*)?\.kltheme$/.test(baseNames[index]),
       label + '包含已退役主题包：' + names[index])
   }
-  for (const id of shippedThemePacks)
+  for (const id of shippedThemePacks(version))
     assert.ok(baseNames.some(base => base.startsWith(id + '-') && base.endsWith('.kltheme')),
       label + '缺少随包主题：' + id)
 }
@@ -1595,7 +1595,7 @@ async function verifyLightUpdatePayload(version, manifest, label) {
   const names = Object.keys(files)
   assert.ok(files['package.json'], label + '缺少 package.json')
   assert.equal(JSON.parse(files['package.json'].toString('utf8')).version, version, label + '版本不符')
-  assertThemePayloadScope(files, label)
+  assertThemePayloadScope(files, label, version)
   assertNoSharedHostInPayload(names, label)
   assertNoWallpaperHostInPayload(names)
   const unpackedSize = Object.values(files).reduce((sum, file) => sum + file.length, 0)
@@ -1626,7 +1626,7 @@ async function comparePayload(installed) {
       })
   }
   const packed = await readFileTree(target)
-  assertThemePayloadScope(packed, '应用载荷')
+  assertThemePayloadScope(packed, '应用载荷', source.version)
   assert.deepEqual(packed, await readFileTree(join(installed, 'resources', 'app-' + source.version)))
   if (!beta) {
     const manifest = JSON.parse(await readFile(join(dir, 'update-manifest.json'), 'utf8'))
@@ -1640,7 +1640,7 @@ async function compareLivePayload(installed) {
   execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'),
     ['-xf', liveBeta.payloadFile, '-C', target], { windowsHide: true, stdio: 'inherit' })
   const expected = await readFileTree(target)
-  assertThemePayloadScope(expected, '公开 Beta 应用载荷')
+  assertThemePayloadScope(expected, '公开 Beta 应用载荷', liveBeta.manifest.version)
   const actual = await readFileTree(join(installed, 'resources', 'app-' + liveBeta.manifest.version))
   assert.deepEqual(actual, expected, '安装后的应用目录必须与公开应用 ZIP 完全一致')
   assert.equal(Object.values(expected).reduce((sum, file) => sum + file.length, 0), liveBeta.manifest.appSize)

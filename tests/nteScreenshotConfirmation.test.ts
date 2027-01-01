@@ -86,6 +86,20 @@ function filledDraft(data: GameHistoryScreenshotAnalysis): ReturnType<typeof cre
 }
 
 describe('NTE screenshot confirmation', () => {
+  it('preserves explicit ranks, including unconfirmed, when a batch rank changes', () => {
+    const data = analysis([row(0, 'pull'), row(1, 'pull'), row(2, 'pull')])
+    const draft = filledDraft(data)
+    Object.assign(draft.rows[0], { rankTouched: true, rankType: '3' })
+    Object.assign(draft.rows[1], { rankTouched: true, rankType: '0' })
+    for (const rank of [4, 5, 0]) {
+      draft.batch.rankType = String(rank)
+      const result = buildConfirmation(data, draft)
+      expect(result.error).toBeUndefined()
+      const written = Object.values(result.confirmation!.rows!)
+      expect(written.map(record => record.rankType)).toEqual([3, 0, rank])
+    }
+  })
+
   it('does not require or submit a labelled gift row as a pull', () => {
     const data = analysis([
       row(0, 'pull'),

@@ -5,6 +5,11 @@
 // address, never a grant.
 export const VIDEO_RE = /\.(mp4|webm)$/i
 
+export function viewerPath(hash: string): string | null {
+  const match = /^#viewer=([^&]+)$/.exec(hash)
+  return match ? decodeURIComponent(match[1]) : null
+}
+
 /** URL for an app's stored icon file (relative to the `icons` folder). */
 export function iconUrl(file: string | null): string | null {
   return file ? `kevin-media://icon/${file}` : null

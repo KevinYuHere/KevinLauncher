@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import type { AddonId, UpdateInfo } from '@shared/types'
+import type { AddonId, AppEntry, UpdateInfo, UpdateMode } from '@shared/types'
 import { handleIpc } from './access'
 import { gameInstallDirectory } from '../services/gameInstallDirectory'
 import { realDirectoryPath } from '../services/directoryPath'
@@ -61,7 +61,20 @@ function flag(value: unknown): boolean {
   return value === true
 }
 
-export function registerUpdateIpc(): void {
+export async function startGameUpdate(entry: AppEntry, mode: UpdateMode, ...admission: [] | [() => void]) {
+  const { id: appId, addonId } = entry
+  if (!addonId) throw new Error('请先绑定游戏模块')
+  const gameDir = gameInstallDirectory(entry)
+  await rememberTarget(appId, addonId, gameDir)
+  // Do not let an earlier detailed scan keep hashing the pre-task state.
+  invalidateAppUpdate(appId)
+  if (isNativeGameAddon(addonId) && !isIdentityVAddon(addonId) && !gameDir.trim()) {
+    throw new Error('请先设置游戏安装目录')
+  }
+  await updates.start(appId, mode, addonId, gameDir, entry, ...admission)
+}
+
+export function registerUpdateIpc(beforeManual?: (id: string, mode: UpdateMode) => Promise<void>): void {
   updates.onProgress(status => {
     if (status.phase === 'done' || status.phase === 'error' || status.phase === 'paused') {
       invalidateAppUpdate(status.appId)
@@ -140,17 +153,8 @@ export function registerUpdateIpc(): void {
       await openIdentityVReadyInstaller(app.getPath('userData'), installerRef)
       return
     }
-    const gameDir = gameInstallDirectory(entry)
-    await rememberTarget(appId, entry.addonId, gameDir)
-    // A task changes the reusable files; do not let a scan started before it
-    // keep hashing the old state.
-    invalidateAppUpdate(appId)
-    // Identity V only needs its selected idv-login executable; other native
-    // games and Arknights still require a real game directory.
-    if (isNativeGameAddon(entry.addonId) && !isIdentityVAddon(entry.addonId) && !gameDir.trim()) {
-      throw new Error('请先设置游戏安装目录')
-    }
-    await updates.start(appId, mode, entry.addonId, gameDir, entry)
+    await beforeManual?.(appId, mode)
+    await startGameUpdate(entry, mode)
   })
 
   handleIpc('update:cancel', (_e, appId: unknown) => {

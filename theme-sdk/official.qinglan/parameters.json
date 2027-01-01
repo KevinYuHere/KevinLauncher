@@ -1,0 +1,45 @@
+{
+  "parameters": [
+    {
+      "scope": "theme",
+      "id": "landscape",
+      "name": "主页山水",
+      "kind": "enum",
+      "options": [
+        { "value": "moon", "label": "远山" },
+        { "value": "mist", "label": "薄雾" },
+        { "value": "clear", "label": "留白" }
+      ],
+      "default": "moon",
+      "bindings": [
+        {
+          "to": "area",
+          "property": "css",
+          "values": { "moon": "areas/river.css", "mist": "areas/mist.css", "clear": null }
+        }
+      ]
+    },
+    {
+      "scope": "material.pool",
+      "id": "blur",
+      "name": "澄潭模糊（全局）",
+      "kind": "number",
+      "default": 24,
+      "min": 0,
+      "max": 48,
+      "step": 1,
+      "bindings": [{ "to": "material", "property": "blur" }]
+    },
+    {
+      "scope": "ambience.glow",
+      "id": "lights",
+      "name": "流萤数量",
+      "kind": "number",
+      "default": 18,
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "bindings": [{ "to": "ambience", "property": "density" }]
+    }
+  ]
+}

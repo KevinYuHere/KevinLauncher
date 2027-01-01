@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zipSync } from 'fflate'
 import { canonicalPackEntries, canonicalPackEntry, collectPackEntries } from './pack-entries.mjs'
+import bundled from './bundled-packs.json' with { type: 'json' }
 
 /**
  * Build the Theme SDK download from the editable sources.
@@ -13,7 +14,7 @@ import { canonicalPackEntries, canonicalPackEntry, collectPackEntries } from './
  */
 const root = dirname(fileURLToPath(import.meta.url))
 const sdkOnly = process.argv.includes('--sdk-only')
-const packs = ['official.classics', 'official.kevinhud', 'creators.signal-deck']
+const packs = Object.keys(bundled)
 const zipOptions = { level: 9, mtime: new Date(2020, 0, 1) }
 
 async function pack(id, sources) {
@@ -29,7 +30,7 @@ for (const name of ['manifest.schema.json', 'parameters.schema.json']) {
 }
 
 for (const id of packs) {
-  const sources = id === 'creators.signal-deck'
+  const sources = id === 'creators.signal-deck' || id === 'official.qinglan'
     ? canonicalPackEntries(await collectPackEntries(join(root, id)))
     : await collectPackEntries(join(root, id))
   const archive = await pack(id, sources)

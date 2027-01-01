@@ -72,7 +72,8 @@ html:has(#kevin-launcher-font-faces) [data-kl-numbers] { --kl-readout:var(--app-
 [data-kl-keyboard-focus="corners"] { anchor-name:--kl-keyboard-anchor; }
 html[data-kl-focus-style] .app [data-kl-keyboard-focus="corners"]:focus-visible { outline-color:transparent; }
 .kl-keyboard-corners {
-  --kl-corner:linear-gradient(color-mix(in srgb,var(--kl-keyboard-color,var(--brand)) 58%,var(--fg)),color-mix(in srgb,var(--kl-keyboard-color,var(--brand)) 58%,var(--fg)));
+  --kl-corner-ink:var(--focus-ink,var(--kl-keyboard-color,var(--brand)));
+  --kl-corner:linear-gradient(var(--kl-corner-ink),var(--kl-corner-ink));
   position:fixed;position-anchor:--kl-keyboard-anchor;position-visibility:anchors-visible;
   left:calc(anchor(left) - 2px);top:calc(anchor(top) - 2px);width:calc(anchor-size(width) + 4px);height:calc(anchor-size(height) + 4px);
   z-index:10010;pointer-events:none;
@@ -83,7 +84,7 @@ html[data-kl-focus-style] .app [data-kl-keyboard-focus="corners"]:focus-visible 
   background-repeat:no-repeat;
 }
 html[data-kl-focus-style] .app [data-kl-keyboard-focus="underline"]:focus-visible {
-  outline-color:transparent;box-shadow:inset 0 -3px var(--kl-keyboard-color,var(--brand));
+  outline-color:transparent;box-shadow:inset 0 -3px var(--focus-ink,var(--kl-keyboard-color,var(--brand)));
 }
 [data-kl-area="downloadRing"][data-kl-treatment="stepped"] .ring-track { stroke-dasharray:1.3 3.2;stroke-opacity:.55; }
 [data-kl-area="downloadRing"][data-kl-treatment="stepped"] circle:last-child,

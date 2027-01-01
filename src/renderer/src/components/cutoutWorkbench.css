@@ -1,0 +1,145 @@
+/* The workspace uses the same isolated wallpaper and material as a dialog.
+   Tool panels have their own scrollport. Zooming never moves the actions. */
+.cutout-workbench {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: clamp(12px, 2vw, 24px);
+  overflow: hidden;
+  color: var(--fg);
+  -webkit-app-region: no-drag;
+}
+.cutout-workbench header, .cutout-title, .cutout-actions, .cutout-readout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.cutout-title { flex: 1; }
+.cutout-title h2 { flex: none; margin: 0; color: var(--fg); font-size: 20px; line-height: 1.4; }
+.cutout-title > .scroll-text {
+  color: var(--fg-2);
+  font-size: var(--type-label);
+}
+.cutout-actions { gap: 8px; }
+.cutout-actions .btn { padding-inline: clamp(10px, 1.5vw, 18px); }
+.cutout-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(278px, 29vw, 340px);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+.cutout-content[data-tools-open=false] { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.cutout-view {
+  container: canvas-frame / inline-size;
+  display: grid;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.cutout-area {
+  container-type: size;
+  display: grid;
+  place-items: center;
+  background: var(--field-bg);
+  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+  border-radius: var(--panel-radius);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.cutout-area canvas, .cutout-area .cutout-lasso {
+  grid-area: 1 / 1;
+  display: block;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+.cutout-area canvas { touch-action: none; }
+.cutout-area .cutout-lasso { pointer-events: none; }
+.cutout-area:has(canvas:focus-visible) {
+  outline: 2px solid var(--focus-ink, var(--fg));
+  outline-offset: 2px;
+}
+.cutout-readout {
+  justify-content: space-between;
+  padding-inline: 4px;
+  font-size: var(--type-caption);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.cutout-readout > span { color: var(--fg-2); }
+.cutout-readout > :last-child { white-space: nowrap; }
+.cutout-resolution { margin-right: 12px; }
+.cutout-readout b { font-weight: 650; color: var(--fg); }
+@container canvas-frame (max-width: 424px) {
+  .cutout-resolution { display: none; }
+}
+.cutout-status {
+  padding: 6px 12px;
+  background: var(--glass);
+  backdrop-filter: var(--glass-backdrop);
+  border-radius: var(--control-radius);
+  color: var(--fg);
+  font-size: var(--type-label);
+}
+.cutout-workbench aside {
+  --tools-inset: 12px;
+  padding: 0 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 12px;
+  min-height: 0;
+  scrollbar-gutter: stable;
+}
+.cutout-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 0;
+  margin: 0;
+  padding: var(--tools-inset) 0;
+  min-width: 0;
+}
+.cutout-tools > .segmented .seg { flex: 1; padding-inline: 6px; }
+.cutout-tools .settings-row { display: flex; flex-wrap: wrap; }
+.cutout-tools .settings-main { flex: 1 1 68px; }
+.cutout-tools .settings-action { max-width: 100%; }
+.cutout-tools .settings-action .select-box { min-width: 0; width: 145px; max-width: 100%; }
+.cutout-tools .range-row .slider { width: 95px; }
+.cutout-tools .media-row .btn { flex: auto; padding-inline: 8px; }
+.cutout-tools p, .cutout-workbench aside [role=status] {
+  margin: 0 4px;
+  color: var(--fg-2);
+  line-height: 1.6;
+  font-size: var(--type-label);
+}
+.cutout-tools .cutout-advanced {
+  width: 100%;
+  justify-content: space-between;
+  font-weight: 600;
+  min-height: var(--control-height);
+}
+.cutout-advanced svg { transition: transform .18s var(--ease); }
+.cutout-advanced[aria-expanded=true] svg { transform: rotate(180deg); }
+.cutout-tools .collapse-inner :is(.settings-row, .btn) { scroll-margin-top: var(--control-height); }
+@media (max-width: 700px) {
+  .cutout-workbench { gap: 8px; padding: 12px; }
+  .cutout-workbench header { display: grid; gap: 8px; }
+  .cutout-title h2 { font-size: 17px; }
+  .cutout-actions .btn { flex: 1 0 auto; padding-inline: 8px; }
+  .cutout-workbench aside { --tools-inset: 8px; padding-inline: 10px; }
+}
+@media (max-width: 640px) {
+  .cutout-content { grid-template: minmax(0, 1.5fr) minmax(134px, 1fr) / minmax(0, 1fr); gap: 8px; }
+}
+@media (max-width: 420px) {
+  .cutout-workbench { padding: 8px; }
+  .cutout-actions { gap: 4px; }
+  .cutout-actions .btn { font-size: var(--type-label); padding-inline: 4px; }
+}

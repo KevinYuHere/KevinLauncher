@@ -80,7 +80,8 @@ describe('Signal Deck generic controls', () => {
     const all = css()
     const focus = rules(all).filter(rule => rule.includes(':focus-visible'))
     expect(focus.length).toBeGreaterThan(0)
-    expect(focus.some(rule => rule.includes('outline: 2px solid var(--hk-glow)'))).toBe(true)
+    expect(focus.some(rule => rule.includes('--focus-source: var(--hk-glow)') &&
+      rule.includes('outline: 2px solid var(--focus-ink, var(--hk-glow))'))).toBe(true)
     expect(all).not.toMatch(/:focus-visible[^{]*\{[^}]*outline:\s*none/)
   })
 

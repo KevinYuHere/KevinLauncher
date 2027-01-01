@@ -28,6 +28,26 @@ const data = {
 }
 
 describe('抽卡格式适配', () => {
+  it.each([
+    ['genshin', '301', 5, 3], ['starrail', '11', 5, 3], ['zzz', '2', 4, 1], ['arknights', 'normal', 5, 1]
+  ] as const)('keeps lower-tier resets separate from exact rarity gaps for %s', (game, gachaType, rank, expected) => {
+    const records = [rank-1, rank-2, rank, rank-2].map((rankType,i) =>
+      miHoYoPull(String(i+1), '2026-03-18 15:20:00', rankType, {id:String(i+1),seq:String(i+1),game,gachaType}))
+    const index = new GachaIndex(records)
+    expect(index.stats(game).pools[0]).toMatchObject({ topPity:1,secondPity:expected, secondPityKnown:true })
+    expect(index.records.find(r=>r.rankType===rank)?.pityAtPull).toBe(3)
+  })
+
+  it('bins only ordered gaps between two known drops and joins the two Genshin character history aliases', () => {
+    const records = [5, 3, 5, 0, 5, 5].map((v,i) =>
+      miHoYoPull(String(i+1), '2026-03-18 15:20:00', v, i%2 ? {gachaType:'400', uigfGachaType:'400'} : {}))
+    const index = new GachaIndex([...records,miHoYoPull('7','2026-03-18 15:20:00',5,{uid:'another'})])
+    const pools = index.stats().pools
+    expect(pools).toHaveLength(2)
+    expect(pools[0].topIntervals).toEqual({count:2,total:3,buckets:[2,0,0,0,0,0,0,0,0,0]})
+    expect(pools[1].topIntervals).toBeUndefined()
+  })
+
   it('round-trips v4.2 accounts, timezones, pull IDs and pity-group types for the three supported games', () => {
     const records = decodeGachaArchive(JSON.stringify(data), 'test')
     expect(records.map(({ uid }) => uid)).toEqual(['1000', '2000', '3000', '4000'])

@@ -20,11 +20,18 @@ import { isProfileExecutable } from '@shared/extensionGames'
 import { normalizeLauncherFontFamily } from '@shared/launcherFonts'
 import { isKevinHudConfig, normalizeKevinHudConfig } from '@shared/kevinHud'
 import { ADDON_IDS } from '../addons/registry'
+import { validPlan } from '@shared/drawPlan'
+import { parseAccountKey } from '@shared/drawAccounts'
+import { validDailyCard } from '@shared/dailyBoard'
+import { canBook, validReservation } from '@shared/updateAgenda'
+import type { UpdateBooking } from '@shared/types'
 import { CURRENT_VERSION, migrateConfig } from './appMigrations'
 
 export interface LauncherConfig {
   version: number
   apps: AppEntry[]
+  archivedApps?: AppEntry[]
+  updateQueue?: UpdateBooking[]
   linkedLaunches?: LinkedLaunch[]
   ui?: Partial<UiPrefs>
   launcher?: Partial<LauncherSettings>
@@ -71,6 +78,7 @@ const themeAreas: Check = (v) => isObject(v) && Object.entries(v).every(
 )
 const minute: Check = v => Number.isInteger(v) && range(0, 1439)(v)
 const launcher: Check = (v) => fields(v, {
+  dailyCenter: boolean, dynamicHome: boolean,
   reminderOptions: v => fields(v, {
     paused: boolean, quiet: boolean, from: minute, until: minute, deferPlaying: boolean, showNames: boolean, toast: boolean
   }, ['paused', 'quiet', 'from', 'until', 'deferPlaying', 'showNames', 'toast']) && isObject(v) && v.from !== v.until,
@@ -90,6 +98,11 @@ const homeModule: Check = (v) => fields(v, {
   visible: boolean, draggable: boolean, x: nullable(range(0, 1)), y: nullable(range(0, 1))
 })
 const appFields: Record<string, Check> = {
+  archivedAt: date,
+  dailyCards: list(validDailyCard),
+  savedPhotos: list(v => fields(v, { file: isMediaFilename, name: string, mtimeMs: range(0, 8.64e15),
+    size: range(0, Number.MAX_SAFE_INTEGER) }, ['file', 'name', 'mtimeMs', 'size'])),
+  drawPlans: list(v => fields(v, { account: key => !!parseAccountKey(key), plan: validPlan }, ['account', 'plan'])),
   dailyReminder: v => fields(v, {
     enabled: boolean, at: minute, reset: minute, urgent: boolean,
     lead: value => minute(value) && value !== 0, since: range(0, Number.MAX_SAFE_INTEGER)
@@ -131,13 +144,20 @@ export function validateLauncherConfig(value: unknown): asserts value is Launche
   }
   if (!fields(value, {
     version: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1,
-    apps: list((entry) => fields(entry, appFields, ['id', 'name'])),
+    apps: list((entry) => fields(entry, appFields, ['id', 'name']) && !entry.archivedAt),
+    archivedApps: list((entry) => fields(entry, appFields, ['id', 'name', 'archivedAt'])),
+    updateQueue: list(v => fields(v, {
+      token: id, game: oneOf(...ADDON_IDS), directory: string, hold: string
+    }, ['token', 'game', 'directory']) && validReservation(v) && canBook((v as unknown as UpdateBooking).game)),
     linkedLaunches: list(linked), ui: (v) => fields(v, { gamesRowHidden: boolean }), launcher
   }, ['apps'])) return invalid()
   const config = value as unknown as LauncherConfig
   const linkedIds = (config.linkedLaunches ?? []).map(({ id }) => id)
-  if (!unique(config.apps.map(({ id }) => id)) || !unique(linkedIds)) return invalid()
-  for (const entry of config.apps) {
+  const library = [...config.apps, ...(config.archivedApps ?? [])]
+  if (config.updateQueue && (!unique(config.updateQueue.map(x => x.appId)) ||
+    !unique(config.updateQueue.map(x => x.token)))) return invalid()
+  if (!unique(library.map(({ id }) => id)) || !unique(linkedIds)) return invalid()
+  for (const entry of library) {
     const methods = entry.launchMethods?.map(({ id }) => id)
     const wallpapers = entry.wallpapers?.map(({ id }) => id)
     const assigned = entry.linkedLaunchIds ?? []
@@ -256,7 +276,7 @@ export function normalizeLauncherConfig(value: unknown): LauncherConfig {
     linked.showInGamesRow ??= true
   }
   const epoch = '1970-01-01T00:00:00.000Z'
-  for (const entry of config.apps) {
+  for (const entry of [...config.apps, ...(config.archivedApps ?? [])]) {
     entry.launchMethods ??= [{ id: entry.id, name: '默认', targetPath: '', arguments: '', workingDirectory: '', runAsAdmin: true }]
     for (const method of entry.launchMethods) {
       method.arguments ??= ''

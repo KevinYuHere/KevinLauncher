@@ -7,6 +7,7 @@ import { join, relative, resolve, sep } from 'node:path'
 import { NtExecutable, NtExecutableResource, Resource } from 'resedit'
 import windowsExecutable from './windows-executable.js'
 import { verifyWallpaperHost } from './verify-wallpaper-host.mjs'
+import { shippedThemePacks } from './shipped-theme-packs.mjs'
 
 const require = createRequire(import.meta.url)
 const { entry, runtime, trialEntry, trialRuntime } = require('../src/shared/windowsLayout.json')
@@ -60,7 +61,7 @@ async function artifactIdentity(layout, version) {
   return { resources, payload, metadata, compatibility }
 }
 
-async function bundleFiles(payload) {
+async function bundleFiles(payload, version) {
   const out = join(payload, 'out')
   const files = new Map()
   const requiredMain = new Set(['com.kevin.kevinlauncher', 'apps:launch', 'linked:launch', 'update:start',
@@ -91,6 +92,9 @@ async function bundleFiles(payload) {
   assert.deepEqual([...requiredMain], [], '应用缺少正式产品身份、启动或更新入口')
   const archive = join(out, 'native', 'KevinArchive.exe')
   assert.ok((await stat(archive)).isFile())
+  for (const file of ['KevinPatch.exe', 'KevinPatch.NOTICE.txt']) {
+    assert.equal(await sha256(join(out, 'native', file)), await sha256(join(import.meta.dirname, 'hoyo-patch', file)))
+  }
   const standardGame = join('native', 'KevinStandardGame.exe')
   windowsExecutable.assertExecutionLevel(join(out, standardGame), 'asInvoker')
   for (const entry of ['main/index.js', 'preload/index.js', 'renderer/index.html']) {
@@ -101,7 +105,7 @@ async function bundleFiles(payload) {
   for (const name of files.keys())
     assert.ok(!/^main\/chunks\/official\.frostcrown[^/]*\.kltheme$/.test(name),
       `应用载荷包含已退役主题包：${name}`)
-  for (const id of ['official.classics', 'official.kevinhud', 'creators.signal-deck'])
+  for (const id of shippedThemePacks(version))
     assert.ok([...files.keys()].some(name =>
       name.startsWith(`main/chunks/${id}-`) && name.endsWith('.kltheme')), `应用载荷缺少 ${id}`)
   return files
@@ -123,7 +127,7 @@ assert.equal(await sha256(installer), beta.sha256)
 windowsExecutable.assertExecutionLevel(installer, 'requireAdministrator')
 await verifyInstallerVersion(installer, beta.version)
 const installedBeta = await artifactIdentity(join(batch, 'win-unpacked'), beta.version)
-const betaFiles = await bundleFiles(installedBeta.payload)
+const betaFiles = await bundleFiles(installedBeta.payload, beta.version)
 
 if (stableArgument) {
   const layout = resolve(stableArgument)
@@ -132,7 +136,7 @@ if (stableArgument) {
   const stable = await artifactIdentity(layout, version)
   assert.deepEqual({ ...installedBeta.metadata, version }, stable.metadata)
   assert.deepEqual(installedBeta.compatibility, stable.compatibility)
-  assert.deepEqual(betaFiles, await bundleFiles(stable.payload), '主进程、预加载与渲染文件的 SHA-256 应一致')
+  assert.deepEqual(betaFiles, await bundleFiles(stable.payload, version), '主进程、预加载与渲染文件的 SHA-256 应一致')
 }
 
 console.log(`通过 ${beta.version} 的安装包哈希、Windows 入口、实际应用载荷及生产构建检查${stableArgument ? '，同源码正式版的应用文件逐项匹配' : ''}`)

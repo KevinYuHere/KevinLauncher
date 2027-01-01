@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
+import Icon from './Icon'
 
 export interface SelectOption {
   value: string
@@ -8,7 +9,7 @@ export interface SelectOption {
 
 interface SelectProps {
   id?: string
-  ariaLabel?: string
+  ariaLabel: string
   value: string
   options: SelectOption[]
   onChange: (value: string) => void
@@ -29,7 +30,7 @@ export default function Select({
 }: SelectProps): ReactElement {
   const [open, setOpen] = useState(false)
   const [closing, setClosing] = useState(false)
-  const [highlighted, setHighlighted] = useState(0)
+  const [pendingValue, highlight] = useState<string>()
   const id = useId()
   const closeTimer = useRef(0)
   const [rect, setRect] = useState<{
@@ -70,9 +71,28 @@ export default function Select({
     const anchor = up ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }
     setRect({ left, ...anchor, width, maxHeight })
     setClosing(false)
-    setHighlighted(Math.max(0, options.findIndex((option) => option.value === value)))
+    highlight(value)
     setOpen(true)
   }
+
+  const currentIndex = options.findIndex(o => o.value === value)
+  const current = options[currentIndex]
+  const pendingIndex = open && pendingValue !== value ? options.findIndex(o => o.value === pendingValue) : currentIndex
+  const highlighted = pendingIndex < 0 ? Math.max(0, currentIndex) : pendingIndex
+  const expanded = open && !closing && !disabled && options.length > 0
+
+  // Reopening during the exit animation keeps the same DOM nodes and scroll
+  // position. Always bring the chosen option back into the viewport.
+  useLayoutEffect(() => {
+    if (!open || closing) return
+    if (disabled || !options.length) {
+      requestClose()
+      return
+    }
+    const menu = menuRef.current
+    const selected = menu?.querySelector('[aria-selected="true"]') ?? menu?.querySelector('[role="option"]')
+    selected?.scrollIntoView({ block: 'nearest' })
+  }, [open, closing, currentIndex, disabled, options.length, requestClose])
 
   useEffect(() => {
     if (!open) return
@@ -95,14 +115,17 @@ export default function Select({
     }
   }, [open, requestClose])
 
-  const current = options.find((o) => o.value === value)
-  const expanded = open && !closing
   const choose = (next: string): void => {
     onChange(next)
     requestClose()
     triggerRef.current?.focus()
   }
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.nativeEvent.isComposing) return
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ' || event.key === 'Escape')) {
+      event.preventDefault()
+      return
+    }
     if (!expanded) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
@@ -122,7 +145,7 @@ export default function Select({
       : event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : null
     if (next === null) return
     event.preventDefault()
-    setHighlighted(next)
+    highlight(options[next].value)
     menuRef.current?.querySelectorAll('[role="option"]')[next]?.scrollIntoView({ block: 'nearest' })
   }
 
@@ -145,7 +168,7 @@ export default function Select({
         onBlur={() => { if (expanded) requestClose() }}
       >
         <span className="select-value" title={current?.label}>{current ? current.label : (placeholder ?? '请选择')}</span>
-        <span className="select-caret">▾</span>
+        <span className="select-caret" aria-hidden="true"><Icon name="chevronDown" size={16} /></span>
       </button>
       {(open || closing) &&
         rect &&
@@ -154,6 +177,7 @@ export default function Select({
             ref={menuRef}
             id={id}
             role="listbox"
+            aria-label={ariaLabel}
             aria-hidden={closing || undefined}
             className={`select-menu wallpaper-region${closing ? ' closing' : ''}`}
             style={{
@@ -165,22 +189,25 @@ export default function Select({
             }}
           >
             <span className="wp-region-layer" aria-hidden="true" />
-            {options.map((o, index) => (
-              <button
-                key={o.value}
-                id={`${id}-${index}`}
-                tabIndex={-1}
-                role="option"
-                aria-selected={o.value === value}
-                type="button"
-                className={`select-option${o.value === value ? ' active' : ''}${highlighted === index ? ' highlighted' : ''}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onMouseEnter={() => setHighlighted(index)}
-                onClick={() => choose(o.value)}
-              >
-                <span className="select-option-label">{o.label}</span>
-              </button>
-            ))}
+            <div className="select-options" role="presentation">
+              {options.map((o, index) => (
+                <button
+                  key={o.value}
+                  id={`${id}-${index}`}
+                  tabIndex={-1}
+                  role="option"
+                  aria-selected={o.value === value}
+                  type="button"
+                  className={`select-option${o.value === value ? ' active' : ''}${highlighted === index ? ' highlighted' : ''}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseEnter={() => highlight(o.value)}
+                  onClick={() => choose(o.value)}
+                >
+                  <span className="select-option-label">{o.label}</span>
+                  {o.value === value && rect.width >= 140 && <Icon name="check" size={15} />}
+                </button>
+              ))}
+            </div>
           </div>,
           document.body
         )}

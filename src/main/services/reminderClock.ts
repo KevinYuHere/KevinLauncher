@@ -7,7 +7,7 @@ export class ReminderClock {
   private again = false
   private enabled = false
 
-  constructor(private readonly check: () => Promise<number>) {}
+  constructor(private readonly check: () => Promise<number>, private readonly name = 'dailyReminders') {}
 
   readonly wake = (): void => {
     if (this.enabled) this.schedule(50)
@@ -34,7 +34,7 @@ export class ReminderClock {
     try {
       next = await this.check()
     } catch (error) {
-      log('dailyReminders: check deferred ' + String(error))
+      log(this.name + ': check deferred ' + String(error))
       next = Date.now() + 60000
     } finally {
       this.busy = false

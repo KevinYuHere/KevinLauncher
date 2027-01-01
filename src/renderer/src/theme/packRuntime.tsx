@@ -737,7 +737,9 @@ export function ThemeRuntime({
     style.dataset.klStyle = 'palette'
     document.head.append(style)
     const sheet = style.sheet!
-    const paletteRule = sheet.cssRules[sheet.insertRule(':is(.app,.dynamic-float) {}', sheet.cssRules.length)] as CSSStyleRule
+    // Menus and bitmap-import dialogs portal to the body to escape page clipping.
+    const paletteHosts = ':is(.app,.dynamic-float,body > .wallpaper-region,body > .modal-mask)'
+    const paletteRule = sheet.cssRules[sheet.insertRule(paletteHosts + ' {}', sheet.cssRules.length)] as CSSStyleRule
     const design = selected?.design
     function areaRecipe(pack:ThemePack, area:string, targets:string[]) {
       const base=pack.areas[area]

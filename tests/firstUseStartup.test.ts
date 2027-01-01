@@ -30,6 +30,7 @@ vi.mock('../src/main/services/installedGameScan', () => ({ scanInstalledGames: s
 vi.mock('../theme-sdk/creators.signal-deck.kltheme?asset', () => ({ default: resolve('theme-sdk/creators.signal-deck.kltheme') }))
 vi.mock('../theme-sdk/official.classics.kltheme?asset', () => ({ default: resolve('theme-sdk/official.classics.kltheme') }))
 vi.mock('../theme-sdk/official.kevinhud.kltheme?asset', () => ({ default: resolve('theme-sdk/official.kevinhud.kltheme') }))
+vi.mock('../theme-sdk/official.qinglan.kltheme?asset', () => ({ default: resolve('theme-sdk/official.qinglan.kltheme') }))
 
 const candidate = {
   game: 'genshin' as const,

@@ -84,7 +84,7 @@ export default function ColorPicker({ value, onChange }: ColorPickerProps): Reac
           onChange={(e) => setText(e.target.value)}
           onBlur={commitText}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') commitText()
+            if (!e.nativeEvent.isComposing && e.key === 'Enter') commitText()
           }}
         />
       </div>

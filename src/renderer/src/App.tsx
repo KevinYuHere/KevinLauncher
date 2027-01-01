@@ -32,6 +32,8 @@ import { infoFor, updateInfoSource } from './gameUpdateChecks'
 import { currentWallpaper, isVideoFile } from '@shared/appEntry'
 import { dataErrorDetails } from '@shared/dataErrors'
 import AnnualReportView from './components/AnnualReportView'
+import ArchiveView from './components/ArchiveView'
+import DailyCenter from './components/DailyCenter'
 import Rail from './components/Rail'
 import { perf, perfEnabled } from './perfProbe'
 import GamesRow from './components/GamesRow'
@@ -41,6 +43,7 @@ import Icon from './components/Icon'
 import HomeView from './components/HomeView'
 import GachaView from './components/GachaView'
 import UpdateView from './components/UpdateView'
+import UpdateCenter from './components/UpdateCenter'
 import SettingsView from './components/SettingsView'
 import AppearanceView, { type AppearanceSection } from './components/AppearanceView'
 import GameDiscovery from './components/GameDiscovery'
@@ -88,7 +91,7 @@ import { setLiquidVisible } from './liquidMaterial'
 import { setSpringsActive } from './drag/spring'
 import { clearThumbnailCache, thumbnailCacheUsage } from './gallery/thumbs'
 import { clearWallpaperCache, wallpaperDiskUsage, wallpaperMemoryUsage } from './wallpaperPrepared'
-import { formatBytes } from './format'
+import { failureText, formatBytes } from './format'
 import { applyLauncherTypography } from './launcherTypography'
 import { LatestRead } from './latestRead'
 
@@ -504,13 +507,17 @@ export default function App(): ReactElement {
   )
 
   const handleRemove = useCallback(
-    async (entry: AppEntry): Promise<void> => {
+    async (entry: AppEntry, includePhotos: boolean): Promise<void> => {
       if (!(await confirm(
-        `确定从启动器移除「${entry.name}」吗？磁盘上的文件和游戏数据不会被删除。`
+        '将「' + entry.name + '」移入游戏档案馆？会取消它的更新预约并解除关联启动，保留原文件和游玩记录。' +
+        (includePhotos ? '同时复制图库中最近的最多 3000 张照片，可能占用较多空间。' : '本次只保留原图库路径，不复制照片。')
       ))) return
-      await window.api.removeApp(entry.id)
-      setView('home')
-      showToast('已从启动器移除，磁盘文件仍然保留')
+      try {
+        if (includePhotos) showToast('正在备份照片，请稍候…')
+        await window.api.removeApp(entry.id, includePhotos)
+        setView('archive')
+        showToast('已移入游戏档案馆')
+      } catch (error) { showToast(failureText(error, '归档失败，原应用仍然保留')) }
     },
     [showToast]
   )
@@ -702,6 +709,14 @@ export default function App(): ReactElement {
 
   const renderSubView = (entry: AppEntry | null): ReactElement => {
     const back = (): void => setView('home')
+    if (view === 'downloads') return <UpdateCenter apps={apps} currentId={currentId} back={back}
+      infos={updateInfos} statuses={updateStatuses} check={checkUpdate} limit={launcherSettings.downloadLimitMbps}
+      active={windowIsVisible} open={id => { setCurrentId(id); setView('update') }} />
+    if (view === 'archive') return <ArchiveView addons={addons} active={windowIsVisible} back={back}
+      restore={id => { setCurrentId(id); back() }} />
+    if (view === 'daily') return <DailyCenter apps={apps} active={windowIsVisible} back={back}
+      running={running.filter(r => r.confirmed !== false).map(r => r.appId)}
+      launch={id => void handleLaunch(id)} reminder={openReminder} />
     if (view === 'extension') return <ExtensionPage {...extensionPage} back={() => setView('modules')} />
     if (view === 'playtime' && entry) {
       return <PlayTimeView key={entry.id} entry={entry} onBack={back} />
@@ -731,6 +746,7 @@ export default function App(): ReactElement {
           info={infoFor(entry, updateInfos[entry.id])}
           status={updateStatuses[entry.id]}
           onCheck={checkUpdate}
+          onCenter={() => setView('downloads')}
           onBack={back}
           onToast={showToast}
         />
@@ -759,12 +775,14 @@ export default function App(): ReactElement {
               <h1 className="page-title">高级功能</h1>
               {advancedTab === 'modules' && entry && <p className="page-subtitle">{entry.name}</p>}
             </div>
-            <div className="page-actions"><button className="btn ghost" onClick={back}>返回主页</button></div>
+            <div className="page-actions">
+              <Segmented variant="tab" title="高级功能" value={advancedTab}
+                options={[{ value: 'modules', label: '模块管理' }, { value: 'extensions', label: '扩展管理' }]}
+                onChange={value => setAdvancedTab(value === 'extensions' ? 'extensions' : 'modules')} />
+              <button className="btn ghost page-back" onClick={back}><Icon name="chevronLeft" size={16} />返回主页</button>
+            </div>
           </div>
           <div className="page-body">
-          <Segmented variant="tab" title="高级功能" value={advancedTab}
-            options={[{ value: 'modules', label: '模块管理' }, { value: 'extensions', label: '扩展管理' }]}
-            onChange={value => setAdvancedTab(value === 'extensions' ? 'extensions' : 'modules')} />
           {advancedTab === 'extensions' ? <ThemeLibrary /> : entry ? <ModuleManagerView
           onExtensionPage={openExtensionPage}
           entry={entry}
@@ -830,7 +848,8 @@ export default function App(): ReactElement {
         addons={addons}
         onBack={back}
         onPatchEntry={(patch) => { if (entry) void handlePatchEntry(entry.id, patch) }}
-        onRemove={() => { if (entry) void handleRemove(entry) }}
+        onOpenHub={setView}
+        onRemove={includePhotos => { if (entry) void handleRemove(entry, includePhotos) }}
         onOpenModuleSettings={(section) => {
           setAdvancedTab('modules')
           setModuleSection(section)
@@ -1055,33 +1074,26 @@ export default function App(): ReactElement {
   useEffect(() => {
     const run = (): void => scheduleChromeContrast()
     run()
-    const settle = window.setTimeout(run, 150)
-    const video = document.querySelector('.bg-layer')
-    video?.addEventListener('loadeddata', run)
+    const background = document.querySelector('.bg-layer')
+    let frame = -1
+    const sampleFrame = (): void => {
+      if (!(background instanceof HTMLVideoElement)) return
+      const next = Math.floor(background.currentTime * 2)
+      if (next === frame) return
+      frame = next
+      run()
+    }
+    background?.addEventListener('load', run)
+    background?.addEventListener('loadeddata', run)
+    background?.addEventListener('timeupdate', sampleFrame)
     window.addEventListener('resize', run)
     return () => {
-      window.clearTimeout(settle)
-      video?.removeEventListener('loadeddata', run)
+      background?.removeEventListener('load', run)
+      background?.removeEventListener('loadeddata', run)
+      background?.removeEventListener('timeupdate', sampleFrame)
       window.removeEventListener('resize', run)
     }
   }, [bgDisplay, view, currentId, launcherSettings.sidebarMaterial, current?.backgroundDim])
-
-  // The themed page curve is a fixed layer (the stage clips overflow, which
-  // used to cut its peak): keep it aligned with the page header's bottom edge.
-  const [curveTop, setCurveTop] = useState<number | null>(null)
-  useLayoutEffect(() => {
-    const measure = (): void => {
-      const header = document.querySelector('.page-header')
-      setCurveTop(header ? Math.round(header.getBoundingClientRect().bottom) : null)
-    }
-    measure()
-    const timer = window.setTimeout(measure, 160)
-    window.addEventListener('resize', measure)
-    return () => {
-      window.clearTimeout(timer)
-      window.removeEventListener('resize', measure)
-    }
-  }, [view, currentId])
 
   // Navigation and app changes share a single transition lifecycle. Only
   // `.stage` (inside this wrapper) animates: a transform on `.app-anim` makes
@@ -1092,6 +1104,9 @@ export default function App(): ReactElement {
     if (!el) return
     const order: ViewId[] = [
       'home',
+      'daily',
+      'archive',
+      'downloads',
       'playtime',
       'gacha',
       'gallery',
@@ -1244,9 +1259,12 @@ export default function App(): ReactElement {
             ref={(el) => { if (el) el.inert = gamesHidden && !peeking }}>
             <GamesRow
               apps={apps}
-              currentId={currentId}
+              dailyActive={view === 'daily'}
+              onDaily={launcherSettings.dailyCenter ? () => setView('daily') : undefined}
+              currentId={view === 'daily' || view === 'archive' ? null : currentId}
               onSelect={(id) => {
                 perf('app-select', id)
+                if (view === 'daily' || view === 'archive' || view === 'downloads') setView('home')
                 if (id !== currentId) setModuleGallery(null)
                 setCurrentId(id)
               }}
@@ -1277,17 +1295,9 @@ export default function App(): ReactElement {
         <WindowControls />
       </div>
 
-      {curveTop !== null && (
-        <div
-          key={`curve-${view}-${currentId}`}
-          className="page-curve"
-          style={{ top: curveTop - 130 }}
-          aria-hidden="true"
-        />
-      )}
-
       <main className="stage" ref={texturePageRef} data-appearance-target={view === 'extension' ? 'page.'+extensionPage.owner+'.'+extensionPage.id : 'page.'+view}>
-          {view === 'extension' || view === 'modules' || view === 'settings' || view === 'appearance' || view === 'linkedLaunch' ? renderSubView(current) :
+          {view === 'daily' || view === 'archive' || view === 'downloads' || view === 'extension' ||
+            view === 'modules' || view === 'settings' || view === 'appearance' || view === 'linkedLaunch' ? renderSubView(current) :
           startupError && (!appsLoaded || apps.length === 0) ? (
             <div className="welcome glass" role="alert">
               <h2>读取启动器数据失败</h2>
@@ -1318,6 +1328,8 @@ export default function App(): ReactElement {
           ) : view === 'home' ? (
             <HomeView
               key={current.id}
+              dynamic={launcherSettings.dynamicHome}
+              daily={launcherSettings.dailyCenter}
               entry={current}
               addon={currentAddon}
               windowVisible={windowIsVisible}
@@ -1350,6 +1362,7 @@ export default function App(): ReactElement {
             renderSubView(current)
           )}
       </main>
+      <div key={`curve-${view}-${currentId}`} className="page-curve" aria-hidden="true" />
       </div>
 
       {showAdd && (

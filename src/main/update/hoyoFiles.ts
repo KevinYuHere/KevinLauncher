@@ -1,4 +1,4 @@
-import { promises as fs } from 'fs'
+import { promises as fs, type Stats } from 'fs'
 import type { HoYoGame, HoYoGameConfig } from './hoyoplay'
 import { isAbsolute, relative, resolve, sep } from 'path'
 import { realDirectoryPath, sameDirectoryPath } from '../services/directoryPath'
@@ -14,7 +14,7 @@ export function gamePath(root: string, name: string): string {
 }
 
 /** Check the actual path immediately before a game file can be modified or moved. */
-export async function requirePlainGamePath(root: string, target: string): Promise<void> {
+export async function requirePlainGamePath(root: string, target: string): Promise<Stats | null> {
   gamePath(root, relative(root, target))
   if (!sameDirectoryPath(await realDirectoryPath(target), target)) {
     throw new Error('游戏资源路径包含重解析点：' + target)
@@ -24,6 +24,7 @@ export async function requirePlainGamePath(root: string, target: string): Promis
     return null
   })
   if (entry?.isSymbolicLink()) throw new Error('游戏资源路径包含重解析点：' + target)
+  return entry
 }
 
 export async function optionalText(path: string): Promise<string | null> {

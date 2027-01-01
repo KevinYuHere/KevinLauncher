@@ -23,7 +23,8 @@ import {
 import { useJellyDrag } from '../drag/useJellyDrag'
 import { HomeExtensionModules } from '../theme/moduleRuntime'
 import { useLongPress } from '../drag/useLongPress'
-import { pushOut2D, type Rect, type Size } from '../drag/resolve'
+import { pushOut2D, rectsOverlap, type Rect, type Size } from '../drag/resolve'
+import { homeAnchors, type HomeAnchor, type HomeMeasurements } from '../homeLayout'
 import { showToast } from './toast'
 import DownloadButton from './DownloadButton'
 import { defaultLaunchMethod } from '@shared/appEntry'
@@ -32,11 +33,14 @@ import LaunchDrawer, { type DrawerOption } from './LaunchDrawer'
 import ScrollText from './ScrollText'
 import Icon from './Icon'
 import Ring from './Ring'
-import { formatBytes, formatEta, formatSpeed } from '../format'
+import HomeInsight from './HomeInsight'
+import { formatBytes, formatEta, formatSpeed, formatPlayTime } from '../format'
 import { useDownloadSpeed } from '../useDownloadSpeed'
 import { homeModuleTextureKey } from '../theme/textureSession'
 
 interface HomeViewProps {
+  dynamic?: boolean
+  daily?: boolean
   entry: AppEntry
   addon: AddonDescriptor | undefined
   windowVisible: boolean
@@ -75,25 +79,11 @@ function formatDuration(ms: number): string {
 }
 
 function formatTotal(totalSec: number): string {
-  if (totalSec <= 0) return '暂无记录'
-  const hours = totalSec / 3600
-  if (hours >= 1) return `${hours.toFixed(1)} 小时`
-  return `${Math.max(1, Math.round(totalSec / 60))} 分钟`
-}
-
-interface Anchor {
-  left?: number
-  right?: number
-  top?: number
-  bottom?: number
+  return totalSec > 0 ? formatPlayTime(totalSec) : '暂无记录'
 }
 
 const ZERO_SIZE: Size = { w: 0, h: 0 }
 const useBrowserLayoutEffect = typeof document === 'undefined' ? useEffect : useLayoutEffect
-interface HomeMeasurements {
-  stage: Size
-  modules: Partial<Record<HomeModuleId, Size>>
-}
 
 /**
  * A home module: jelly-draggable, positioned by px anchors (default) or stored
@@ -119,7 +109,7 @@ function HomeModule({
   moduleId: HomeModuleId
   state: HomeModuleState
   measurements: HomeMeasurements
-  anchor: Anchor
+  anchor: HomeAnchor
   live: { x: number; y: number } | null
   shift: { x: number; y: number } | null
   dragging: boolean
@@ -184,18 +174,8 @@ function HomeModule({
   )
 }
 
-/** Axis-aligned overlap test with a gap (used to normalise the layout). */
-function rectsOverlap(a: Rect, b: Rect, gap: number): boolean {
-  return (
-    a.x < b.x + b.w + gap &&
-    a.x + a.w + gap > b.x &&
-    a.y < b.y + b.h + gap &&
-    a.y + a.h + gap > b.y
-  )
-}
-
 export default function HomeView({
-  entry,
+  entry, dynamic, daily,
   addon,
   windowVisible,
   running,
@@ -221,9 +201,8 @@ export default function HomeView({
 }: HomeViewProps): ReactElement {
   const [now, setNow] = useState(Date.now())
   const [measurements, setMeasurements] = useState<HomeMeasurements>({ stage: ZERO_SIZE, modules: {} })
-  const { w: launchW, h: launchH } = measurements.modules.launch ?? ZERO_SIZE
-  const { w: playtimeW, h: playtimeH } = measurements.modules.playtime ?? ZERO_SIZE
-  const linkedH = measurements.modules.linkedLaunch?.h ?? 0
+  const linkedBar = linkedLaunches.some(item => item.showInGamesRow)
+  const anchors = useMemo(() => homeAnchors(measurements, linkedBar), [measurements, linkedBar])
   const [live, setLive] = useState<Record<string, { x: number; y: number }>>({})
   const [shifts, setShifts] = useState<Record<string, { x: number; y: number }>>({})
   const [override, setOverride] = useState<Record<string, { left: number; top: number }>>({})
@@ -420,6 +399,12 @@ export default function HomeView({
     if (!el) return
     const target = baseRectOf(id)
     if (!target) return
+    // Default anchors already wrap to fit. Saving them here would pin an
+    // automatic layout to the window size at the time of the resize.
+    if (visibleIds().every(key => {
+      const saved = entry.homeModules?.[key]
+      return saved?.x == null && saved?.y == null
+    })) return
     const { w, h } = stageSize()
     const others = visibleIds()
       .filter((o) => o !== id)
@@ -731,7 +716,7 @@ export default function HomeView({
           moduleId="wallpaper"
           state={wallpaper}
           measurements={measurements}
-          anchor={{ left: 26, top: 26 }}
+          anchor={anchors.wallpaper}
           live={live.wallpaper ?? null}
           shift={shifts.wallpaper ?? null}
           dragging={dragId === 'wallpaper'}
@@ -769,7 +754,7 @@ export default function HomeView({
           moduleId="info"
           state={info}
           measurements={measurements}
-          anchor={{ left: 26, bottom: 26 }}
+          anchor={anchors.info}
           live={live.info ?? null}
           shift={shifts.info ?? null}
           dragging={dragId === 'info'}
@@ -780,17 +765,30 @@ export default function HomeView({
           onCancel={onCancelModule}
         >
           <div className="home-info glass">
-            <div className="hi-title">{entry.name}</div>
-            <div className="hi-sub">
-              <span>
-                {entry.moduleLabel?.trim() ? entry.moduleLabel : addon ? addon.name : '普通应用'}
+            <div className="hi-heading">
+              <div className="hi-title">{entry.name}</div>
+              <span className={`hi-state${running ? ' live' : ''}`}>
+                {starting ? '正在启动…' : running ? '运行中' : '未运行'}
               </span>
-              <span className="sep" />
-              <span className={running ? 'live' : ''}>{starting ? '正在启动…' : running ? '运行中' : '未运行'}</span>
             </div>
-            <button className="hi-stats" onClick={onShowStats}>
-              总时长 {formatTotal(totalSec)}
-            </button>
+            <div className="hi-sub">
+              <span>{entry.moduleLabel?.trim() || addon?.name || '普通应用'}</span>
+              {dynamic && updateInfo?.currentVersion && (
+                <span className="hi-version">版本 {updateInfo.currentVersion}</span>
+              )}
+            </div>
+            {dynamic && (
+              <HomeInsight key={entry.id} entry={entry} info={updateInfo} visible={windowVisible}
+                daily={!!daily} onShowStats={playtime.visible && !running ? onShowStats : undefined} />
+            )}
+            {(!dynamic || !playtime.visible || running) && (
+              <button className="hi-stats" onClick={onShowStats}>
+                <Icon name="clock" size={16} />
+                <span>总时长</span>
+                <strong>{formatTotal(totalSec)}</strong>
+                <Icon name="chevronRight" size={16} />
+              </button>
+            )}
           </div>
         </HomeModule>
       )}
@@ -800,7 +798,7 @@ export default function HomeView({
           moduleId="playtime"
           state={playtime}
           measurements={measurements}
-          anchor={{ right: 26 + launchW + 12, bottom: 26 + (launchH - playtimeH) / 2 }}
+          anchor={anchors.playtime}
           live={live.playtime ?? null}
           shift={shifts.playtime ?? null}
           dragging={dragId === 'playtime'}
@@ -810,7 +808,9 @@ export default function HomeView({
           onDrop={onDropModule}
           onCancel={onCancelModule}
         >
-          <button className="playtime-pill glass" title="查看使用时间" onClick={onShowStats}>
+          <button className="playtime-pill glass" title={running ? '本次运行 · 查看使用时长' : '总时长 · 查看使用时长'}
+            aria-label={(running ? '本次运行 ' + formatDuration(elapsed) : '总时长 ' + formatTotal(totalSec)) + '，查看使用时长'}
+            onClick={onShowStats}>
             <Icon name="clock" size={16} />
             <span>{running ? formatDuration(elapsed) : formatTotal(totalSec)}</span>
           </button>
@@ -822,10 +822,7 @@ export default function HomeView({
           moduleId="linkedLaunch"
           state={linked}
           measurements={measurements}
-          anchor={{
-            right: 26 + launchW + 12 + (playtime.visible ? playtimeW + 12 : 0),
-            bottom: 26 + (launchH - linkedH) / 2
-          }}
+          anchor={anchors.linkedLaunch}
           live={live.linkedLaunch ?? null}
           shift={shifts.linkedLaunch ?? null}
           dragging={dragId === 'linkedLaunch'}
@@ -868,7 +865,7 @@ export default function HomeView({
           moduleId="launch"
           state={launch}
           measurements={measurements}
-          anchor={{ right: 26, bottom: 26 }}
+          anchor={anchors.launch}
           live={live.launch ?? null}
           shift={shifts.launch ?? null}
           dragging={dragId === 'launch'}

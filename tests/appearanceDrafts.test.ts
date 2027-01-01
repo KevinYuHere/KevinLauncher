@@ -290,9 +290,19 @@ describe('appearance edit ownership', () => {
     const render = (value: number) => find(numeric.render(() => NumericField({ label: '值', value, min: 0, max: 10, onChange })),
       (element) => element.type === 'input')!.props
 
-    render(2).onFocus()
-    render(5).onBlur()
+    const original = render(2)
+    expect(original.value).toBe('2')
+    original.onFocus?.()
+    const updated = render(5)
+    expect(updated.value).toBe('5')
+    updated.onBlur()
     expect(onChange).not.toHaveBeenCalled()
-    expect(render(5).value).toBe('5')
+
+    render(5).onChange({ target: { value: '7' } })
+    const pending = render(6)
+    expect(pending.value).toBe('7')
+    pending.onBlur()
+    expect(onChange.mock.calls).toEqual([[7]])
+    expect(render(7).value).toBe('7')
   })
 })

@@ -226,11 +226,31 @@ describe.skipIf(!hasZstd)('downloadSophonBuild', () => {
       }
     })
     const bytes = asset.chunks[1].size
-    expect(seen[0]).toEqual([0, bytes])
+    expect(seen[0]).toEqual([bytes, bytes])
     expect(fractions[0]).toBe(0.5)
     expect(seen.at(-1)).toEqual([bytes * 2, bytes * 2])
     expect([...chunkReqs.keys()]).toEqual(['next'])
     expect(await fs.readFile(join(dest, 'new'))).toEqual(expectedContent(['keep', 'next']))
+  })
+
+  it.each([false, true])('weights the bar by output, not compressed input, repair=%s', async repair => {
+    const asset = makeAsset('unequal.bin', ['tiny', 'huge'])
+    const large = Buffer.alloc(60000, 7)
+    chunkBodies.set('huge', large)
+    const data = Buffer.concat([chunkBody('tiny'), large])
+    Object.assign(asset.chunks[1], {
+      size: zstd(large).length, sizeDecompressed: large.length, uncompressedMd5: md5(large)
+    })
+    Object.assign(asset, { size: data.length, md5: md5(data) })
+    manifestZstd = zstd(encodeManifest([asset]))
+    const dir = await tmpDir()
+    await fs.writeFile(join(dir, 'unequal.bin.tmp'), chunkBody('tiny'))
+    const samples: number[] = []
+    await downloadSophonBuild(makeBuild(), dir, p => samples.push(p.fraction), undefined, { repair })
+    expect(samples[0]).toBe(4 / data.length)
+    expect(samples.at(-1)).toBe(1)
+    expect([...chunkReqs.keys()]).toEqual(['huge'])
+    expect(await fs.readFile(join(dir, 'unequal.bin'))).toEqual(data)
   })
 
   it('reports monotonically increasing progress up to the total', async () => {

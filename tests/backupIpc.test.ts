@@ -39,6 +39,7 @@ vi.mock('../src/main/services/floatingModuleSession', () => ({ floatingModuleSes
 vi.mock('../theme-sdk/creators.signal-deck.kltheme?asset', () => ({default: resolve('theme-sdk/creators.signal-deck.kltheme')}))
 vi.mock('../theme-sdk/official.classics.kltheme?asset', () => ({default: resolve('theme-sdk/official.classics.kltheme')}))
 vi.mock('../theme-sdk/official.kevinhud.kltheme?asset', () => ({default: resolve('theme-sdk/official.kevinhud.kltheme')}))
+vi.mock('../theme-sdk/official.qinglan.kltheme?asset', () => ({default: resolve('theme-sdk/official.qinglan.kltheme')}))
 
 it('applies imported theme and module state to an open floating window and notifies both stores after commit', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kl-import-events-'))

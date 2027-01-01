@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 240">
+  <defs>
+    <linearGradient id="night" x2="1" y2=".65">
+      <stop stop-color="#08192D"/>
+      <stop offset=".55" stop-color="#154361"/>
+      <stop offset="1" stop-color="#092D40"/>
+    </linearGradient>
+    <linearGradient id="scope" x2="1" y2="1">
+      <stop stop-color="#1C3E54"/>
+      <stop offset="1" stop-color="#08192D"/>
+    </linearGradient>
+    <linearGradient id="beam" x2="1" y2="0">
+      <stop stop-color="#489BF5"/>
+      <stop offset="1" stop-color="#6CF8D1"/>
+    </linearGradient>
+    <linearGradient id="pulse" x2="0" y2="1">
+      <stop stop-color="#71FBDE70"/>
+      <stop offset="1" stop-color="#679AF708"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#6CF8D185"/>
+      <stop offset="1" stop-color="#46C1F400"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#night)" d="M0 0h720v240H0z"/>
+  <ellipse fill="url(#glow)" cx="480" cy="44" rx="220" ry="116"/>
+  <g fill="none" stroke="#7AD9F6">
+    <path stroke-width="1.5" opacity=".15" d="M0 24H720M0 72H720M0 120H720M0 168H720M0 216H720M24 0V240M72 0V240M120 0V240M168 0V240M216 0V240M264 0V240M312 0V240M360 0V240M408 0V240M456 0V240M504 0V240M552 0V240M600 0V240M648 0V240M696 0V240"/>
+    <path stroke-width="2" opacity=".44" d="M0 132H32L47 115 65 137 89 51 108 172 130 98 148 132H180M549 109H600L616 145 633 99 642 116 653 68 669 134 683 109H720"/>
+  </g>
+  <rect x="136" y="52" width="448" height="158" rx="29" fill="#001724" opacity=".4"/>
+  <rect x="132" y="39" width="456" height="162" rx="28" fill="url(#scope)" stroke="#81D0E7" stroke-width="2" stroke-opacity=".64"/>
+  <path stroke="#E6FFFF" opacity=".75" stroke-width="2" fill="none" d="M139 80V68Q139 46 161 46H222M582 158V174Q582 194 560 194H494"/>
+  <g transform="translate(225 120)" fill="none">
+    <circle r="57" stroke="#315976" stroke-width="12"/>
+    <path stroke="url(#beam)" stroke-width="12" stroke-linecap="round" d="M-40 40A57 57 0 1 1 56-11"/>
+    <path stroke="#FCBC78" stroke-width="12" stroke-linecap="round" d="M54 17A57 57 0 0 1 40 40"/>
+    <path stroke="#CAE8F3" stroke-width="2.5" opacity=".55" d="M-41 0H-33M-36-20L-29-17M-21-36L-17-29M0-41V-33M21-36L17-29M36-20L29-17M41 0H33"/>
+    <path fill="#EBFFFE" d="M-5-5L27-25 6 6-6 9Z"/>
+    <circle r="9" fill="#B1FBEA"/><circle r="4" fill="#2A5764"/>
+    <path stroke="#7DACCA" stroke-linecap="round" stroke-width="5" d="M-12 30H12"/>
+  </g>
+  <path stroke="#52788C" stroke-width="1.5" d="M315 65V175"/>
+  <g stroke-linecap="round">
+    <path stroke="#9DC8DC" stroke-width="6" opacity=".74" d="M349 72H400M420 72H433"/>
+    <path stroke="#5884AC" stroke-width="6" d="M349 170H555"/>
+    <path stroke="url(#beam)" stroke-width="6" d="M349 170H486"/>
+    <path stroke="#63EECB" stroke-width="6" d="M537 72H555"/>
+  </g>
+  <path fill="url(#pulse)" d="M347 133L367 130 383 117 400 126 424 102 446 114 460 110 478 134 500 124 518 90 539 116 555 106V147H347Z"/>
+  <path fill="none" stroke="url(#beam)" stroke-linecap="round" stroke-linejoin="round" stroke-width="5" d="M347 133L367 130 383 117 400 126 424 102 446 114 460 110 478 134 500 124 518 90 539 116 555 106"/>
+  <circle cx="518" cy="90" r="7" fill="#D5FFF5"/><circle cx="518" cy="90" r="16" fill="#86FFF4" opacity=".16"/>
+  <path stroke="#B5EAFC" stroke-width="3" stroke-opacity=".75" d="M37 48H58M48 37V59M662 194H683M672 183V205M82 196H98M90 188V204M604 31H620M612 23V39"/>
+</svg>

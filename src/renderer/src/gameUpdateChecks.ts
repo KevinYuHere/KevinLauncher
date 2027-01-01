@@ -33,6 +33,8 @@ export function mergeBackgroundInfo(previous: UpdateInfo | undefined, next: Upda
   const repair = previous.preDownloadFinished === false && (previous.preDownloadRemainingBytes ?? 0) > 0
   return {
     ...next,
+    mainFootprint: previous.mainFootprint,
+    preDownloadFootprint: previous.preDownloadFootprint,
     mainRemainingBytes: previous.mainRemainingBytes,
     preDownloadRemainingBytes: previous.preDownloadRemainingBytes,
     mainRemainingUnknown: previous.mainRemainingUnknown,
@@ -45,6 +47,8 @@ export function mergeBackgroundInfo(previous: UpdateInfo | undefined, next: Upda
 /** Discard estimates after writes, including when a task pauses. */
 export function afterGameTask(previous: UpdateInfo, status: UpdateStatus): UpdateInfo {
   const info = { ...previous }
+  delete info.mainFootprint
+  delete info.preDownloadFootprint
   delete info.mainRemainingBytes
   delete info.preDownloadRemainingBytes
   delete info.mainRemainingUnknown

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { GachaRecord } from '../src/shared/types'
 import { GachaStore } from '../src/main/gacha/gachaStore'
+import { accountStats, accountKey } from '../src/shared/drawAccounts'
 
 let root: string
 vi.mock('electron', () => ({
@@ -25,6 +26,90 @@ function record(id: string, poolId: string): GachaRecord {
 }
 
 describe('GachaStore', () => {
+  it('keeps same-id Endfield rows on different servers separate even without sequence metadata', async () => {
+    const store = new GachaStore()
+    const incoming = ['1','2'].map(server_id=>({
+      ...record('unverified','pool'), game:'endfield' as const, uid:'10', gachaType:'character',
+      sourceExtra:{server_id}
+    }))
+    expect(await store.add('a',incoming)).toBe(2)
+    const users = await store.accounts('a','endfield')
+    expect(users.map(a=>a.server)).toEqual(['1','2'])
+    await store.clear('a','endfield',users[0].key)
+    expect((await store.accounts('a','endfield')).map(a=>a.server)).toEqual(['2'])
+  })
+  it('keeps daily account summaries after raw history eviction and invalidates changed accounts',async()=>{
+    const store = new GachaStore()
+    await store.add('a',[record('1','A')])
+    const users = await store.accounts('a','arknights')
+    for(let n=0;n<9;n++)await store.load('other'+n)
+    const read = vi.spyOn(store,'load')
+    expect(await store.accounts('a','arknights')).toEqual(users)
+    expect(read).not.toHaveBeenCalled()
+    await store.add('a',[{...record('2','A'),uid:'100'}])
+    expect(await store.accounts('a','arknights')).toHaveLength(2)
+    await store.reload()
+    expect(await store.accounts('a','arknights')).toHaveLength(2)
+  })
+  it('scopes counts, exports, conflicts, removal and checkpoints by UID even for matching draw IDs', async () => {
+    const store = new GachaStore()
+    const users = ['100', '200']
+    const rows = users.map(uid => ({ ...record('2', '301'), uid, game: 'genshin' as const, gachaType: '301' }))
+    await store.addWithSync('old', rows, users.map(uid => ({
+      game: 'genshin', uid, pool: '301', boundaryId: '2', completedAt: 1000, pages: 1
+    })))
+    await store.add('old', [{ ...rows[0], rankType: 5 }])
+    await store.reload()
+    const overview = await store.overview('old', 'genshin')
+    const [a, b] = overview.accounts!
+    expect(accountStats(overview, a)).toMatchObject({ total: 1, rankCounts: { '4': 1 } })
+    expect(a.conflicts).toBe(1)
+    expect(b.conflicts).toBe(0)
+    const one = await store.exportArchive('old', 'genshin', a.key)
+    await store.importRecords('copy', one.text, 'genshin')
+    expect((await store.load('copy')).map(r => r.uid)).toEqual(['100'])
+    await store.clear('old', 'genshin', a.key)
+    await store.reload()
+    expect((await store.load('old')).map(r => r.uid)).toEqual(['200'])
+    expect((await store.checkpoints('old')).map(x => x.uid)).toEqual(['200'])
+    await expect(store.clear('old', 'genshin', a.key)).rejects.toThrow('变化')
+    expect(await store.count('old')).toBe(1)
+  })
+
+  it('keeps unknown UIDs and equal Endfield UIDs on different servers independent', async () => {
+    const store = new GachaStore()
+    await store.add('old', ['1', '2', ''].map(server => ({ ...record(server || '3', 'a'),
+      game: 'endfield', uid: server ? '123' : '', gachaType: 'character', seq: '1', sourceExtra: { server_id: server } })))
+    const stats = await store.overview('old', 'endfield')
+    expect(stats.accounts).toHaveLength(3)
+    for (const account of stats.accounts!) expect(accountStats(stats, account).pools).toHaveLength(1)
+    await store.clear('old', 'endfield', stats.accounts!.find(a => a.server === '2')!.key)
+    expect((await store.load('old')).map(r => r.uid)).toEqual(['123', ''])
+  })
+
+  it('stamps only the confirmed Endfield server on an empty incremental result and keeps other legacy boundaries', async () => {
+    const file = join(root, 'gacha', 'old.json')
+    await fs.mkdir(dirname(file), { recursive:true })
+    const records = ['1','2'].map(server => ({ ...record(server,'a'), game:'endfield', uid:'123',
+      gachaType:'character', seq:'1', sourceExtra:{server_id:server} }))
+    const endfieldSync = ['1','2'].map(serverId => ({ version:1,game:'endfield',key:'k'+serverId,
+      uid:'123',serverId,category:'character',poolType:'event',accountKey:accountKey('endfield','123',serverId),
+      boundarySeqId:'1',completedAt:234,pages:1 }))
+    await fs.writeFile(file,JSON.stringify({ version:1, records, endfieldSync }))
+    const store = new GachaStore()
+    const account = accountKey('endfield','123','1')
+    await store.accounts('old','endfield')
+    expect(await store.add('old',[],{online:true,account})).toBe(0)
+    await store.reload()
+    const owners = await store.accounts('old','endfield')
+    expect(owners.find(row => row.server === '1')!.synced).toBeGreaterThan(234)
+    expect(owners.find(row => row.server === '2')!.synced).toBeUndefined()
+    await store.clear('old','endfield',account)
+    expect(JSON.parse(await fs.readFile(file,'utf8')).endfieldSync).toEqual(endfieldSync.slice(1))
+    await store.clear('old')
+    expect(JSON.parse(await fs.readFile(file,'utf8')).endfieldSync).toBeUndefined()
+  })
+
   it('retains separate limited pools after export and import', async () => {
     const store = new GachaStore()
     await store.add('old', [record('1', 'first'), record('2', 'second')])

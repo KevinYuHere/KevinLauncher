@@ -1,6 +1,9 @@
 import Row, { RangeRow } from './KevinHudRow'
 import Checkbox from './Checkbox'
 import Switch from './Switch'
+import Icon from './Icon'
+import ScrollText from './ScrollText'
+import { FIT_VIEW as FIT, scaleAt, visibleView, zoomLabel, type ImageView } from '../gallery/viewport'
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { AppEntry, Wallpaper, WallpaperModelTask } from '@shared/types'
@@ -21,6 +24,7 @@ import Segmented from './Segmented'
 import Collapse from './Collapse'
 import type { MarkPoint } from '../cutoutMarks'
 import { useDialogFocus } from './useDialogFocus'
+import './cutoutWorkbench.css'
 
 type Result = {
   image?: ImageData
@@ -31,6 +35,7 @@ type Result = {
   error?: string
 }
 type Tool = 'preview' | 'points' | 'keep' | 'erase' | 'markKeep' | 'markRemove'
+
 type EditSnapshot = { mask: Uint8ClampedArray; maskReady: boolean; marks: CutoutMark[] }
 type View = '试滑' | '透明棋盘' | '红色蒙版' | '黑底' | '白底' | '补全背景'
 export default function CutoutWorkbench({
@@ -88,9 +93,8 @@ export default function CutoutWorkbench({
   const [markShape, setMarkShape] = useState('lasso')
   const outline = useRef<SVGPathElement>(null)
   const lasso = useRef<{id: number; points: MarkPoint[]; keep: boolean} | null>(null)
-  const [zoom, setZoom] = useState(1),
-    [pan, setPan] = useState({ x: 0, y: 0 }),
-    [compare, setCompare] = useState(false)
+  const [camera, setCamera] = useState(FIT)
+  const [compare, setCompare] = useState(false)
   const space = useRef(false),
     drag = useRef<{ pan: boolean; x: number; y: number; px: number; py: number; keep: boolean } | null>(null)
   const previousBrush = useRef<MarkPoint | null>(null)
@@ -177,11 +181,34 @@ export default function CutoutWorkbench({
       generated.current = null
     }
   }, [wallpaper.id, wallpaper.file])
+  // The bitmap and the lasso share a camera. Keep enough of the image
+  // reachable when the editor is resized or its tool panel is opened.
+  function shiftView(change: (current: ImageView) => ImageView): void {
+    const image = original.current
+    const box = area.current
+    if (!image || !box) return
+    const stage = { w: box.clientWidth, h: box.clientHeight }
+    if (!stage.w || !stage.h) return
+    const size = { w: image.width, h: image.height }
+    setCamera(current => visibleView(change(current), size, stage))
+  }
+  const zoomBy = (factor: number, x = 0, y = 0): void => {
+    shiftView(current => scaleAt(current, Math.max(.25, Math.min(8, current.zoom * factor)), x, y))
+  }
+  useEffect(() => {
+    const box = area.current
+    if (!box || !loaded) return
+    const resize = new ResizeObserver(() => shiftView(current => current))
+    resize.observe(box)
+    return () => resize.disconnect()
+  }, [loaded])
   useEffect(() => {
     function key(e: KeyboardEvent, down: boolean) {
       if (dialog.current?.closest('[inert]') || document.querySelector('[role="alertdialog"]')) return
-      if ((e.target as HTMLElement)?.matches('input,textarea,select')) return
+      const target = e.target
+      if (e.isComposing || (target instanceof Element && target.matches('input,textarea,select'))) return
       if (e.code === 'Space') {
+        if (down && target instanceof Element && target.closest('button:focus-visible,summary:focus-visible')) return
         e.preventDefault()
         space.current = down
       }
@@ -608,7 +635,7 @@ export default function CutoutWorkbench({
   const mode = guidedTool ? 'guided' : tool === 'preview' ? 'preview' : 'manual'
   const boardStyle = {
     width: loaded && original.current ? 'min(100cqw, calc(100cqh * ' + original.current.width / original.current.height + '))' : undefined,
-    transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom})`
+    transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.zoom})`
   }
   function mark(e: ReactPointerEvent<HTMLCanvasElement>, keep: boolean) {
     const p = point(e),
@@ -649,35 +676,27 @@ export default function CutoutWorkbench({
     <div
       ref={dialog}
       tabIndex={-1}
-      className="cutout-workbench"
+      className="cutout-workbench wallpaper-region"
       role="dialog"
       aria-modal="true"
       aria-label="壁纸抠图工作台"
     >
+      <span className="wp-region-layer" aria-hidden="true" />
       <header>
-        <h2>抠图工作台</h2>
-        <span>{wallpaper.name}</span>
-        <button className="btn primary" disabled={!!busy || !loaded} onClick={() => void previewOrSave(true)}>保存双层壁纸</button>
-        <button
-          className="btn sm ghost"
-          onClick={() => {
-            setZoom(1)
-            setPan({ x: 0, y: 0 })
-          }}
-        >
-          适应画布
-        </button>
-        <button
-          className="btn sm"
-          aria-controls="cutout-tool-panel"
-          aria-expanded={toolsOpen}
-          onClick={() => setToolsOpen((open) => !open)}
-        >
-          {toolsOpen ? '收起工具' : '展开工具'}
-        </button>
-        <button className="btn" disabled={saving.current} onClick={() => void dismiss()}>
-          关闭
-        </button>
+        <div className="cutout-title">
+          <h2>抠图工作台</h2>
+          <ScrollText text={wallpaper.name} revealOnFocus />
+        </div>
+        <div className="cutout-actions page-actions">
+          <button className="btn primary" disabled={!!busy || !loaded}
+            onClick={() => void previewOrSave(true)}>保存双层壁纸</button>
+          <button className="btn ghost" onClick={() => setCamera(FIT)}>适应画布</button>
+          <button className="btn" aria-controls="cutout-tool-panel" aria-expanded={toolsOpen}
+            onClick={() => setToolsOpen(open => !open)}>
+            {toolsOpen ? '收起工具' : '展开工具'}
+          </button>
+          <button className="btn" disabled={saving.current} onClick={() => void dismiss()}>关闭</button>
+        </div>
       </header>
       {busy && (
         <div className="cutout-status" role="status">
@@ -685,100 +704,126 @@ export default function CutoutWorkbench({
         </div>
       )}
       <div className="cutout-content" data-tools-open={toolsOpen}>
-        <div
-          ref={area}
-          className="cutout-area"
-          onContextMenu={(e) => e.preventDefault()}
-          onWheel={(e) => {
-            const b = area.current!.getBoundingClientRect(),
-              next = Math.max(0.25, Math.min(8, zoom * Math.exp(-e.deltaY / 600)))
-            const x = e.clientX - b.left - b.width / 2,
-              y = e.clientY - b.top - b.height / 2
-            setPan({ x: x - ((x - pan.x) * next) / zoom, y: y - ((y - pan.y) * next) / zoom })
-            setZoom(next)
-          }}
-        >
-          <canvas
-            ref={canvas}
-            aria-label="壁纸选区画布"
-            style={boardStyle}
-            onPointerDown={(e) => {
-              if (
-                !loaded ||
-                (busy && !(recognizingMarks.current && (tool === 'markKeep' || tool === 'markRemove')))
-              )
-                return
-              const panning = space.current || e.button === 1
-              if (!e.isPrimary || (e.button !== 0 && !panning && tool !== 'points')) return
-              previousBrush.current = null
-              drag.current = {
-                pan: panning,
-                x: e.clientX,
-                y: e.clientY,
-                px: pan.x,
-                py: pan.y,
-                keep: tool === 'keep' || tool === 'markKeep' || (tool === 'points' && e.button !== 2)
-              }
-              e.currentTarget.setPointerCapture(e.pointerId)
-              if (!panning && tool !== 'preview') {
-                if (view === '试滑' || view === '补全背景') setView('红色蒙版')
-                if (guidedTool && markShape === 'lasso') {
-                  lasso.current = {id:e.pointerId,points:[],keep:drag.current.keep}
-                  trace(e)
+        <div className="cutout-view">
+          <div
+            ref={area}
+            className="cutout-area"
+            onContextMenu={(e) => e.preventDefault()}
+            onWheel={(e) => {
+              const b = e.currentTarget.getBoundingClientRect()
+              const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? b.height : 1
+              zoomBy(Math.exp(-e.deltaY * unit / 600), e.clientX - b.left - b.width / 2, e.clientY - b.top - b.height / 2)
+            }}
+          >
+            <canvas
+              ref={canvas}
+              aria-label="壁纸选区画布"
+              aria-describedby="cutout-shortcuts"
+              tabIndex={0}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+                const step = event.shiftKey ? 72 : 24
+                const key = event.key
+                if (key === '0') setCamera(FIT)
+                else if (key === '+' || key === '=') zoomBy(1.2)
+                else if (key === '-') zoomBy(1 / 1.2)
+                else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(key)) {
+                  shiftView(view => ({
+                    ...view,
+                    x: view.x + (key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0),
+                    y: view.y + (key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0)
+                  }))
+                } else return
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              style={boardStyle}
+              onPointerDown={(e) => {
+                if (
+                  !loaded ||
+                  (busy && !(recognizingMarks.current && (tool === 'markKeep' || tool === 'markRemove')))
+                )
+                  return
+                const panning = space.current || e.button === 1
+                if (!e.isPrimary || (e.button !== 0 && !panning && tool !== 'points')) return
+                previousBrush.current = null
+                drag.current = {
+                  pan: panning,
+                  x: e.clientX,
+                  y: e.clientY,
+                  px: camera.x,
+                  py: camera.y,
+                  keep: tool === 'keep' || tool === 'markKeep' || (tool === 'points' && e.button !== 2)
+                }
+                e.currentTarget.setPointerCapture(e.pointerId)
+                if (!panning && tool !== 'preview') {
+                  if (view === '试滑' || view === '补全背景') setView('红色蒙版')
+                  if (guidedTool && markShape === 'lasso') {
+                    lasso.current = {id:e.pointerId,points:[],keep:drag.current.keep}
+                    trace(e)
+                    return
+                  }
+                  checkpoint()
+                  mark(e, drag.current.keep)
+                }
+              }}
+              onPointerMove={(e) => {
+                if (
+                  !loaded ||
+                  (busy && !(recognizingMarks.current && (tool === 'markKeep' || tool === 'markRemove')))
+                )
+                  return
+                const d = drag.current
+                if (lasso.current) { trace(e); return }
+                if (d?.pan) {
+                  const x = d.px + e.clientX - d.x, y = d.py + e.clientY - d.y
+                  shiftView(current => ({ ...current, x, y }))
                   return
                 }
-                checkpoint()
-                mark(e, drag.current.keep)
-              }
-            }}
-            onPointerMove={(e) => {
-              if (
-                !loaded ||
-                (busy && !(recognizingMarks.current && (tool === 'markKeep' || tool === 'markRemove')))
-              )
-                return
-              const d = drag.current
-              if (lasso.current) { trace(e); return }
-              if (d?.pan) {
-                setPan({ x: d.px + e.clientX - d.x, y: d.py + e.clientY - d.y })
-                return
-              }
-              if (d && tool !== 'preview' && tool !== 'points') {
-                mark(e, d.keep)
-                return
-              }
-              if (
-                tool === 'preview' &&
-                view === '试滑' &&
-                generated.current &&
-                !matchMedia('(prefers-reduced-motion: reduce)').matches &&
-                !document.documentElement.hasAttribute('data-visual-paused')
-              ) {
-                const p = point(e)
-                cursor.current = {
-                  x: (2 * p.x) / original.current!.width - 1,
-                  y: (2 * p.y) / original.current!.height - 1
+                if (d && tool !== 'preview' && tool !== 'points') {
+                  mark(e, d.keep)
+                  return
                 }
-                cancelAnimationFrame(renderFrame.current)
-                renderFrame.current = requestAnimationFrame(draw)
-              }
-            }}
-            onPointerUp={e => {
-              if (lasso.current) trace(e, true)
-              drag.current = null
-            }}
-            onPointerCancel={() => {
-              lasso.current = null
-              outline.current?.removeAttribute('d')
-              drag.current = null
-            }}
-          />
-          {loaded && original.current && <svg aria-hidden="true" className="cutout-lasso" style={boardStyle}
-            width={original.current.width} height={original.current.height}
-            viewBox={'0 0 ' + original.current.width + ' ' + original.current.height}>
-            <path ref={outline} fillRule="evenodd" fillOpacity=".30" vectorEffect="non-scaling-stroke" strokeWidth="1.5"
-              fill={tool === 'markRemove' ? '#f5415d' : '#14b978'} stroke={tool === 'markRemove' ? '#f5415d' : '#14b978'}/>
-          </svg>}
+                if (
+                  tool === 'preview' &&
+                  view === '试滑' &&
+                  generated.current &&
+                  !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+                  !document.documentElement.hasAttribute('data-visual-paused')
+                ) {
+                  const p = point(e)
+                  cursor.current = {
+                    x: (2 * p.x) / original.current!.width - 1,
+                    y: (2 * p.y) / original.current!.height - 1
+                  }
+                  cancelAnimationFrame(renderFrame.current)
+                  renderFrame.current = requestAnimationFrame(draw)
+                }
+              }}
+              onPointerUp={e => {
+                if (lasso.current) trace(e, true)
+                drag.current = null
+              }}
+              onPointerCancel={() => {
+                lasso.current = null
+                outline.current?.removeAttribute('d')
+                drag.current = null
+              }}
+            />
+            {loaded && original.current && <svg aria-hidden="true" className="cutout-lasso" style={boardStyle}
+              width={original.current.width} height={original.current.height}
+              viewBox={'0 0 ' + original.current.width + ' ' + original.current.height}>
+              <path ref={outline} fillRule="evenodd" fillOpacity=".30" vectorEffect="non-scaling-stroke" strokeWidth="1.5"
+                fill={tool === 'markRemove' ? '#f5415d' : '#14b978'} stroke={tool === 'markRemove' ? '#f5415d' : '#14b978'}/>
+            </svg>}
+          </div>
+          <div className="cutout-readout">
+            <span id="cutout-shortcuts">滚轮缩放 · 空格拖动 · Alt 对照原图</span>
+            <span title="相对适应画布的缩放比例。选中画布后可用方向键平移、加减键缩放、0 复位。">
+              {loaded && original.current && <span className="cutout-resolution">{original.current.width} × {original.current.height}</span>}
+              <b>{zoomLabel(camera.zoom)}</b>
+            </span>
+          </div>
         </div>
         <aside id="cutout-tool-panel" aria-label="抠图工具" className="settings" hidden={!toolsOpen}>
           <fieldset disabled={!!busy} className="cutout-tools">
@@ -841,61 +886,63 @@ export default function CutoutWorkbench({
                 }}
               />
             </Row>
-            <Collapse open={advanced} header={<button className="btn sm ghost" aria-expanded={advanced}
-              onClick={()=>setAdvanced(!advanced)}>边缘与构图</button>}>
+            <Collapse open={advanced} header={
+              <button className="btn sm ghost cutout-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+                边缘与构图<Icon name="chevronDown" size={16} />
+              </button>
+            }>
               {advanced && <>
-            {(Object.keys(naturalEdges) as (keyof EdgeTuning)[]).map((key, i) => (
-              <RangeRow
-                key={key}
-                name={['边缘收缩 / 扩张', '羽化', '平滑', '去除边缘杂色'][i]}
-                min={key === 'grow' ? -6 : 0}
-                max={key === 'despill' ? 100 : 6}
-                value={edges[key]}
-                onChange={(value) => {
-                  setEdges({ ...edges, [key]: value })
-                  redraw()
-                }}
-              />
-            ))}
-              <button className="btn sm" disabled={!loaded} onClick={() => {
-                checkpoint(); cleanMask(mask.current,original.current!.width,original.current!.height); redraw()
-              }}>清理碎点</button>
-            <Row name="贴边保护">
-              <div className="media-row">
-                {(['top', 'bottom', 'left', 'right'] as const).map((key, i) => (
-                  <Checkbox
+                {(Object.keys(naturalEdges) as (keyof EdgeTuning)[]).map((key, i) => (
+                  <RangeRow
                     key={key}
-                    disabled={!!busy}
-                    label={['上', '下', '左', '右'][i]}
-                    checked={
-                      key === 'bottom' ? (manualBottom ?? composition.locks.bottom) : composition.locks[key]
-                    }
+                    name={['边缘收缩 / 扩张', '羽化', '平滑', '去除边缘杂色'][i]}
+                    min={key === 'grow' ? -6 : 0}
+                    max={key === 'despill' ? 100 : 6}
+                    value={edges[key]}
                     onChange={(value) => {
-                      hasEdits.current = true
-                      if (key === 'bottom') setManualBottom(value)
-                      setComposition({ ...composition, locks: { ...composition.locks, [key]: value } })
+                      setEdges({ ...edges, [key]: value })
+                      redraw()
                     }}
                   />
                 ))}
-              </div>
-            </Row>
-            {(['scale', 'anchorX', 'anchorY'] as const).map((key, i) => (
-              <RangeRow
-                key={key}
-                name={['前景缩放', '水平构图（%）', '垂直构图（%）'][i]}
-                min={key === 'scale' ? 0.5 : -50}
-                max={key === 'scale' ? 2 : 50}
-                step={key === 'scale' ? 0.01 : 1}
-                value={composition[key]}
-                onChange={(value) => {
-                  hasEdits.current = true
-                  setComposition({ ...composition, [key]: value })
-                }}
-              />
-            ))}
+                <button className="btn sm" disabled={!loaded} onClick={() => {
+                  checkpoint(); cleanMask(mask.current,original.current!.width,original.current!.height); redraw()
+                }}>清理碎点</button>
+                <Row name="贴边保护">
+                  <div className="media-row">
+                    {(['top', 'bottom', 'left', 'right'] as const).map((key, i) => (
+                      <Checkbox
+                        key={key}
+                        disabled={!!busy}
+                        label={['上', '下', '左', '右'][i]}
+                        checked={
+                          key === 'bottom' ? (manualBottom ?? composition.locks.bottom) : composition.locks[key]
+                        }
+                        onChange={(value) => {
+                          hasEdits.current = true
+                          if (key === 'bottom') setManualBottom(value)
+                          setComposition({ ...composition, locks: { ...composition.locks, [key]: value } })
+                        }}
+                      />
+                    ))}
+                  </div>
+                </Row>
+                {(['scale', 'anchorX', 'anchorY'] as const).map((key, i) => (
+                  <RangeRow
+                    key={key}
+                    name={['前景缩放', '水平构图（%）', '垂直构图（%）'][i]}
+                    min={key === 'scale' ? 0.5 : -50}
+                    max={key === 'scale' ? 2 : 50}
+                    step={key === 'scale' ? 0.01 : 1}
+                    value={composition[key]}
+                    onChange={(value) => {
+                      hasEdits.current = true
+                      setComposition({ ...composition, [key]: value })
+                    }}
+                  />
+                ))}
               </>}
             </Collapse>
-            <p>滚轮缩放，空格拖动画布，按住 Alt 看原图。</p>
           </fieldset>
         </aside>
       </div>

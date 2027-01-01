@@ -33,7 +33,6 @@ const PANEL_SELECTOR = [
   '.dl-pop',
   '.rail-pop',
   '.welcome',
-  '.setup-card',
   '.rail-glass',
   '.segmented',
   '.tabs',
@@ -148,6 +147,7 @@ function clearFilter(el: HTMLElement, surface: Surface): void {
   style.removeProperty('-webkit-backdrop-filter')
   style.removeProperty('filter')
   style.removeProperty('-webkit-filter')
+  if (surface.tier === 'region') style.removeProperty('--region-backdrop')
 }
 
 function removeSurface(el: HTMLElement, surface: Surface): void {
@@ -216,6 +216,8 @@ function commitFilter(el: HTMLElement, surface: Surface): void {
   if (surface.tier === 'region') {
     // The plan-A region layer paints the wallpaper region itself: distort that
     // image (refraction + dispersion) instead of sampling the live backdrop.
+    // The lens already blurs the copied region. Keep only the wallpaper blur below it.
+    el.style.setProperty('--region-backdrop', 'saturate(1)')
     el.style.setProperty('filter', `url(#${id})`)
     el.style.setProperty('-webkit-filter', `url(#${id})`)
   } else {
@@ -227,7 +229,7 @@ function commitFilter(el: HTMLElement, surface: Surface): void {
 function tierOf(el: HTMLElement): Tier | undefined {
   if(opticalOverrides.has(el)) return el.matches('button') ? 'control' : 'panel'
   if(!enabled)return undefined
-  if (el.matches(REGION_SELECTOR)) return el.closest('.modal.wallpaper-region') ? undefined : 'region'
+  if (el.matches(REGION_SELECTOR)) return 'region'
   const panel = el.parentElement?.closest(PANEL_SELECTOR)
   if (panel && !panel.classList.contains('wallpaper-region')) return undefined
   if (el.matches(PANEL_SELECTOR) && !el.classList.contains('wallpaper-region') &&

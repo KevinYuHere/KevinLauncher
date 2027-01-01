@@ -1,5 +1,6 @@
 import { powerMonitor } from 'electron'
 import { registerReminderIpc } from './reminders'
+import { registerDailyBoardIpc } from './dailyBoard'
 import { onBeforeShutdown } from '../services/shutdown'
 import { log } from '../services/logger'
 import type { PlaySessionRecord } from '../services/playTimeStore'
@@ -14,8 +15,9 @@ import { finishThemeSession } from '../services/themeRegistry'
 import { registerAppUpdateIpc } from './appUpdate'
 import { registerBackupIpc } from './backup'
 import { registerFontsIpc } from './fonts'
-import { cancelGachaFetches, registerGachaIpc } from './gacha'
-import { registerGameHistoryImportIpc } from './gameHistoryImport'
+import { cancelGachaFetches, gachaBusy, registerGachaIpc } from './gacha'
+import { historyBusy, registerGameHistoryImportIpc } from './gameHistoryImport'
+import { inProgress } from '@shared/updateAgenda'
 import { registerGalleryIpc } from './gallery'
 import { registerGameDiscoveryIpc } from './gameDiscovery'
 import { registerHousekeepingIpc } from './housekeeping'
@@ -25,6 +27,7 @@ import { registerLaunchIpc } from './launch'
 import { registerLinkedLaunchIpc } from './linkedLaunch'
 import { registerMediaIpc } from './media'
 import { registerUpdateIpc } from './update'
+import { registerQueueIpc } from './updateQueue'
 import { registerWallpaperIpc } from './wallpaper'
 import { registerWindowIpc } from './window'
 import { registerUpgradeMigrationIpc } from './upgradeMigration'
@@ -93,25 +96,32 @@ export function registerIpc(mode: 'app' | 'install' | 'uninstall' = 'app'): (() 
   })
 
   registerAnnualReportIpc()
-  registerAppsIpc()
+  registerDailyBoardIpc()
+  const queue = registerQueueIpc()
+  registerAppsIpc(id => {
+    if (queue.reserved(id) || runtime.isRunning(id) || inProgress(updates.status(id)) || gachaBusy(id) || historyBusy(id)) {
+      throw new Error('请先退出该应用，等待更新和记录同步结束后再归档')
+    }
+  })
   registerThemeIpc()
   registerThemeModulesIpc()
   registerGameDiscoveryIpc()
   registerBootDiscoveryIpc()
   registerFontsIpc()
   registerKevinHudIpc()
-  registerLaunchIpc()
+  registerLaunchIpc(id => queue.reserved(id, true))
   registerLinkedLaunchIpc()
   registerWallpaperIpc()
   registerMediaIpc()
   registerUpgradeMigrationIpc()
   const reloadReminders = registerReminderIpc()
-  registerBackupIpc(reloadReminders)
-  registerGachaIpc()
+  const reloadSchedules = () => { reloadReminders(); queue.reload() }
+  registerBackupIpc(reloadSchedules)
+  registerGachaIpc(historyBusy)
   registerGameHistoryImportIpc()
-  registerUpdateIpc()
+  registerUpdateIpc(queue.beforeManual)
   registerAppUpdateIpc()
   registerGalleryIpc()
   registerHousekeepingIpc()
-  return reloadReminders
+  return reloadSchedules
 }

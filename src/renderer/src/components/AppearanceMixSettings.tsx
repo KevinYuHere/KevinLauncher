@@ -46,8 +46,7 @@ export default function AppearanceMixSettings({ legacyAreas }: { legacyAreas: Th
     const resolved = resolveThemeSlot(choice, targets, 'theme', available) ?? original
     const pack = packs.find(p => p.manifest.id === resolved)
     const scopes = area ? ['target.' + area.id] : [
-      'theme', ...Object.keys(pack?.materials ?? {}).map(name => 'material.' + name),
-      ...(pack?.ambienceId ? ['ambience.' + pack.ambienceId] : [])
+      'theme', ...Object.keys(pack?.materials ?? {}).map(name => 'material.' + name)
     ]
     const page = area?.id === 'transition'
       ? resolveThemeSlot(choice, targets, 'pageTransition', available) ?? original

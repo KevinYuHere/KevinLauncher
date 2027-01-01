@@ -9,7 +9,7 @@ import { dirname, join } from 'path'
 import { allowGameFileWrite, openWritableGameFile } from '../services/writableGameFile'
 import { stagedWrites } from '../services/diskSpace'
 import type { HardLinkService } from '../services/hardLinkService'
-import { forEachResource, localWork, type HoYoActivity } from './hoyoSchedule'
+import { forEachResource, localWork, resourceProgress, type HoYoActivity } from './hoyoSchedule'
 import { cacheHoYoResource } from './hoyoResourceCache'
 import { removeOutdatedFiles } from './hoyoCleanup'
 import { gamePath, requirePlainGamePath, retryHoYo } from './hoyoFiles'
@@ -248,7 +248,7 @@ export interface SophonProgress {
   downloaded: number
   total: number
   currentFile: string
-  /** Includes local reuse without counting it as downloaded bytes. */
+  /** Output bytes for installation, compressed bytes for predownload. */
   fraction: number
 }
 
@@ -329,30 +329,26 @@ async function sliceMatches(handle: FileHandle, offset: number, chunk: SophonChu
   return hash.digest('hex') === uncompressedMd5.toLowerCase()
 }
 
-async function verifiedSlice(handle: FileHandle, offset: number, chunk: SophonChunk,
-  signal?: AbortSignal): Promise<Buffer | undefined> {
-  signal?.throwIfAborted()
-  const { sizeDecompressed, uncompressedMd5 } = chunk
-  if (!isMd5(uncompressedMd5) || !Number.isSafeInteger(offset) || offset < 0 ||
-      !validDecompressedSize(chunk)) return undefined
-  const stat = await handle.stat()
-  if (!stat.isFile() || stat.size < offset + sizeDecompressed) return undefined
-  const data = Buffer.alloc(sizeDecompressed)
-  let read = 0
-  while (read < data.length) {
-    signal?.throwIfAborted()
-    const result = await handle.read(data, read, data.length - read, offset + read)
-    if (!result.bytesRead) return undefined
-    read += result.bytesRead
-  }
-  return md5Buffer(data) === uncompressedMd5.toLowerCase() ? data : undefined
-}
-
-async function verifiedPathSlice(path: string, offset: number, chunk: SophonChunk,
-  signal?: AbortSignal): Promise<Buffer | undefined> {
-  const handle = await openRead(path)
-  if (!handle) return undefined
-  try { return await verifiedSlice(handle, offset, chunk, signal) } finally { await handle.close() }
+/** Verify first, then stream the same source slice to its destination. */
+async function copyOldChunk(path: string, offset: number, chunk: SophonChunk, output: FileHandle,
+  signal: AbortSignal): Promise<boolean> {
+  const source = await openRead(path)
+  if (!source) return false
+  try {
+    if (!await sliceMatches(source, offset, chunk, signal)) return false
+    if (chunk.sizeDecompressed) {
+      const stream = source.createReadStream({
+        start: offset, end: offset + chunk.sizeDecompressed - 1, autoClose: false, signal
+      })
+      let position = chunk.offset
+      for await (const bytes of stream) {
+        await writeAt(output, bytes, position)
+        position += bytes.length
+      }
+      if (position !== chunk.offset + chunk.sizeDecompressed) throw new Error('游戏源文件读取不完整')
+    }
+    return true
+  } finally { await source.close() }
 }
 
 async function pathSliceMatches(path: string, offset: number, chunk: SophonChunk,
@@ -381,7 +377,7 @@ function oldChunkSource(originDir: string | undefined, oldChunks: Map<string, Ma
 }
 
 async function writeChunk(category: SophonCategory, chunk: SophonChunk, file: FileHandle, signal: AbortSignal,
-  source: string | AsyncIterable<Uint8Array>): Promise<void> {
+  source: string | AsyncIterable<Uint8Array>, onWritten?: (bytes: number) => void): Promise<void> {
   const readable = typeof source === 'string' ? createReadStream(source) : Readable.from(source, { objectMode: false })
   let position = chunk.offset
   async function save(data: AsyncIterable<Uint8Array>): Promise<void> {
@@ -389,6 +385,7 @@ async function writeChunk(category: SophonCategory, chunk: SophonChunk, file: Fi
       signal.throwIfAborted()
       await writeAt(file, bytes, position)
       position += bytes.length
+      onWritten?.(bytes.length)
     }
   }
   if (category.chunkCompression) await pipeline(readable, createZstdDecompress(), save, { signal })
@@ -455,27 +452,20 @@ export async function prepareChunkFiles(build: SophonBuild, options: SophonDownl
 type ChunkFile = PreparedChunkFiles['files'][number]
 type ChunkPlan = Map<string, { category: SophonCategory; chunk: SophonChunk }>
 
-function chunkKey(asset: SophonAsset, chunk: SophonChunk): string {
-  return asset.name + '\0' + chunk.offset
-}
-
-/** Predownload deduplicates IDs. Updates consume each file's own sequence. */
-function chunkPlan(files: ChunkFile[], exclude?: ReadonlyMap<string, MapEntry>): ChunkPlan {
+/** Only predownload deduplicates by ID and excludes the previous manifest. */
+function chunkPlan(files: ChunkFile[], exclude: ReadonlyMap<string, MapEntry>): ChunkPlan {
   const chunks: ChunkPlan = new Map()
   for (const { category, asset } of files) {
     if (asset.directory) continue
     for (const chunk of asset.chunks) {
-      if (exclude?.has(chunk.name)) continue
-      const key = exclude ? chunk.name : chunkKey(asset, chunk)
-      if (!chunks.has(key)) chunks.set(key, { category, chunk })
+      if (!exclude.has(chunk.name) && !chunks.has(chunk.name)) chunks.set(chunk.name, { category, chunk })
     }
   }
   return chunks
 }
 
-/** Detailed estimates are read-only. Actual updates must not wait for this scan. */
 export async function estimateChunkTransfer(build: SophonBuild, localBuild: SophonBuild | undefined, dir: string,
-  blacklist: string[], predownload: boolean, signal: AbortSignal): Promise<number> {
+  blacklist: string[], predownload: boolean, signal: AbortSignal, onOutput?: (bytes: number) => void): Promise<number> {
   const { files, oldChunks } = await prepareChunkFiles(build, { localBuild, blacklist, categoriesSelected: true }, signal)
   const cacheDir = join(dir, 'chunk')
   let total = 0
@@ -492,6 +482,7 @@ export async function estimateChunkTransfer(build: SophonBuild, localBuild: Soph
   for (const { category, asset } of files) {
     signal.throwIfAborted()
     if (present.has(asset.name)) continue
+    onOutput?.(asset.size)
     for (const chunk of asset.chunks) {
       const previous = oldChunkSource(dir, oldChunks, chunk)
       if (previous && await pathSliceMatches(previous.path, previous.offset, chunk, signal)) continue
@@ -502,85 +493,31 @@ export async function estimateChunkTransfer(build: SophonBuild, localBuild: Soph
   return total
 }
 
-/** Count local work toward completion without reporting it as network traffic. */
-class TransferProgress {
-  private readonly entries = new Map<string, { size: number; contribution: number; released: boolean }>()
-  private done = 0
-  private total = 0
-  private planned = 0
-  private file = ''
+/** Storage drives the bar. Network credits count verified/reused work as well as new transfers. */
+function chunkProgress(files: ChunkFile[], oldChunks: ReadonlyMap<string, MapEntry>,
+  report: (progress: SophonProgress) => void) {
+  const networkSize = (asset: SophonAsset) =>
+    asset.chunks.reduce((sum, chunk) => sum + (oldChunks.has(chunk.name) ? 0 : chunk.size), 0)
+  let total = files.reduce((sum, { asset }) => sum + networkSize(asset), 0)
+  const output = files.reduce((sum, { asset }) => sum + asset.size, 0)
+  let downloaded = 0, stored = 0
 
-  constructor(private readonly report: (progress: SophonProgress) => void) {}
-
-  plan(plan: ChunkPlan): void {
-    for (const [name, { chunk }] of plan) {
-      this.entries.set(name, { size: chunk.size, contribution: 0, released: false })
-      this.total += chunk.size
+  return (asset: SophonAsset) => {
+    let transfer = 0, written = 0
+    const add = (network: number, storage: number) => {
+      transfer += network
+      written += storage
+      downloaded += network
+      stored += storage
+      total = Math.max(total, downloaded)
+      const fraction = output ? stored / output : total ? downloaded / total : 0
+      report({ downloaded, total, currentFile: asset.name, fraction: Math.max(0, Math.min(1, fraction)) })
     }
-    this.planned = this.total
-  }
-
-  start(): void {
-    this.emit()
-  }
-
-  setFile(name: string): void {
-    this.file = name
-  }
-
-  begin(name: string): void {
-    const entry = this.entries.get(name)
-    if (entry?.released) {
-      entry.released = false
-      this.total += entry.size
+    return {
+      add,
+      reuse: () => add(networkSize(asset), asset.size),
+      rollback: () => add(-transfer, -written)
     }
-  }
-
-  counted(name: string): boolean {
-    const entry = this.entries.get(name)
-    return !!entry && entry.contribution > 0
-  }
-
-
-  count(name: string, bytes: number): void {
-    const entry = this.entries.get(name)
-    if (!entry || entry.released) return
-    const next = Math.max(0, Math.min(entry.size, bytes))
-    if (next === entry.contribution) return
-    this.done += next - entry.contribution
-    entry.contribution = next
-    this.emit()
-  }
-
-  reset(name: string): void {
-    const entry = this.entries.get(name)
-    if (!entry || !entry.contribution) return
-    this.done -= entry.contribution
-    entry.contribution = 0
-    this.emit()
-  }
-
-  release(name: string): void {
-    const entry = this.entries.get(name)
-    if (!entry || entry.released) return
-    if (entry.contribution) return
-    entry.released = true
-    this.total = Math.max(0, this.total - entry.size)
-    this.emit()
-  }
-
-
-  complete(bytes: number): void {
-    this.total = Math.max(this.total, bytes)
-    this.done = this.total
-    this.file = ''
-    this.emit()
-  }
-
-  private emit(): void {
-    const remaining = this.total - this.done
-    const fraction = this.planned ? Math.max(0, 1 - remaining / this.planned) : 0
-    this.report({ downloaded: this.done, total: this.total, currentFile: this.file, fraction })
   }
 }
 
@@ -590,7 +527,8 @@ async function filesToRepair(files: ChunkFile[], dir: string, options: SophonDow
   const { pendingRepair } = options
   const pending = ({ asset }: ChunkFile) => !finished.has(asset.name)
   if (pendingRepair?.size && files.every(item => !pending(item) || pendingRepair.has(item.asset.name))) {
-    return files.filter(pending)
+    // The repair phase keeps its original denominator after a pause.
+    return files.filter(({ asset }) => pendingRepair.has(asset.name))
   }
   const advance = localWork(options.activity, '正在校验更新文件…',
     files.reduce((sum, file) => sum + file.asset.size, 0), 1)
@@ -620,25 +558,24 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
     if (!work.length) return
     options.activity?.phase('正在补齐游戏文件…', 'downloading', 1)
   } else if (!cacheOnly) {
-    work = work.filter(({ asset }) => !finished.has(asset.name) &&
+    work = work.filter(({ asset }) =>
       !(options.verifyAfterUpdate && isMd5(asset.md5) && oldFiles.get(asset.name)?.toLowerCase() === asset.md5.toLowerCase()))
   }
-  const plan = chunkPlan(work, cacheOnly ? oldChunks : undefined)
-  let doneBytes = 0
-  for (const { chunk } of plan.values()) doneBytes += chunk.size
-  const progress = new TransferProgress(onProgress)
-  progress.plan(plan)
   const withSpace = stagedWrites(destDir, !!options.work)
 
   if (cacheOnly) {
     if (!cacheDir) throw new Error('缺少预下载缓存目录')
-    progress.start()
+    const plan = chunkPlan(work, oldChunks)
+    let planned = 0
+    for (const { chunk } of plan.values()) planned += chunk.size
+    const report = resourceProgress(planned, (downloaded, total) =>
+      onProgress({ downloaded, total, currentFile: '', fraction: total ? downloaded / total : 0 }))
+    onProgress({ downloaded: 0, total: planned, currentFile: '', fraction: 0 })
     await forEachResource([...plan.values()], signal, async ({ category, chunk }, token) => {
       if (finished.has(chunk.name)) {
-        progress.release(chunk.name)
+        report(chunk.name, chunk.size)
         return
       }
-      progress.setFile(chunk.name)
       const path = gamePath(cacheDir, chunk.name)
       const url = category.chunkUrlPrefix + '/' + chunk.name + category.chunkSuffix
       const compressedMd5 = isMd5(chunk.compressedMd5) ? chunk.compressedMd5 : ''
@@ -649,50 +586,52 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
         ? (file: string, inner: AbortSignal) => rawChunkMatches(file, category, chunk, inner)
         : undefined
       try {
-        const published = await cacheHoYoResource(options.work ? destDir : cacheDir, path, url,
-          chunk.size, compressedMd5, links, token, n => progress.count(chunk.name, n), options.work,
+        await cacheHoYoResource(options.work ? destDir : cacheDir, path, url,
+          chunk.size, compressedMd5, links, token, n => report(chunk.name, n), options.work,
           verify, withSpace)
-        if (!published && !progress.counted(chunk.name)) progress.release(chunk.name)
+        report(chunk.name, chunk.size)
         finished.add(chunk.name)
       } catch (error) {
-        progress.reset(chunk.name)
+        report(chunk.name, 0)
         throw error
       }
     }, true, options.concurrency)
-    progress.complete(doneBytes)
     return
   }
 
-  const assemble = async ({ category, asset }: ChunkFile, tmp: string, token: AbortSignal) => {
+  const progress = chunkProgress(work, oldChunks, onProgress)
+  const assemble = async ({ category, asset }: ChunkFile, tmp: string, token: AbortSignal,
+    add: (network: number, storage: number) => void) => {
     const handle = await openWritableGameFile(tmp)
     try {
       for (const chunk of asset.chunks) {
         token.throwIfAborted()
-        const key = chunkKey(asset, chunk)
+        const credit = () => add(chunk.size, chunk.sizeDecompressed)
         if (await sliceMatches(handle, chunk.offset, chunk, token)) {
-          progress.release(key)
+          credit()
           continue
         }
         if (!options.repair) {
           const old = oldChunkSource(originDir, oldChunks, chunk)
-          const bytes = old && await verifiedPathSlice(old.path, old.offset, chunk, token)
-          if (bytes) {
-            await writeAt(handle, bytes, chunk.offset)
-            progress.release(key)
+          if (old && await copyOldChunk(old.path, old.offset, chunk, handle, token)) {
+            credit()
             continue
           }
           const cache = await cachedChunkPath(cacheDir, category, chunk, token)
           if (cache) {
             await writeChunk(category, chunk, handle, token, cache)
-            progress.release(key)
+            credit()
             continue
           }
         }
-        progress.begin(key)
         const url = category.chunkUrlPrefix + '/' + chunk.name + category.chunkSuffix
-        await writeChunk(category, chunk, handle, token, streamGameBytes(url, token, n => progress.count(key, n)))
+        let received = 0
+        const stream = streamGameBytes(url, token, n => {
+          add(n - received, 0)
+          received = n
+        })
+        await writeChunk(category, chunk, handle, token, stream, n => add(0, n))
       }
-      await handle.truncate(asset.size)
     } finally {
       await handle.close()
     }
@@ -705,11 +644,12 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
   await forEachResource(work, signal, async (item, token) => {
     const { asset } = item
     const path = gamePath(destDir, asset.name)
-    progress.setFile(asset.name)
+    const current = progress(asset)
+    if (finished.has(asset.name)) return current.reuse()
     await requirePlainGamePath(destDir, path)
     const linked = isMd5(asset.md5) && await links?.tryLink(path, asset.size, asset.md5, token)
     if (linked || ((options.repair || options.skipUnchanged) && await verifiedFile(path, asset.size, asset.md5, token))) {
-      for (const chunk of asset.chunks) progress.release(chunkKey(asset, chunk))
+      current.reuse()
     } else {
       const tmp = await sophonTemporaryFile(destDir, options.work, 'chunks', path)
       await requirePlainGamePath(destDir, tmp)
@@ -717,14 +657,14 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
       await fs.mkdir(dirname(tmp), { recursive: true })
       const partial = options.work ? (await fs.stat(tmp).catch(() => undefined))?.size ?? 0 : 0
       try {
-        await withSpace(Math.max(0, asset.size - partial), () => assemble(item, tmp, token))
+        await withSpace(Math.max(0, asset.size - partial), () => assemble(item, tmp, token, current.add))
         token.throwIfAborted()
         await requirePlainGamePath(destDir, path)
         await requirePlainGamePath(destDir, tmp)
         await allowGameFileWrite(path)
         await fs.rename(tmp, path)
       } catch (error) {
-        for (const chunk of asset.chunks) progress.reset(chunkKey(asset, chunk))
+        current.rollback()
         throw error
       }
     }
@@ -737,5 +677,4 @@ export async function downloadSophonBuild(build: SophonBuild, destDir: string, o
     const current = new Set(files.map(({ asset }) => asset.name))
     await removeOutdatedFiles(destDir, [...oldFiles.keys()].filter(name => !current.has(name)), links)
   }
-  progress.complete(doneBytes)
 }

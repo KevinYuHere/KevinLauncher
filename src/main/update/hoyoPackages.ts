@@ -1,7 +1,7 @@
 // Independently implemented FILE and component stages.
 import { promises as fs } from 'fs'
 import { extractHoYoArchive, gameArchiveBytes } from './hoyoArchive'
-import { forEachResource, localWork, type HoYoActivity, type HoYoStep } from './hoyoSchedule'
+import { forEachResource, localWork, resourceProgress, type HoYoActivity, type HoYoStep } from './hoyoSchedule'
 import type { HardLinkService } from '../services/hardLinkService'
 import { dirname, join } from 'path'
 
@@ -15,7 +15,7 @@ import { requireDiskSpace } from '../services/diskSpace'
 import { runTaskProcess, TaskProcessExit } from '../services/taskProcess'
 import { temporaryGameFile } from './hoyoTemp'
 import { hpatchzArgs } from './hoyoPatchArgs'
-import { matchesPackageFile, planTransfers, type TransferPlan } from './hoyoPackagePlan'
+import { matchesPackageFile, planTransfers, type TransferKind, type TransferPlan } from './hoyoPackagePlan'
 export { estimatePackageTransfer } from './hoyoPackagePlan'
 import { GAME_BIZ, getGamePlugins, type GamePlugin, getWPFPackage, getGameChannelSDK, getGameDeprecatedFiles, type ComponentPackage, type HoYoGameConfig, type HoYoGame, type PackageFile } from './hoyoplay'
 
@@ -96,23 +96,6 @@ export async function writeIni(dir: string, game: HoYoGame, ini: Map<string, str
 
 class ArchiveValidationError extends Error {}
 
-/** Re-check the actual temporary file instead of trusting the planning snapshot. */
-async function resumableSize(dir: string, path: string, size: number): Promise<{ size: number; complete: boolean; reset: boolean }> {
-  await requirePlainGamePath(dir, path)
-  const entry = await fs.lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null
-    throw error
-  })
-  if (!entry) return { size: 0, complete: false, reset: false }
-  if (!entry.isFile()) throw new Error('游戏压缩包临时路径不是普通文件')
-  if (entry.size > size) {
-    await fs.rm(path, { force: true })
-    return { size: 0, complete: false, reset: true }
-  }
-  if (entry.size === size) return { size, complete: true, reset: false }
-  return { size: entry.size, complete: false, reset: false }
-}
-
 function sameSnapshot(left: Awaited<ReturnType<typeof fs.lstat>>, right: Awaited<ReturnType<typeof fs.lstat>>): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.size === right.size &&
     left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs
@@ -127,16 +110,16 @@ async function sourceSnapshot(path: string): Promise<Awaited<ReturnType<typeof f
   return entry
 }
 
-/** Hash the source and confirm it did not change before the rename publishes it. */
+/** A full temporary archive may already have passed MD5 while choosing a resume source. */
 async function publishArchive(dir: string, source: string, destination: string, size: number, md5: string,
-  signal: AbortSignal
+  signal: AbortSignal, verified?: TransferPlan['verified']
 ): Promise<void> {
   signal.throwIfAborted()
   await requirePlainGamePath(dir, source)
   await requirePlainGamePath(dir, destination)
   const before = await sourceSnapshot(source)
   if (before.size !== size) throw new ArchiveValidationError('游戏压缩包大小不匹配')
-  const digest = await md5File(source, signal)
+  const digest = verified && sameSnapshot(verified, before) ? md5 : await md5File(source, signal)
   signal.throwIfAborted()
   const after = await sourceSnapshot(source)
   if (!sameSnapshot(before, after) || after.size !== size) throw new ArchiveValidationError('游戏压缩包在发布前发生变化')
@@ -153,83 +136,65 @@ async function cleanSharedStaging(plan: TransferPlan): Promise<void> {
   await fs.rmdir(dirname(dirname(plan.temporary))).catch(() => undefined)
 }
 
-interface TransferAccounting {
-  begin(plan: TransferPlan, start: number): void
-  progress(plan: TransferPlan, position: number): void
-}
-
 async function transferArchive(plan: TransferPlan, dir: string, signal: AbortSignal,
-  account: TransferAccounting
+  report: (position: number) => void
 ): Promise<void> {
   const { file, destination, temporary, size, md5 } = plan
   await retryHoYo(async () => {
-    await requirePlainGamePath(dir, destination)
-    const current = await resumableSize(dir, temporary, size)
-    if (current.reset || current.size < plan.start) {
+    const target = await requirePlainGamePath(dir, destination)
+    if (plan.kind === 'archive' && target?.isFile()) return
+    const current = await requirePlainGamePath(dir, temporary)
+    if (current && !current.isFile()) throw new Error('游戏压缩包临时路径不是普通文件')
+    if ((current?.size ?? 0) < plan.start) {
       await requireDiskSpace([{ path: dir, bytes: size }])
-      account.begin(plan, current.size)
+      report(0)
     }
-    if (!current.complete) {
+    // The downloader trims oversized prefixes to the expected length before verification.
+    if (current?.size !== size) {
       await downloadGameFile({
         url: file.url, path: temporary, size, signal,
         onRestart: async () => {
           await requireDiskSpace([{ path: dir, bytes: size }])
-          account.begin(plan, 0)
+          report(0)
         },
-        onProgress: position => account.progress(plan, position)
+        onProgress: report
       })
     }
     // Validate once, immediately before replacing the destination.
     try {
-      await publishArchive(dir, temporary, destination, size, md5, signal)
+      await publishArchive(dir, temporary, destination, size, md5, signal, plan.verified)
     } catch (error) {
       if (!(error instanceof ArchiveValidationError)) throw error
       signal.throwIfAborted()
       await requirePlainGamePath(dir, temporary)
       await fs.rm(temporary, { force: true })
       await requireDiskSpace([{ path: dir, bytes: size }])
-      account.begin(plan, 0)
+      report(0)
       throw error
     }
   }, signal)
-  account.progress(plan, size)
   await cleanSharedStaging(plan)
 }
 
 async function transferFiles(files: PackageFile[], dir: string, signal: AbortSignal, update: (done: number, total: number) => void,
-  work: string, shared: boolean, concurrency?: number, pending?: Set<string>
+  work: string, kind: TransferKind, concurrency?: number, pending?: Set<string>
 ): Promise<void> {
-  const plans = await planTransfers(dir, files, work, shared, signal)
-  let total = plans.reduce((sum, plan) => sum + plan.remaining, 0)
-  await requireDiskSpace([{ path: dir, bytes: total }])
-  let done = 0
-  const account: TransferAccounting = {
-    begin(plan, start) {
-      const remaining = plan.size - start
-      total += remaining - plan.remaining
-      done = Math.max(0, done - plan.reported)
-      plan.start = start
-      plan.remaining = remaining
-      plan.reported = 0
-      update(done, total)
-    },
-    progress(plan, position) {
-      const next = Math.min(plan.remaining, Math.max(0, position - plan.start))
-      done += next - plan.reported
-      plan.reported = next
-      update(done, total)
-    }
-  }
+  const plans = await planTransfers(dir, files, work, kind, signal)
+  const remaining = plans.reduce((sum, plan) => sum + plan.remaining, 0)
+  await requireDiskSpace([{ path: dir, bytes: remaining }])
+  const total = plans.reduce((sum, plan) => sum + plan.size, 0)
+  const report = resourceProgress(total, update)
   update(0, total)
   await forEachResource(plans, signal, async (plan, token) => {
-    if (plan.action !== 'skip') await transferArchive(plan, dir, token, account)
+    if (plan.action !== 'skip') await transferArchive(plan, dir, token, position => report(plan.destination, position))
+    report(plan.destination, plan.size)
     pending?.delete(plan.file.name)
   }, false, concurrency)
 }
 
 export function downloadPackages(dir: string, files: PackageFile[], signal: AbortSignal, update: (done: number, total: number) => void,
   work: string, concurrency?: number): Promise<void> {
-  return transferFiles(files, dir, signal, update, work, true, concurrency)
+  return transferFiles(files, dir, signal, update, work, 'archive', concurrency)
 }
 
 async function applyPackageDiffs(dir: string, hpatchz: string, signal: AbortSignal, links: HardLinkService,
@@ -387,7 +352,7 @@ export async function verifyUpdatedPackages(dir: string, files: PackageFile[], s
   activity?.phase('正在补齐游戏文件…', 'downloading', 1)
   // Final loose-file verification is scoped to this job; it must never borrow
   // an archive staged by an unrelated task.
-  await transferFiles(missing, dir, signal, progress, work, false, concurrency, pending)
+  await transferFiles(missing, dir, signal, progress, work, 'repair', concurrency, pending)
 }
 
 export async function applyPackages(dir: string, files: PackageFile[], hpatchz: string, signal: AbortSignal, links: HardLinkService,
@@ -467,18 +432,40 @@ async function runPluginCommand(dir: string, command: string, signal: AbortSigna
   }
 }
 
-export function componentSteps(dir: string, ini: Map<string, string>, components: Awaited<ReturnType<typeof prepareComponents>>,
-  work: string
+/** WPF, channel SDKs and plugins resume directly in their named archive. */
+async function downloadComponent(dir: string, pkg: ComponentPackage, signal: AbortSignal,
+  report: (done: number) => void
+): Promise<string> {
+  const path = gamePath(dir, pkg.name)
+  const { size, md5, url } = pkg
+  if (!md5 || !Number.isSafeInteger(size) || size < 0) throw new Error('资源缺少大小或 MD5')
+  await retryHoYo(async () => {
+    await requirePlainGamePath(dir, path)
+    const prefix = await fs.stat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    await requireDiskSpace([{ path: dir, bytes: Math.max(0, size - (prefix?.size ?? 0)) }])
+    await downloadGameFile({ path, url, size, signal, onProgress: report,
+      onRestart: () => requireDiskSpace([{ path: dir, bytes: size }]) })
+    if (await matchesPackageFile(path, size, md5, signal)) return
+    await requirePlainGamePath(dir, path)
+    await fs.rm(path)
+    report(0)
+    throw new ArchiveValidationError('游戏组件校验失败')
+  }, signal)
+  return path
+}
+
+export function componentSteps(dir: string, ini: Map<string, string>, components: Awaited<ReturnType<typeof prepareComponents>>
 ): HoYoStep[] {
   const steps: HoYoStep[] = []
   function install(pkg: ComponentPackage | null, key: string) {
     if (!pkg) return
     steps.push(async ({ signal, progress, phase }) => {
       const name = key === 'wpf_version' ? '游戏附加资源' : '渠道组件'
-      const archive = gamePath(dir, pkg.name)
-      // Component downloads do not use legacy public package staging.
       phase('正在下载' + name + '…', 'downloading', 1)
-      await transferFiles([pkg], dir, signal, progress, work, false)
+      const archive = await downloadComponent(dir, pkg, signal, done => progress(done, pkg.size))
       phase('正在安装' + name + '…', 'extracting', 1)
       await requireDiskSpace([{ path: dir, bytes: await gameArchiveBytes([archive], dir, signal) }])
       await extractHoYoArchive([archive], dir, signal, 'component')
@@ -489,20 +476,22 @@ export function componentSteps(dir: string, ini: Map<string, string>, components
   install(components.wpf, 'wpf_version')
   install(components.sdk, 'sdk_version')
   if (components.plugins.length) steps.push(async ({ signal, progress, phase }) => {
+    const report = resourceProgress(components.plugins.reduce((sum, item) => sum + item.size, 0), progress)
     for (const plugin of components.plugins) {
+      signal.throwIfAborted()
       const key = 'plugin_' + plugin.pluginId + '_version'
       try {
         phase('正在检查游戏插件…', 'checking', 1)
         if (!await pluginReady(dir, plugin)) {
-          const archive = gamePath(dir, plugin.name)
           phase('正在下载游戏插件…', 'downloading', 1)
-          await transferFiles([plugin], dir, signal, progress, work, false)
+          const archive = await downloadComponent(dir, plugin, signal, n => report(key, n))
           phase('正在安装游戏插件…', 'extracting', 1)
           await requireDiskSpace([{ path: dir, bytes: await gameArchiveBytes([archive], dir, signal) }])
           await extractHoYoArchive([archive], dir, signal, 'plugin')
           await runPluginCommand(dir, plugin.command, signal)
           await fs.rm(archive)
         }
+        report(key, plugin.size)
         ini.set(key, plugin.version)
       } catch (error) { log('安装游戏插件失败：' + (error as Error).message) }
     }

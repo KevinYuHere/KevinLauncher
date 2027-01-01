@@ -13,7 +13,7 @@ import {
   type GlassPatch
 } from '@shared/types'
 import { DEFAULT_WALLPAPER_SETTINGS } from '@shared/types'
-import { classicCatalog, effectWorks, effectiveClassicGlass, nativeLaunchWork, surfaceWorks } from '@shared/classicAppearance'
+import { classicCatalog, effectWorks, effectiveClassicGlass, glassEditorSelection, nativeLaunchWork } from '@shared/classicAppearance'
 import { effectiveSceneAtmosphere, sceneAtmosphereOptions } from '@shared/sceneAtmosphere'
 import type { ThemePack } from '@shared/themePack'
 import { resolveThemeSlot } from '@shared/themeChoice'
@@ -273,6 +273,7 @@ function WallpaperPanel({
                 </button>
                 <button
                   className="wl-name"
+                  aria-current={wallpaper.id === entry.wallpapers[entry.wallpaperIndex]?.id || undefined}
                   title={`切换到「${wallpaper.name}」`}
                   onClick={() => onSelect(index)}
                 >
@@ -313,6 +314,7 @@ function WallpaperPanel({
         {settings.trigger === 'interval' && (
           <Row name="定时间隔" desc="每隔多少分钟自动切换一张（1-1440）">
             <InlineEdit
+              ariaLabel="定时间隔（分钟）"
               value={String(settings.intervalMinutes)}
               onCommit={(v) => {
                 if (copying) return
@@ -423,18 +425,18 @@ export default function AppearanceView({
   // Live glass editing: apply immediately (so dragging feels instant) and
   // persist once the user stops (debounced), without re-rendering the whole app.
   const [glass, setGlass] = useState<GlassAppearance>(entry?.glass ?? DEFAULT_GLASS_APPEARANCE)
-  const materials = surfaceWorks('materials', library)
-  const materialWork = materials.find(work => work.value === glass.work)
+  const { native, materials, pinned, inherited, current: materialWork } = glassEditorSelection(glass, library)
+  const blurLabel = inherited ? '跟随主题 · ' + inherited.name : GLASS_MATERIAL_LABEL.blur
   const sceneAtmospheres = sceneAtmosphereOptions(library)
   const sceneAtmosphereValue = effectiveSceneAtmosphere(library, launcher.sceneAtmosphere)
   const sceneAtmosphereUnavailable =
     !!library && sceneAtmosphereValue !== launcher.sceneAtmosphere
-  const sceneAtmosphereDescription =
-    sceneAtmosphereUnavailable
-      ? '已选氛围所属扩展当前不可用，正在显示“无”；重新启用该扩展后会恢复原选择'
-      : sceneAtmospheres.find(option => option.id === sceneAtmosphereValue)?.description
+  const atmosphere = sceneAtmospheres.find(option => option.id === sceneAtmosphereValue)
+  const sceneAtmosphereDescription = sceneAtmosphereUnavailable
+    ? '已选氛围所属扩展当前不可用，正在显示“无”，重新启用后会恢复原选择'
+    : atmosphere?.description
   const materialOptions = [
-    ...(['blur','mica','liquid','shine'] as const).map(id => ({value:id,label:GLASS_MATERIAL_LABEL[id]})),
+    ...(['blur','mica','liquid','shine'] as const).map(id => ({value:id,label:id === 'blur' ? blurLabel : GLASS_MATERIAL_LABEL[id]})),
     ...(classics?.materials ?? []).map(m => ({value:m.id,label:m.label})), ...materials
   ]
   // Inherited previews use the same launcher values as the live runtime: the
@@ -609,23 +611,23 @@ export default function AppearanceView({
           </p>
         </div>
         <div className="page-actions">
-          <button className="btn ghost" onClick={onBack}>
-            返回主页
+          {entry && (
+            <Segmented
+              variant="tab"
+              value={tab}
+              options={[
+                { value: 'app', label: '应用外观' },
+                { value: 'launcher', label: '启动器外观' }
+              ]}
+              onChange={(v) => setTab(v === 'launcher' ? 'launcher' : 'app')}
+            />
+          )}
+          <button className="btn ghost page-back" onClick={onBack}>
+            <Icon name="chevronLeft" size={16} />返回主页
           </button>
         </div>
       </div>
       <div className="page-body">
-        {entry && (
-          <Segmented
-            variant="tab"
-            value={tab}
-            options={[
-              { value: 'app', label: '应用外观' },
-              { value: 'launcher', label: '启动器外观' }
-            ]}
-            onChange={(v) => setTab(v === 'launcher' ? 'launcher' : 'app')}
-          />
-        )}
         {tab === 'app' && entry ? (
           <div className="settings" data-appearance-section="app">
             <IconPicker
@@ -712,16 +714,18 @@ export default function AppearanceView({
               header={
                 <Row
                   name="玻璃材质"
-                  desc={materialWork ? materialWork.label : glass.work ? '已选扩展材质暂停使用，当前跟随主题' : glass.material === 'starfrost' || glass.material === 'astral'
-                    ? classics?.materials.find(m => m.id === glass.material)?.description ?? '已选材质暂停使用，当前显示毛玻璃'
-                    : GLASS_MATERIAL_DESC[glass.material]}
+                  desc={glass.work && !pinned ? '已选扩展材质暂停使用，当前跟随主题' :
+                    materialWork ? pinned ? '已单独指定，切换整体主题时保留' : '随「' + materialWork.pack.manifest.name + '」切换，也可以为当前应用单独指定' :
+                    glass.material === 'starfrost' || glass.material === 'astral'
+                      ? classics?.materials.find(m => m.id === glass.material)?.description ?? '已选材质暂停使用，当前显示毛玻璃'
+                      : GLASS_MATERIAL_DESC[glass.material]}
                   action={
                     <div className="media-row" style={{ gap: 8 }}>
                       <div style={{ display: 'contents' }} ref={(node) => { if (node) node.inert = copyingGlass }}>
                         {materials.length || glass.work
-                          ? <Select ariaLabel="玻璃材质" value={glass.work ?? effectiveClassicGlass(glass, library).material}
+                          ? <Select ariaLabel="玻璃材质" value={glass.work ?? native}
                               options={materialOptions} placeholder="已选材质暂不可用" onChange={selectMaterial}/>
-                          : <Segmented value={effectiveClassicGlass(glass, library).material} onChange={selectMaterial} options={materialOptions}/>}
+                          : <Segmented value={native} onChange={selectMaterial} options={materialOptions}/>}
                       </div>
                       <button
                         className={`btn sm ghost module-caret${glassOpen ? ' open' : ''}`}
@@ -739,8 +743,8 @@ export default function AppearanceView({
                         disabled={copyingGlass}
                         onClick={() => {
                           updateGlass({ ...MATERIAL_DEFAULTS[glass.material] })
-                          if (library && materialWork) {
-                            const {pack, scope} = materialWork
+                          if (library && pinned) {
+                            const {pack, scope} = pinned
                             for (const layer of ['app','launcher'] as const) {
                               const saved = packParameterProps(pack, scope, library.choice.params,
                                 e => showToast(String(e)), entry, {layer, effective: inheritedParams})
@@ -964,6 +968,7 @@ export default function AppearanceView({
                 onChange={value => onSetBehavior({ sceneAtmosphere: value })}
               />
             </Row>
+            {atmosphere?.pack?.ambienceId && parameters(atmosphere.pack, 'ambience.' + atmosphere.pack.ambienceId, ['launcher'])}
             <Row name="点击与长按特效">
               <div className="media-row">
                 <Select ariaLabel="点击与长按特效" value={clickValue === 'default' ? 'off' : clickValue}

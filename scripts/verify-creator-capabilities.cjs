@@ -73,10 +73,13 @@ async function services() {
         path: path.resolve(args.resolveDir, args.path.slice(0, -6)), namespace: 'asset'
       }))
       builder.onLoad({ filter: /.*/, namespace: 'asset' }, args => {
-        if (signalAudit && path.basename(args.path) === 'creators.signal-deck.kltheme') {
+        const asset = path.basename(args.path)
+        if ((signalAudit && asset === 'creators.signal-deck.kltheme') ||
+            (process.argv.includes('--verify-built') && asset.endsWith('.kltheme'))) {
           const chunks = path.join(out, 'main', 'chunks')
-          const matches = fs.readdirSync(chunks).filter(file => /^creators\.signal-deck-[\w-]+\.kltheme$/.test(file))
-          assert.equal(matches.length, 1, 'missing or ambiguous built-in Signal Deck in the versioned payload')
+          const prefix = path.basename(asset, '.kltheme') + '-'
+          const matches = fs.readdirSync(chunks).filter(file => file.startsWith(prefix) && file.endsWith('.kltheme'))
+          assert.equal(matches.length, 1, 'missing or ambiguous bundled extension ' + asset)
           return { contents: 'export default ' + JSON.stringify(path.join(chunks, matches[0])) }
         }
         return { contents: 'export default ' + JSON.stringify(args.path) }
@@ -184,7 +187,7 @@ function inkNear(x, y, expected) {
 
 const scenarios = {
   'page-preview': ['pageTransition', '预览切页转场', '.appearance-effect-preview .kl-preview-shader'],
-  'launch-preview': ['launchTransition', '预览应用启动特效', '.kl-transition'],
+  'launch-preview': ['launchTransition', null, '.kl-transition'],
   'page-navigation': ['pageTransition', '主页', '.stage .kl-page-mist']
 }
 
@@ -195,7 +198,7 @@ async function verifyTransition(d, win, scenario) {
   const title = launch ? '启动特效' : '区域 · 页面过渡 / 启动画面'
   await d.choose(title, '潮汐观测站')
   await d.until(title => document.querySelector('[role="combobox"][aria-label="' + title + '"]')?.textContent.includes('潮汐观测站'), title)
-  const selector = label === '主页' ? '.rail-item[aria-label="主页"]' : '[aria-label="' + label + '"]'
+  const selector = launch ? 'button[data-preview-effect]:enabled:not([aria-busy=true])' : label === '主页' ? '.rail-item[aria-label="主页"]' : '[aria-label="' + label + '"]'
   await d.until(s => {
     const button = document.querySelector(s)
     if (!button) return false
@@ -272,10 +275,13 @@ async function verify() {
     const saved=(await api.AppStore.load()).apps
     for (const item of auditApps) Object.assign(item,saved.find(app=>app.id===item.id))
   }
+  const defaults = require('./fixtures/renderer-defaults.cjs')()
   const answers = { 'apps:list': auditApps, 'addons:list': [], 'ui:getPrefs': {}, 'runtime:list': [], 'linked:list': [],
-    'playtime:totals': {}, 'fonts:list': [], 'app:version': signalAudit ? '3.1.0-beta.2' : '3.0.0-beta.24', 'app:ready': null, 'app:upgradeFeatures': null,
+    'playtime:totals': {}, 'fonts:list': [], 'app:version': signalAudit ? '3.1.0-beta.2' : '3.0.0-beta.24',
+    'app:ready': defaults['app:ready'], 'app:upgradeFeatures': defaults['app:upgradeFeatures'],
+    'upgrade:migrationStatus': defaults['upgrade:migrationStatus'], 'boot:discoveryStatus': defaults['boot:discoveryStatus'],
     'wallpaper:desktop': null, 'launcher:getSettings': { themeAreas: {}, themeLocks: {} }, 'dataDir:get': {}, 'gallery:list': [],
-    ...(signalAudit ? {'wallpaper:advance': null, 'upgrade:migrationStatus': null} : {}),
+    ...(signalAudit ? {'wallpaper:advance': null} : {}),
     'housekeeping:usage': {}, 'appUpdate:status': {}, 'appUpdate:state': { phase: 'idle' }, 'window:activity': true,
     'window:isMaximized': false, 'apps:setHomeModule': null, 'update:status': { phase: 'idle' },
     'appUpdate:hostNeeded': false, 'kevinHud:updateLive': false, 'playtime:summary': { daily: [], totalSec: 0, todaySec: 0, weekSec: 0, monthSec: 0 } }
@@ -379,7 +385,12 @@ async function verify() {
   assert.equal(fs.existsSync(path.join(profile, 'theme-packs', owner + '.kltheme')), true)
   const scenario = process.argv[5]
   if (scenario === '--official') {
-    const ids = ['official.classics', 'official.kevinhud', 'creators.signal-deck']
+    async function reloadWindow() {
+      const reloaded = require('node:events').once(win.webContents, 'did-finish-load')
+      win.reload()
+      await reloaded
+    }
+    const ids = Object.keys(require('../theme-sdk/bundled-packs.json'))
     const official = await d.run(() => Array.from(document.querySelectorAll('[data-extension-id]')).filter(card =>
       card.querySelector('small')?.textContent.startsWith('官方扩展')).map(
       card => ({id:card.dataset.extensionId, name:card.querySelector('h4')?.textContent, description:card.querySelector('p')?.textContent,
@@ -400,7 +411,7 @@ async function verify() {
     await advanced(d, '模块管理')
     await d.until(() => !!document.querySelector('[data-module-id="launch"]'))
     assert.equal(await d.run(() => document.body.innerText.includes('KEVIN HUD')), false)
-    await win.reload()
+    await reloadWindow()
     await advanced(d, '扩展管理')
     await d.until(() => document.querySelector('[data-extension-id="official.kevinhud"] [role=switch]')?.getAttribute('aria-checked') === 'false')
     await toggle(hud, true)
@@ -409,7 +420,7 @@ async function verify() {
     await appearance(d)
     await d.click('[role=combobox][aria-label="整体主题"]')
     const choices = await d.run(() => [...document.querySelectorAll('[role=option]')].map(el=>el.textContent.trim()))
-    assert.ok(choices.includes('霆骇列律') && choices.includes('星轨手记') && choices.includes('数据骇客'))
+    assert.ok(choices.includes('霆骇列律') && choices.includes('星轨手记') && choices.includes('数据骇客') && choices.includes('青岚'))
     assert.ok(choices.every(name => !name.includes('HUD')))
     await advanced(d, '扩展管理')
     await toggle('official.classics', false)
@@ -425,6 +436,29 @@ async function verify() {
     await d.button('应用外观')
     await d.choose('启动特效', '引力奇点')
     await d.until(() => window.api.listApps().then(apps => apps.some(app => app.launchWork === 'gravity')))
+    await appearance(d)
+    await d.choose('整体主题', '青岚')
+    await d.choose('主页山水', '薄雾')
+    const landscapeKey = 'official.qinglan/theme/landscape'
+    await d.until(key => window.api.themeRegistry().then(s => s.choice.params[key] === 'mist'), landscapeKey)
+    await reloadWindow()
+    const art = '.stage > [data-kl-css="areas/mist.css"] .surface'
+    await d.until(s => document.querySelector(s) && getComputedStyle(document.querySelector(s)).backgroundImage.includes('theme-asset'), art)
+    assert.equal(getChoice().params[landscapeKey], 'mist')
+    await advanced(d, '扩展管理')
+    await toggle('official.qinglan', false)
+    await nav(d, '主页')
+    await d.until(() => document.querySelector('.home') && !document.querySelector('.stage > [data-kl-css]'))
+    await advanced(d, '扩展管理')
+    await toggle('official.qinglan', true)
+    await nav(d, '主页')
+    await d.until(has, art)
+    await appearance(d)
+    await d.choose('主页山水', '留白')
+    await d.until(key => window.api.themeRegistry().then(s => s.choice.params[key] === 'clear'), landscapeKey)
+    await nav(d, '主页')
+    await d.until(() => document.querySelector('.home') && !document.querySelector('.stage > [data-kl-css]'))
+    record('qinglan', { persistedAfterReload:true, disabledAndRestored:true, clearHasNoArt:true })
     await appearance(d)
     await d.choose('整体主题', '数据骇客')
     const works = [await d.run(() => document.querySelector('[role=combobox][aria-label=点击与长按特效]').textContent)]

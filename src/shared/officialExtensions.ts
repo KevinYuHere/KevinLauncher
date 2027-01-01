@@ -3,6 +3,7 @@ import type { ThemePack, ThemeRegistrySnapshot } from './themePack'
 export const OFFICIAL_CLASSICS = 'official.classics'
 export const OFFICIAL_KEVIN_HUD = 'official.kevinhud'
 export const OFFICIAL_SIGNAL_DECK = 'creators.signal-deck'
+export const OFFICIAL_QINGLAN = 'official.qinglan'
 
 /**
  * Exact legacy IDs that are no longer distributed. They stay reserved so an

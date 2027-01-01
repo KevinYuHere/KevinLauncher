@@ -7,8 +7,16 @@ import NteHistoryNotes from './NteHistoryNotes'
 import PetitHistoryEntry from './PetitHistoryEntry'
 import Select from './Select'
 import Icon from './Icon'
+import ScrollText from './ScrollText'
 import Switch from './Switch'
 import InlineEdit from './InlineEdit'
+import Segmented from './Segmented'
+import DrawPlanner from './DrawPlanner'
+import DrawTickets from './DrawTickets'
+import { accountLabel, accountOptions, accountStats, checkDrawHealth } from '@shared/drawAccounts'
+import { drawRules } from '@shared/drawPlan'
+import './drawJournal.css'
+import './historyEntry.css'
 
 // Gacha history for the current app: a per-banner breakdown, rarity counts and
 // the raw record list. The three original games can fetch from their service;
@@ -154,7 +162,6 @@ function newGameView(addonId: string): NewGameView | null {
 function rankText(addonId: string, rank: number): string {
   if (addonId === 'arknights') return `${rank + 1}★`
   if (addonId === 'zzz') return rank >= 4 ? 'S' : rank === 3 ? 'A' : 'B'
-  if (newGameView(addonId)) return rank > 0 ? `${rank}★` : '—'
   return rank > 0 ? `${rank}★` : '—'
 }
 
@@ -217,7 +224,21 @@ export default function GachaView({
   const isMiHoYo = !newGame && !isArknights
   const [newGameBusy, setNewGameBusy] = useState(false)
   const locked = (): boolean => busy || updating || newGameBusy
-  const [stats, setStats] = useState<GachaStats | null>(null)
+  const [all, setStats] = useState<GachaStats | null>(null)
+  const [selected, choose] = useState('')
+  const [savedOnly, selectBudget] = useState('')
+  const [tab, setTab] = useState('history')
+  const accounts = all?.accounts ?? []
+  const active = accounts.find(a => a.key === selected) ?? accounts[0]
+  const stats = useMemo(() => all && active ? accountStats(all, active) : all, [all, active])
+  const warnings = active && stats ? checkDrawHealth(active, stats) : []
+  const account = active?.key ?? JSON.stringify([addonId, '', null])
+  const options = useMemo(() => accountOptions(addonId, all?.accounts ?? [], tab === 'plan' ? entry.drawPlans : undefined),
+    [all, addonId, tab, entry.drawPlans])
+  const budget = tab === 'plan' && savedOnly && !accounts.some(a => a.key === savedOnly) &&
+    options.some(a => a.value === savedOnly) ? savedOnly : active?.key ?? options[0]?.value ?? account
+  const planKey = entry.id + ':' + budget
+  const rules = drawRules(addonId)
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const [url, setUrl] = useState('')
@@ -339,9 +360,9 @@ export default function GachaView({
     }
   }, [entry.id, onToast])
 
-  const doExport = useCallback(async (): Promise<void> => {
+  const doExport = useCallback(async (every = false): Promise<void> => {
     try {
-      const result = await window.api.gachaExport(entry.id)
+      const result = await window.api.gachaExport(entry.id, every ? undefined : account)
       if (result) {
         onToast(result.format === 'uigf'
           ? `已导出为 UIGF v4.2 文件：${result.path}`
@@ -350,7 +371,7 @@ export default function GachaView({
     } catch (error) {
       onToast(failureText(error, '导出失败。请确认保存位置可写，或换一个位置后重试。'))
     }
-  }, [entry.id, onToast])
+  }, [entry.id, onToast, account])
 
   const doImport = useCallback(async (): Promise<void> => {
     setBusy(true)
@@ -372,14 +393,14 @@ export default function GachaView({
   }, [entry.id, newGame, onToast])
 
   const doClear = useCallback(async (): Promise<void> => {
-    if (!(await confirm('将删除该应用的全部抽卡记录，此操作无法撤销。确定清空吗？'))) return
+    if (!active || !(await confirm('只清空「' + accountLabel(active) + '」的抽卡记录和对应纪念票，其他账号不受影响。无法撤销，确定清空吗？'))) return
     try {
-      await window.api.gachaClear(entry.id)
+      await window.api.gachaClear(entry.id, account)
       onToast('抽卡记录已清空')
     } catch (error) {
       onToast(failureText(error, '清空失败。若有记录正在获取，请等待完成后再试。'))
     }
-  }, [entry.id, onToast])
+  }, [entry.id, onToast, account, active])
 
   const copyTemplate = useCallback(async (): Promise<void> => {
     if (!newGame) return
@@ -449,26 +470,60 @@ export default function GachaView({
     : '正在读取记录…')
 
   return (
-    <div className="page gacha-page">
+    <div className="page gacha-page draw-journal">
       <div className="page-header">
         <div>
-          <h1 className="page-title">{entry.name} · 抽卡记录</h1>
+          <h1 className="page-title"><span className="page-heading">抽卡记录</span><ScrollText className="page-context" text={entry.name} revealOnFocus /></h1>
           <p className="page-subtitle" role={error ? 'alert' : undefined}>
             {summaryText}
           </p>
         </div>
         <div className="page-actions">
-          <button className="btn ghost" onClick={onBack}>
-            返回主页
+          {isMiHoYo && !entry.archivedAt && <button className="btn primary" disabled={locked()} onClick={() => void scanAndUpdate()}>
+            {locked() ? '正在获取…' : '自动获取并更新'}
+          </button>}
+          <button className="btn ghost page-back" onClick={onBack}>
+            <Icon name="chevronLeft" size={16} />
+            {entry.archivedAt ? '返回档案馆' : '返回主页'}
           </button>
         </div>
       </div>
 
       <div className="page-body">
+        <div className="panel draw-toolbar">
+          <Segmented value={tab} onChange={setTab} options={[
+            { value: 'history', label: '记录' }, ...entry.archivedAt ? [] : [{ value: 'plan', label: '抽卡规划' }],
+            { value: 'tickets', label: '纪念票根' }, { value: 'manage', label: '同步与体检' + (warnings.length ? ' · ' + warnings.length : '') }
+          ]} />
+          {options.length > 0 && <div className="draw-account"><Select ariaLabel="选择抽卡账号" value={budget}
+            options={options} onChange={key => {
+              if (accounts.some(a => a.key === key)) {
+                choose(key)
+                setRankFilter(null)
+                selectBudget('')
+              } else selectBudget(key)
+            }} /></div>}
+        </div>
+        {tab === 'plan' && stats && <DrawPlanner key={planKey} entry={entry} account={budget}
+          pools={budget === account ? stats.pools : []} onToast={onToast} />}
+        {tab === 'tickets' && stats && <DrawTickets key={planKey} entry={entry} stats={stats} onToast={onToast} />}
+        <div className="draw-stack" hidden={tab !== 'manage' && !(tab === 'history' && stats && !stats.total)}>
+        {active && <div className="panel">
+          <div className="panel-head"><b>记录体检</b><span className="hint">{accountLabel(active)}</span></div>
+          <div className="panel-body draw-form">
+            <div className="draw-readout">
+              <span>记录范围 <b>{active.first.slice(0, 10)} 至 {active.last.slice(0, 10)}</b></span>
+              <span>最近同步 <b>{active.synced ? new Date(active.synced).toLocaleString() : '未记录'}</b></span>
+            </div>
+            {warnings.map(w => <div className="draw-note" key={w}>{w}</div>)}
+            {!warnings.length && <b>暂未发现需要处理的问题</b>}
+            <span className="hint">仅检查本地记录与同步时间，不能据此断定历史完整。账号由链接、登录或文件决定，筛选不会改写来源。</span>
+          </div>
+        </div>}
         <div className="panel">
           <div className="panel-head">
             <div className="panel-title">
-              {addonId === 'petitplanet'
+              {entry.archivedAt ? '档案只读 · 可导出记录' : addonId === 'petitplanet'
                 ? '手动录入星布谷地记录'
                 : addonId === 'endfield'
                   ? '获取官方寻访记录'
@@ -480,7 +535,7 @@ export default function GachaView({
             </div>
           </div>
           <div className="panel-body" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {isArknights ? (
+            {!entry.archivedAt && <>{isArknights ? (
               <button className="btn primary" disabled={locked()} onClick={() => void loginArknights()}>
                 {busy ? '获取中…' : '登录鹰角账号并获取抽卡记录'}
               </button>
@@ -511,6 +566,7 @@ export default function GachaView({
                     时间须为 YYYY-MM-DD HH:MM:SS；uid、星级可留空，本机会保留为空。
                   </p>
                   <textarea
+                    aria-label="手动抽卡记录"
                     value={manualText}
                     onChange={(event) => {
                       setManualText(event.target.value)
@@ -565,6 +621,7 @@ export default function GachaView({
               <>
                 <div className="gacha-url">
                   <InlineEdit
+                    ariaLabel="抽卡记录链接"
                     value={url}
                     placeholder="粘贴抽卡记录链接，或点「自动获取并更新」"
                     onCommit={(value) => {
@@ -579,9 +636,6 @@ export default function GachaView({
                     </span>
                   )}
                 </div>
-                <button className="btn" disabled={locked()} onClick={() => void scanAndUpdate()}>
-                  自动获取并更新
-                </button>
                 <button className="btn primary" disabled={locked()} onClick={() => void updateMiHoYo()}>
                   {busy ? '更新中…' : '更新记录'}
                 </button>
@@ -614,21 +668,24 @@ export default function GachaView({
                 : addonId === 'petitplanet'
                   ? '导入已有 JSON（可选）'
                   : '导入记录文件'}
-            </button>
+            </button></>}
             <button
               className="btn"
               disabled={locked()}
               title="导出为 UIGF 或 KevinLauncher 本机备份文件"
               onClick={() => void doExport()}
             >
-              导出记录
+              导出当前账号
             </button>
-            <button className="btn ghost" disabled={locked()} title="删除本应用的全部抽卡记录，无法撤销" onClick={() => void doClear()}>
-              清空记录
-            </button>
+            {accounts.length > 1 && <button className="btn" disabled={locked()} onClick={() => void doExport(true)}>导出所有账号</button>}
+            {!entry.archivedAt && <button className="btn danger" disabled={locked() || !active} title="删除所选账号的记录，无法撤销" onClick={() => void doClear()}>
+              清空当前账号
+            </button>}
           </div>
         </div>
 
+        </div>
+        {tab === 'history' && <>
         {stats && stats.total > 0 && (
           <div className="stat-grid">
             <div className="stat-card">
@@ -653,7 +710,7 @@ export default function GachaView({
                 <div className="stat-label">次高 {rankText(addonId, secondRank)}</div>
               </div>
             )}
-            {newGame && (
+            {stats.pools.length > 0 && (
               <div className="stat-card">
                 <div className="stat-value">{stats.pools.length}</div>
                 <div className="stat-label">独立卡池</div>
@@ -679,7 +736,7 @@ export default function GachaView({
         )}
 
         <div className="pools-bar">
-          <div className="panel-title">{newGame ? '各卡池（按来源记录分开）' : '各卡池（保底分别计算）'}</div>
+          <div className="panel-title"><span>各卡池</span><small>{newGame ? '按来源记录分开' : '保底分别计算'}</small></div>
           <div className="pool-controls">
             {newGame ? (
               <span className="hint">
@@ -692,6 +749,7 @@ export default function GachaView({
             ) : (
               <Switch
                 checked={showSecond}
+                disabled={!!entry.archivedAt}
                 label="在卡池中显示次高品级"
                 title="开启后在各卡池显示次高品级的保底进度与记录。顶部统计不受影响"
                 onChange={(value) => void window.api.setGachaShowSecond(entry.id, value)}
@@ -735,17 +793,35 @@ export default function GachaView({
         ) : (
           <div className="pools">
             {visiblePools.map((pool) => {
-              const category = pool.poolType ? (newGame?.poolLabels[pool.poolType] ?? pool.poolType) : ''
+              const category = pool.poolType && newGame ? (newGame.poolLabels[pool.poolType] ?? pool.poolType) : ''
+              const upper = rules.find(r => r.types.includes(pool.poolType ?? ''))?.hard
               return (
-                <div className="pool-col" key={pool.group}>
+                <div className="pool-col" key={pool.group} role="group" aria-label={pool.bannerName}>
                   <div className="pool-col-head">
                     <div className="pool-col-name">{pool.bannerName}</div>
                     <div className="pool-col-count">
                       {category ? `${category} · ` : ''}
-                      {pool.uid ? `UID ${pool.uid}` : '未记录 UID'} · {poolCountText(pool)}
+                      {poolCountText(pool)}
                     </div>
                   </div>
 
+                  {pool.lastTopName && pool.topRank > 0 && (
+                    <div className="draw-latest">
+                      <span className="hint">
+                        <Icon name="gacha" size={15} />
+                        最近 {rankText(addonId, pool.topRank)}
+                      </span>
+                      {pool.lastTopTime && <time className="hint">{pool.lastTopTime.slice(0, 10)}</time>}
+                      <b>{pool.lastTopName}</b>
+                    </div>
+                  )}
+                  {upper && pool.topPityKnown && (
+                    <div className="draw-gauge" role="meter" aria-label="本池已记录进度"
+                      aria-valuemin={0} aria-valuemax={upper} aria-valuenow={Math.min(upper, pool.topPity)}
+                      aria-valuetext={`已记录 ${pool.topPity} / ${upper} ${unitText(pool)}`}>
+                      <i style={{ width: Math.min(100, pool.topPity / upper * 100) + '%' }} />
+                    </div>
+                  )}
                   {newGame ? (
                     addonId === 'endfield' && pool.pityRule ? (
                       <div className="pool-pity">
@@ -769,7 +845,7 @@ export default function GachaView({
                             <span className="pp-val">与其他同类型池共享计数</span>
                           </div>
                         )}
-                        <div className="hint" style={{ fontSize: 11, lineHeight: 1.45 }}>
+                        <div className="hint">
                           {pool.pityRule}
                         </div>
                       </div>
@@ -798,7 +874,7 @@ export default function GachaView({
                       {showSecond && pool.secondRank != null && (
                         <div className="pool-pity-line">
                           <span className="pp-tier">
-                            次高 {rankText(addonId, pool.secondRank)}
+                            {rankText(addonId, pool.secondRank)}{(addonId === 'zzz' || isArknights) ? ' 及以上' : ' 保底进度'}
                           </span>
                           <span className="pp-val" title={pool.secondPityKnown ? undefined : pityHintTitle}>
                             {pool.secondPityKnown ? `已 ${pool.secondPity ?? 0} 抽未出` : pityHint}
@@ -808,6 +884,7 @@ export default function GachaView({
                     </div>
                   )}
 
+                  {pool.topIntervals && <ObservedGaps sample={pool.topIntervals} />}
                   <PoolRecords
                     key={`${showSecond}:${rankFilter ?? 'all'}`}
                     appId={entry.id}
@@ -823,9 +900,31 @@ export default function GachaView({
             })}
           </div>
         )}
+        </>}
       </div>
     </div>
   )
+}
+
+function ObservedGaps({ sample }: { sample: NonNullable<GachaPoolStat['topIntervals']> }) {
+  const tallest = Math.max(...sample.buckets)
+  return <details className="draw-sample">
+    <summary>
+      <span>出金间隔</span>
+      <span>平均 <b>{(sample.total / sample.count).toFixed(1)}</b> 抽</span>
+      <Icon name="chevronDown" size={16} />
+    </summary>
+    <div className="gap-bars" role="list" aria-label="按十抽分段的出金间隔分布">
+      {sample.buckets.map((count,i) => {
+        const span = i === 9 ? '91 抽及以上' : (10 * i + 1) + ' 至 ' + (10 * i + 10) + ' 抽'
+        return <div key={i} className={count ? undefined : 'zero'} role="listitem" title={span + ' · ' + count + ' 次'} aria-label={span + '，' + count + ' 次'}>
+          <span>{count || ''}</span><i style={{height: count ? Math.max(2, count / tallest * 46) : 1}} />
+          <small>{i === 9 ? '91+' : 10 * i + 10}</small>
+        </div>
+      })}
+    </div>
+    <div className="hint">按每 10 抽分组，末组为 91 抽及以上。仅统计两次出金之间可排序、品级明确的 {sample.count} 段本地记录。缺失记录会缩短间隔。</div>
+  </details>
 }
 
 function PoolRecords({
@@ -861,50 +960,55 @@ function PoolRecords({
   }, [appId, showSecond, offset, rank, revision, pool.group])
 
   return (
-    <div className="pool-records">
-      {error && <div className="pool-empty" role="alert">{error}</div>}
-      {page?.records.map((record) => (
-        <div className="pool-row" key={record.id}>
-          <span className={`rank ${record.rankType > 0 ? rankClass(record.rankType, pool.topRank) : ''}`}>
-            {rankText(game, record.rankType)}
-          </span>
-          <span className="pool-row-name">{record.itemName || record.itemId}</span>
-          <span className="pool-row-pity">
-            {newGame && !(game === 'endfield' && pool.pityRule)
-              ? `${record.time}${record.count && record.count > 1 ? ` ×${record.count}` : ''}`
-              : newGame && game === 'endfield' && pool.pityRule
-                ? (
-                    <>
-                      {record.time}
-                      {record.pityAtPull !== undefined && (
-                        <span
-                          title={record.pityBasis === 'official'
-                            ? '官方规则下，与上一次同品级出货之间的证据支持间隔'
-                            : '只按已记录范围计算的观测间隔，不是官方保底'}
-                        >
-                          {' · '}
-                          {record.pityBasis === 'observed' ? '已记录 ' : ''}
-                          {record.pityAtPull} {unitText(pool)}
-                        </span>
-                      )}
-                    </>
-                  )
-                : (record.pityAtPull ?? '—')}
-          </span>
-        </div>
-      ))}
-      {page?.matched === 0 && <div className="pool-empty">没有符合当前品级的记录</div>}
+    <>
+      <div className="pool-records" key={page?.offset} aria-label={pool.bannerName + '记录'} role="group">
+        {error && <div className="pool-empty" role="alert">{error}</div>}
+        {page?.records.map((record) => (
+          <div className="pool-row" key={record.id}>
+            <span className={`rank ${record.rankType > 0 ? rankClass(record.rankType, pool.topRank) : ''}`}>
+              {rankText(game, record.rankType)}
+            </span>
+            <span className="pool-row-name" title={record.itemName + ' · ' + record.time}>{record.itemName || record.itemId}
+              {!newGame && <small>{record.time.slice(0, 10)}</small>}
+            </span>
+            <span className="pool-row-pity" title={newGame ? undefined : '本地记录中距上一次同品级的间隔，首条从现存记录起算'}>
+              {newGame && !(game === 'endfield' && pool.pityRule)
+                ? `${record.time}${record.count && record.count > 1 ? ` ×${record.count}` : ''}`
+                : newGame && game === 'endfield' && pool.pityRule
+                  ? (
+                      <>
+                        {record.time}
+                        {record.pityAtPull !== undefined && (
+                          <span
+                            title={record.pityBasis === 'official'
+                              ? '官方规则下，与上一次同品级出货之间的证据支持间隔'
+                              : '只按已记录范围计算的观测间隔，不是官方保底'}
+                          >
+                            {' · '}
+                            {record.pityBasis === 'observed' ? '已记录 ' : ''}
+                            {record.pityAtPull} {unitText(pool)}
+                          </span>
+                        )}
+                      </>
+                    )
+                  : (record.pityAtPull ? record.pityAtPull + ' 抽' : '—')}
+            </span>
+          </div>
+        ))}
+        {page?.matched === 0 && <div className="pool-empty">没有符合当前品级的记录</div>}
+      </div>
       {page && page.matched > page.limit && (
-        <div className="pool-col-head">
+        <div className="pool-pages">
           <button className="btn sm ghost" disabled={page.offset === 0 || offset !== page.offset} onClick={() => setOffset(page.offset - page.limit)}>
+            <Icon name="chevronLeft" size={14} />
             上一页
           </button>
-          <span className="pool-col-count">{page.offset + 1}–{page.offset + page.records.length} / {page.matched}</span>
+          <span className="pool-col-count" aria-live="polite">{page.offset + 1}–{page.offset + page.records.length} / {page.matched}</span>
           <button className="btn sm ghost" disabled={page.offset + page.limit >= page.matched || offset !== page.offset} onClick={() => setOffset(page.offset + page.limit)}>
-            下一页
+            下一页 <Icon name="chevronRight" size={14} />
           </button>
         </div>
       )}
-    </div>
+    </>
   )
 }

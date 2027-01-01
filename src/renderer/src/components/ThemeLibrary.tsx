@@ -5,6 +5,7 @@ import { boundThemeValues } from '@shared/themeParameters'
 import { useThemeLibrary } from '../theme/packRuntime'
 import { visualBudget } from '../theme/shaderSurface'
 import Collapse from './Collapse'
+import Icon from './Icon'
 import Row from './KevinHudRow'
 import Switch from './Switch'
 import { confirm } from './confirm'
@@ -61,10 +62,16 @@ export default function ThemeLibrary() {
           const preview=typeof selectedCover==='string' ? selectedCover : pack.manifest.preview
           const enabled = !choice.disabled.includes(id)
           const official = isOfficialPack(pack)
-          return <article className="settings" key={id} data-extension-id={id} aria-label={name}>
-            {preview && <img alt="" loading="lazy" src={themeAsset(id, preview, pack.assetRevision)} />}
-            <h4>{name}</h4>
-            <small>{official ? '官方扩展' : author} · {version}</small>
+          const cover = preview && themeAsset(id, preview, pack.assetRevision)
+          return <article className="settings" key={id} data-extension-id={id} data-disabled={!enabled || undefined} aria-label={name}>
+            <div className="extension-cover" aria-hidden="true">
+              {cover && <img key={cover} alt="" loading="lazy" src={cover} onError={e => { e.currentTarget.hidden = true }}/>}
+              <Icon name="modules" size={36}/>
+            </div>
+            <div className="extension-heading">
+              <h4>{name}</h4>
+              <small>{official ? '官方扩展' : author} · {version}</small>
+            </div>
             {description && <p>{description}</p>}
             <div className="media-row">
               <Switch title={'启用' + name} label={enabled ? '已启用' : '已停用'} checked={enabled} disabled={pending}

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useRef, useState, type ChangeEvent, type ReactElement, type ReactNode } from 'react'
+import { useDraftInput } from './useDraftInput'
 
 export interface KevinHudRowProps {
   name: string
@@ -7,7 +8,7 @@ export interface KevinHudRowProps {
   children?: ReactNode
 }
 
-/** Shared setting row for every KEVIN HUD section, including the copy panel. */
+/** Shared label, description and action layout for settings, launch methods and HUD. */
 export default function KevinHudRow({ name, desc, action, children }: KevinHudRowProps): ReactElement {
   return (
     <div className="settings-row">
@@ -24,6 +25,26 @@ export default function KevinHudRow({ name, desc, action, children }: KevinHudRo
 export function clampHudNumber(value: number, min: number, max: number, fallback = min): number {
   if (!Number.isFinite(value)) return fallback
   return Math.min(max, Math.max(min, value))
+}
+
+/** Shared by the HUD layout controls and the gradient stop editor. An
+ * untouched rounded value must never replace its full-precision source. */
+export function useHudNumberDraft(
+  value: number, min: number, max: number, onChange: (value: number) => void,
+  format: (value: number) => string = String
+) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const { field } = useDraftInput(action => {
+    setDraft(null)
+    if (action === 'cancel' || !draft?.trim()) return
+    const next = clampHudNumber(Number(draft.replace(',', '.')), min, max, value)
+    if (next !== value) onChange(next)
+  })
+  return {
+    ...field,
+    value: draft ?? format(value),
+    onChange: (event: ChangeEvent<HTMLInputElement>) => setDraft(event.target.value)
+  }
 }
 
 export function NumericField({
@@ -47,21 +68,7 @@ export function NumericField({
   ariaLabel?: string
   onChange: (value: number) => void
 }): ReactElement {
-  const dirty = useRef(false)
-  const [text, setText] = useState(String(value))
-  const [editing, setEditing] = useState(false)
-
-  useEffect(() => {
-    if (!editing || !dirty.current) setText(String(value))
-  }, [value, editing])
-
-  const commit = (): void => {
-    const parsed = text.trim() ? Number(text.replace(',', '.')) : NaN
-    const next = clampHudNumber(parsed, min, max, value)
-    setText(String(next))
-    if (next !== value) onChange(next)
-  }
-
+  const field = useHudNumberDraft(value, min, max, onChange)
   return (
     <label className="kh-num">
       <span className="kh-num-label">{label}</span>
@@ -69,31 +76,12 @@ export function NumericField({
         <input
           className="input kh-num-input"
           type="number"
-          value={text}
+          {...field}
           min={min}
           max={max}
           step={step}
           disabled={disabled}
           aria-label={ariaLabel ?? label}
-          onFocus={() => setEditing(true)}
-          onChange={(event) => {
-            dirty.current = true
-            setText(event.target.value)
-          }}
-          onBlur={() => {
-            setEditing(false)
-            if (dirty.current) commit()
-            dirty.current = false
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.currentTarget.blur()
-            } else if (event.key === 'Escape') {
-              dirty.current = false
-              setText(String(value))
-              event.currentTarget.blur()
-            }
-          }}
         />
         {unit && <span className="kh-num-unit">{unit}</span>}
       </span>
@@ -152,6 +140,7 @@ export function RangeRow({
             max={max}
             step={step}
             value={draft ?? value}
+            aria-valuetext={display(draft ?? value)}
             disabled={disabled}
             aria-label={name}
             onChange={(event) => {

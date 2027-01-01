@@ -14,7 +14,7 @@ import { maintainHoYoCache, touchHoYoCache, MANIFEST_BUDGET, METADATA_BUDGET } f
 
 // Scighost/Starward@747ed10: AppConfig.ServiceProvider, RpcRunner,
 // GameInstall.Service.HttpService / DownloadService, and HoYoPlayService.
-type HoYoContext = { directory: string; role: 'desktop' | 'runner'; installedVersion: string }
+type HoYoContext = { directory: string; role: 'desktop' | 'runner'; installedVersion: string; received: number }
 const context = new AsyncLocalStorage<HoYoContext>()
 const HTTP_TIMEOUT = 100_000
 const BODY_IDLE_TIMEOUT = 100_000
@@ -28,7 +28,12 @@ export const HOYO_CN_LAUNCHER_ID = 'jGHBHlcOq1'
 export function withHoYoNetwork<T>(
   userData: string, role: HoYoContext['role'], operation: () => Promise<T>, installedVersion = ''
 ): Promise<T> {
-  return context.run({ directory: join(userData, 'hoyo-cache'), role, installedVersion }, operation)
+  return context.run({ directory: join(userData, 'hoyo-cache'), role, installedVersion, received: 0 }, operation)
+}
+
+/** Wire bytes only. Verified local files and resumed prefixes never increase speed. */
+export function receivedHoYoBytes(): number {
+  return context.getStore()?.received ?? 0
 }
 
 export class HoYoHttpError extends Error {
@@ -147,6 +152,7 @@ async function* responseChunks(response: Response, signal?: AbortSignal, idle = 
 ): AsyncGenerator<Uint8Array> {
   const reader = response.body?.getReader()
   if (!reader) return
+  const scope = context.getStore()
   try {
     for (;;) {
       signal?.throwIfAborted()
@@ -159,6 +165,7 @@ async function* responseChunks(response: Response, signal?: AbortSignal, idle = 
       for (let start = 0; start < value.length; start += DOWNLOAD_BUFFER_SIZE) {
         const chunk = value.subarray(start, start + DOWNLOAD_BUFFER_SIZE)
         await throttle(chunk.length, signal)
+        if (scope) scope.received += chunk.length
         yield chunk
       }
     }

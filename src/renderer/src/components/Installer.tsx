@@ -4,8 +4,15 @@ import { programDataOverlap } from '@shared/paths'
 import { failureText, formatBytes } from '../format'
 import { trialBuild } from '@shared/buildIdentity'
 import { isNewerVersion } from '@shared/version'
+import Icon from './Icon'
+import '../assets/setup.css'
 
 type Step = 'location' | 'confirm' | 'progress' | 'done'
+const steps = [
+  { id: 'location', label: '选择位置' },
+  { id: 'confirm', label: '确认' },
+  { id: 'progress', label: '安装' }
+] as const
 
 /**
  * Self-drawn installer (the app running in "install mode": the portable
@@ -82,13 +89,7 @@ export default function Installer(): ReactElement | null {
         ? 100
         : 0
 
-  const steps: { id: Step; label: string }[] = [
-    { id: 'location', label: '选择位置' },
-    { id: 'confirm', label: '确认' },
-    { id: 'progress', label: '安装' }
-  ]
-
-  /** The data directory must not be the program directory (or inside it). */
+  const activeIndex = step === 'done' ? steps.length : steps.findIndex(entry => entry.id === step)
   const overlap = !!dir && !!dataDir && programDataOverlap(dir, dataDir)
   const insufficient = free !== null && info !== null && free < info.payloadSize
 
@@ -109,6 +110,18 @@ export default function Installer(): ReactElement | null {
                 : '正在读取安装信息…'}
           </div>
         </div>
+        <ol className="setup-steps" aria-label="安装步骤">
+          {steps.map((entry, index) => (
+            <li
+              key={entry.id}
+              className={`setup-step${index < activeIndex ? ' done' : ''}`}
+              aria-current={entry.id === step ? 'step' : undefined}
+            >
+              <span>{index < activeIndex ? <Icon name="check" size={15} /> : index + 1}</span>
+              {entry.label}
+            </li>
+          ))}
+        </ol>
         <button
           className="setup-close"
           title={
@@ -128,38 +141,26 @@ export default function Installer(): ReactElement | null {
           disabled={step === 'progress'}
           onClick={() => window.api.windowClose()}
         >
-          ✕
+          <Icon name="close" size={16} />
         </button>
       </header>
 
-      <main className="setup-main">
-        <div className="setup-steps">
-          {steps.map((entry, index) => (
-            <div
-              key={entry.id}
-              className={`setup-step${
-                step === entry.id ? ' active' : index < steps.findIndex((s) => s.id === step) ? ' done' : ''
-              }`}
-            >
-              <span>{index + 1}</span>
-              {entry.label}
-            </div>
-          ))}
-        </div>
-
+      <main className="setup-main" key={step}>
+        {error && <div className="setup-warn setup-warn-block" role="alert">{error}</div>}
         {step === 'location' && (
           <section className="setup-panel">
             <h1 className="setup-title-lg">选择安装位置</h1>
             <p className="setup-sub">
               {trialBuild
                 ? '本地试用版会安装到独立目录，不会影响正式版。'
-                : '将安装到下面的目录，并创建开始菜单与桌面快捷方式。'}
+                : '安装后会在桌面和开始菜单中创建快捷方式。'}
             </p>
 
             <div className="setup-field">
-              <label className="setup-field-label">安装位置</label>
+              <label className="setup-field-label" htmlFor="setup-program">安装位置</label>
               <div className="setup-path">
                 <input
+                  id="setup-program"
                   value={dir}
                   spellCheck={false}
                   readOnly={trialBuild}
@@ -172,15 +173,16 @@ export default function Installer(): ReactElement | null {
                   aria-label="浏览安装位置"
                   onClick={() => void browse()}
                 >
-                  浏览…
+                  <Icon name="folder" size={17} />浏览…
                 </button>
               </div>
             </div>
 
             <div className="setup-field">
-              <label className="setup-field-label">用户数据目录</label>
+              <label className="setup-field-label" htmlFor="setup-data">用户数据目录</label>
               <div className="setup-path">
                 <input
+                  id="setup-data"
                   value={dataDir}
                   spellCheck={false}
                   readOnly={trialBuild}
@@ -193,14 +195,14 @@ export default function Installer(): ReactElement | null {
                   aria-label="浏览用户数据目录"
                   onClick={() => void browseDataDir()}
                 >
-                  浏览…
+                  <Icon name="folder" size={17} />浏览…
                 </button>
               </div>
             </div>
             <p className="setup-note">
               {trialBuild
                 ? '本地试用版使用隔离的安装位置和数据目录，不能修改。'
-                : '用户数据目录保存应用列表、使用时长、抽卡记录、图标与壁纸。建议放在安装目录之外。重装时选择同一目录即可继续使用。'}
+                : '这里保存应用列表、使用时长、抽卡记录、图标和壁纸。重装时选择同一目录，就能继续使用。'}
             </p>
 
             {target?.isInstalled && (
@@ -221,19 +223,6 @@ export default function Installer(): ReactElement | null {
                 检测到正在运行的 KevinLauncher：{info.running[0]}。安装前会自动关闭它。
               </div>
             ) : null}
-
-            {overlap && (
-              <div className="setup-warn">
-                用户数据目录不能与安装目录相同，也不能互相包含——请修改其中一个目录。
-              </div>
-            )}
-
-            <div className="setup-meta">
-              <span>
-                {info ? `安装文件约 ${formatBytes(info.payloadSize)}` : '正在计算安装大小…'}
-              </span>
-              <span>{free === null ? '可用空间未知' : `可用空间 ${formatBytes(free)}`}</span>
-            </div>
             {insufficient && info && (
               <div className="setup-warn">
                 可用空间不足：安装文件约需 {formatBytes(info.payloadSize)}，请更换安装位置或清理磁盘后再继续。
@@ -245,11 +234,15 @@ export default function Installer(): ReactElement | null {
         {step === 'confirm' && (
           <section className="setup-panel">
             <h1 className="setup-title-lg">确认安装</h1>
-            <p className="setup-sub">确认后会自动完成以下操作，无需其他选择。</p>
+            <p className="setup-sub">请核对目录和以下设置。</p>
             <ul className="setup-list">
-              <li>
+              <li className="setup-list-path">
                 <span>安装到</span>
                 <em>{dir}</em>
+              </li>
+              <li className="setup-list-path">
+                <span>用户数据</span>
+                <em>{dataDir || info?.dataDir}</em>
               </li>
               {!trialBuild && <>
                 <li>
@@ -269,14 +262,10 @@ export default function Installer(): ReactElement | null {
                   <em>默认开启</em>
                 </li>
               </>}
-              <li>
-                <span>用户数据</span>
-                <em>{dataDir || info?.dataDir}</em>
-              </li>
             </ul>
             {!trialBuild && (
               <p className="setup-note">
-                开机自启会以计划任务在 Windows 登录后启动启动器，可随时在启动器设置中关闭。
+                Windows 登录后会通过计划任务自动启动 KevinLauncher，你可以随时在启动器设置中关闭。
               </p>
             )}
           </section>
@@ -284,39 +273,48 @@ export default function Installer(): ReactElement | null {
 
         {step === 'progress' && (
           <section className="setup-panel">
-            <h1 className="setup-title-lg">
-              {progress?.phase === 'shortcuts' ? '正在创建快捷方式' : '正在安装'}
-            </h1>
+            <div className="setup-progress-head">
+              <h1 className="setup-title-lg">
+                {progress?.phase === 'shortcuts' ? '正在创建快捷方式' : '正在安装'}
+              </h1>
+              <strong className="setup-progress-value">{Math.round(percent)}%</strong>
+            </div>
             <div className="setup-bar" role="progressbar" aria-label="安装进度"
               aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
               <span style={{ width: `${percent}%` }} />
             </div>
             <div className="setup-meta">
-              <span className="setup-current">{progress?.current ?? ''}</span>
-              <span>
-                {progress && progress.total > 0
-                  ? `${formatBytes(progress.done)} / ${formatBytes(progress.total)}`
-                  : `${Math.round(percent)}%`}
-              </span>
+              <span className="setup-current" title={progress?.current}>{progress?.current ?? '正在准备安装文件…'}</span>
+              {progress && progress.total > 0 && (
+                <span>{formatBytes(progress.done)} / {formatBytes(progress.total)}</span>
+              )}
             </div>
           </section>
         )}
 
         {step === 'done' && (
           <section className="setup-panel">
-            <h1 className="setup-title-lg">安装完成</h1>
+            <h1 className="setup-title-lg" role="status">安装完成</h1>
             <p className="setup-sub">
               KevinLauncher {info?.version} 已安装到 <b>{dir}</b>。
             </p>
           </section>
         )}
-
-        {error && <div className="setup-warn setup-warn-block" role="alert">{error}</div>}
       </main>
 
       <footer className="setup-actions">
         {step === 'location' && (
           <>
+            {overlap ? (
+              <div className="setup-warn" role="alert">
+                用户数据目录不能与安装目录相同，也不能互相包含。请修改其中一个目录。
+              </div>
+            ) : (
+              <div className="setup-meta">
+                <span>{info ? `安装文件约 ${formatBytes(info.payloadSize)}` : '正在计算安装大小…'}</span>
+                <span>{free === null ? '可用空间未知' : `可用空间 ${formatBytes(free)}`}</span>
+              </div>
+            )}
             <button className="btn" onClick={() => window.api.windowClose()}>
               取消
             </button>
@@ -325,14 +323,14 @@ export default function Installer(): ReactElement | null {
               disabled={!dir || overlap}
               onClick={() => setStep('confirm')}
             >
-              下一步
+              下一步<Icon name="chevronRight" size={15} />
             </button>
           </>
         )}
         {step === 'confirm' && (
           <>
             <button className="btn" onClick={() => setStep('location')}>
-              返回
+              <Icon name="chevronLeft" size={15} />返回
             </button>
             <button className="btn primary" onClick={() => void start()}>
               开始安装
@@ -350,7 +348,7 @@ export default function Installer(): ReactElement | null {
               关闭
             </button>
             <button className="btn primary" onClick={() => void window.api.installerLaunch(dir)}>
-              立即启动
+              <Icon name="play" size={15} />立即启动
             </button>
           </>
         )}

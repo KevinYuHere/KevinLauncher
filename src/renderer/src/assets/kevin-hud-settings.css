@@ -2,15 +2,18 @@
    active glass tokens so they track brightness / material / special themes. */
 .kh-card {
   position: relative;
+  container: hud-settings / inline-size;
+  --hud-indent: calc(var(--panel-inset) + 12px);
+  --hud-number-width: max(94px, 6.75em);
 }
 
 .kh-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 16px 18px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  gap: 12px;
+  padding: 12px var(--panel-inset);
+  border-bottom: 1px solid var(--line);
   background-image: linear-gradient(100deg, var(--brand-dim), transparent 58%);
 }
 
@@ -22,7 +25,7 @@
   display: flex;
   align-items: center;
   flex: 1 1 auto;
-  gap: 13px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -118,7 +121,7 @@
   margin-top: 3px;
   overflow: hidden;
   color: var(--fg-3);
-  font-size: 11.5px;
+  font-size: var(--type-caption);
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -152,7 +155,7 @@
     ),
     var(--field-bg);
   color: var(--fg);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.06em;
   line-height: 1.3;
@@ -184,21 +187,21 @@
 
 .kh-head-actions {
   flex: none;
-  gap: 14px;
+  gap: 12px;
 }
 
 .kh-notice {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  margin: 10px 18px 2px 22px;
+  margin: 10px var(--panel-inset) 2px var(--hud-indent);
   padding: 8px 10px 9px 12px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--brand);
   border-radius: 0 8px 8px 0;
   background: var(--field-bg);
   color: var(--fg-3);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.55;
 }
 
@@ -216,7 +219,7 @@
 }
 
 .kh-form .collapse-head > .settings-row {
-  padding-left: 22px;
+  padding-left: var(--hud-indent);
 }
 
 .kh-form .collapse.open > .collapse-head > .settings-row {
@@ -224,7 +227,7 @@
 }
 
 .kh-form .settings-color-panel {
-  padding-left: 22px;
+  padding-left: var(--hud-indent);
 }
 
 .kh-form .select-box {
@@ -240,13 +243,13 @@
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 7px 12px;
-  margin: 0 18px 8px 22px;
+  margin: 0 var(--panel-inset) 8px var(--hud-indent);
   padding: 8px 10px;
   border-left: 2px solid var(--line-strong);
   border-radius: 0 7px 7px 0;
   background: color-mix(in srgb, var(--field-bg) 72%, transparent);
   color: var(--fg-3);
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.55;
 }
 
@@ -268,7 +271,7 @@
 /* The standalone gradient editor sits in the same inset track as the other
    background controls; its own file keeps the compact preview/stop layout. */
 .kh-gradient-field {
-  padding: 2px 18px 10px 22px;
+  padding: 2px var(--panel-inset) 10px var(--hud-indent);
 }
 
 .kh-gradient-field .khg-editor {
@@ -281,7 +284,7 @@
 .kh-pair {
   display: flex;
   align-items: flex-end;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -294,9 +297,9 @@
 .kh-num-label {
   padding-left: 2px;
   color: var(--fg-3);
-  font-size: 10px;
+  font-size: var(--type-caption);
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.025em;
 }
 
 .kh-num-box {
@@ -306,9 +309,9 @@
 }
 
 .kh-form .kh-num .kh-num-input {
-  width: 92px;
-  height: 32px;
-  padding-right: 28px;
+  width: var(--hud-number-width);
+  height: var(--control-height);
+  padding: 0 26px 0 8px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -317,7 +320,7 @@
   position: absolute;
   right: 9px;
   color: var(--fg-3);
-  font-size: 11px;
+  font-size: var(--type-caption);
   pointer-events: none;
 }
 
@@ -335,9 +338,9 @@
 }
 
 .kh-metrics-note {
-  padding: 0 18px 10px 22px;
+  padding: 0 var(--panel-inset) 10px var(--hud-indent);
   color: var(--fg-3);
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.55;
 }
 
@@ -345,7 +348,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding: 2px 18px 4px 22px;
+  padding: 2px var(--panel-inset) 4px var(--hud-indent);
 }
 
 .kh-metric-row {
@@ -366,19 +369,22 @@
 
 .kh-metric-name {
   color: var(--fg);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.45;
   font-weight: 600;
 }
 
 .kh-metric-desc {
   color: var(--fg-3);
-  font-size: 11px;
+  margin-top: 2px;
+  font-size: var(--type-caption);
+  line-height: 1.5;
 }
 
 /* ---- sizing / per-item style drawers ----------------------------------- */
 
 .kh-style-default {
-  padding: 0 18px 10px 22px;
+  padding: 0 var(--panel-inset) 10px var(--hud-indent);
 }
 
 .kh-style-default-head {
@@ -443,10 +449,10 @@
   align-items: center;
   flex: none;
   gap: 4px;
-  height: 28px;
+  height: 32px;
   padding: 0 8px;
   color: var(--fg-3);
-  font-size: 11px;
+  font-size: var(--type-caption);
   white-space: nowrap;
 }
 
@@ -461,13 +467,13 @@
 .kh-style-badge {
   display: inline-flex;
   align-items: center;
-  height: 16px;
+  height: 20px;
   margin-left: 6px;
   padding: 0 5px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--fg-3);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
   vertical-align: 1px;
@@ -476,7 +482,7 @@
 .kh-style-badge.custom {
   border-color: color-mix(in srgb, var(--brand) 48%, var(--line));
   background: var(--brand-dim);
-  color: var(--brand);
+  color: var(--readable-color, var(--fg));
 }
 
 .kh-drawer-title {
@@ -486,13 +492,13 @@
   gap: 3px 10px;
   padding: 0 0 7px;
   color: var(--fg-2);
-  font-size: 11.5px;
+  font-size: var(--type-label);
   font-weight: 650;
 }
 
 .kh-drawer-title span {
   color: var(--fg-3);
-  font-size: 10.5px;
+  font-size: var(--type-caption);
   font-weight: 500;
 }
 
@@ -529,7 +535,7 @@
   gap: 5px 10px;
   min-width: 0;
   color: var(--fg-3);
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.55;
 }
 
@@ -543,7 +549,7 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--field-bg) 68%, transparent);
   color: var(--fg-3);
-  font-size: 10.5px;
+  font-size: var(--type-caption);
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
@@ -564,7 +570,7 @@
 .kh-style-field-label {
   flex: 0 0 82px;
   color: var(--fg-2);
-  font-size: 11.5px;
+  font-size: var(--type-label);
   font-weight: 600;
 }
 
@@ -599,7 +605,7 @@
 
 .kh-style-color-readout {
   color: var(--fg-3);
-  font-size: 10.5px;
+  font-size: var(--type-caption);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -612,7 +618,7 @@
 }
 
 .kh-style-color-actions .switch {
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 
 .kh-style-color-actions .btn {
@@ -640,14 +646,10 @@
   padding: 2px 0 4px;
 }
 
-.kh-metric-style-gap .kh-num .kh-num-input {
-  width: 92px;
-}
-
 .kh-style-inherit-note {
   padding-bottom: 6px;
   color: var(--fg-3);
-  font-size: 10.5px;
+  font-size: var(--type-caption);
 }
 
 .kh-style-inherit-note + .btn {
@@ -667,7 +669,7 @@
 
 .kh-style-drawer .kh-num .kh-num-input {
   width: 100%;
-  min-width: 72px;
+  min-width: var(--hud-number-width);
 }
 
 .kh-style-toggles {
@@ -677,7 +679,7 @@
   gap: 7px 18px;
   padding-left: 94px;
   color: var(--fg-2);
-  font-size: 11.5px;
+  font-size: var(--type-label);
 }
 
 .kh-style-foot {
@@ -688,7 +690,7 @@
   padding-top: 8px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   color: var(--fg-3);
-  font-size: 10.5px;
+  font-size: var(--type-caption);
   line-height: 1.5;
 }
 
@@ -702,22 +704,21 @@
   margin-left: auto;
 }
 
-.kh-style-foot .btn:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
 .kh-metric-available {
   display: flex;
   flex-wrap: wrap;
   gap: 9px 18px;
-  padding: 0 18px 14px 22px;
+  padding: 0 var(--panel-inset) 14px var(--hud-indent);
 }
 
 /* ---- copy settings from another app ------------------------------------ */
 
 .kh-copy {
-  padding: 4px 18px 14px 22px;
+  padding: 8px var(--panel-inset) 12px;
+}
+
+.kh-form > .kh-copy {
+  padding-left: var(--hud-indent);
 }
 
 .kh-copy .collapse-head {
@@ -734,10 +735,10 @@
   flex-wrap: wrap;
   gap: 8px 12px;
   min-width: 0;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
   border-radius: 9px;
-  background: var(--field-bg);
+  background: color-mix(in srgb, var(--field-bg) 65%, transparent);
 }
 
 .kh-copy .collapse.open > .collapse-head .kh-copy-head {
@@ -748,6 +749,7 @@
 .kh-copy-main {
   flex: 1 1 230px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .kh-copy-head .btn {
@@ -756,8 +758,8 @@
 }
 
 .kh-copy-body {
-  margin: 0 9px 8px;
-  padding: 9px 10px;
+  margin: 0 0 8px;
+  padding: 10px 14px 12px;
   border: 1px solid var(--line);
   border-top: 0;
   border-radius: 0 0 9px 9px;
@@ -774,7 +776,7 @@
   flex-wrap: wrap;
   gap: 8px 10px;
   color: var(--fg-3);
-  font-size: 11.5px;
+  font-size: var(--type-caption);
   line-height: 1.5;
 }
 
@@ -799,7 +801,7 @@
   flex: 1 1 220px;
   min-width: 0;
   color: var(--fg-3);
-  font-size: 10.5px;
+  font-size: var(--type-caption);
   line-height: 1.45;
 }
 
@@ -822,8 +824,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 9px;
-  padding: 12px 18px 15px 22px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 12px var(--panel-inset) 16px var(--hud-indent);
+  border-top: 1px solid var(--line);
 }
 
 .kh-footer .kh-status {
@@ -835,7 +837,7 @@
 .kh-status {
   min-height: 16px;
   color: var(--fg-3);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.45;
 }
 
@@ -867,7 +869,7 @@
 .kh-section-label {
   padding: 0 4px;
   color: var(--chrome-fg-3);
-  font-size: 12px;
+  font-size: var(--type-caption);
   font-weight: 600;
   letter-spacing: 0.08em;
 }
@@ -915,26 +917,41 @@
   border-radius: 0 !important;
 }
 
-@media (max-width: 760px) {
+/* The host column can shrink independently of the launcher window. */
+@container hud-settings (width < 540px) {
   .kh-head {
-    align-items: flex-start;
-    flex-wrap: wrap;
+    gap: 10px;
   }
 
-  .kh-head-main {
-    flex-basis: 100%;
-  }
-
-  .kh-head-right {
-    width: 100%;
-    justify-content: flex-end;
+  .kh-head-actions {
+    gap: 8px;
   }
 
   .kh-mark {
-    width: 48px;
-    height: 28px;
+    display: none;
   }
 
+  .kh-wordmark {
+    font-size: var(--type-body);
+    letter-spacing: 0.025em;
+  }
+
+  .kh-head-title {
+    gap: 6px;
+  }
+
+  .kh-fresh {
+    padding: 2px 7px;
+  }
+}
+
+@container hud-settings (width < 352px) {
+  .kh-fresh {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
   .kh-form .settings-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
@@ -963,10 +980,6 @@
     grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
   }
 
-  .kh-copy {
-    padding-inline: 18px;
-  }
-
   .kh-copy-head .btn,
   .kh-copy-actions .btn {
     margin-left: 0;
@@ -974,18 +987,6 @@
 
   .kh-style-foot .btn {
     margin-left: 0;
-  }
-
-  .kh-size-note {
-    margin-left: 18px;
-  }
-
-  .kh-gradient-field {
-    padding-left: 18px;
-  }
-
-  .kh-style-default {
-    padding-left: 18px;
   }
 }
 
@@ -1010,14 +1011,6 @@
   .kh-style-drawer {
     margin-inline: 6px;
     padding: 9px;
-  }
-
-  .kh-head-right {
-    flex-wrap: wrap;
-  }
-
-  .kh-copy {
-    padding-inline: 12px;
   }
 
   .kh-style-color-main {

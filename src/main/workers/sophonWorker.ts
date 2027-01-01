@@ -2,7 +2,7 @@ import { parentPort } from 'worker_threads'
 import { join } from 'path'
 import { HardLinkService } from '../services/hardLinkService'
 import { WindowsFileIdentity } from '../services/windowsFileIdentity'
-import { withHoYoNetwork } from '../update/hoyoNetwork'
+import { receivedHoYoBytes, withHoYoNetwork } from '../update/hoyoNetwork'
 import { prepareChunkFiles, downloadSophonBuild, type PreparedChunkFiles, type SophonProgress } from '../update/sophon'
 import { collectPatchFiles, runSophonPatch } from '../update/sophonPatch'
 import { clearSophonCaches } from '../update/hoyoCleanup'
@@ -34,27 +34,26 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
     concurrency ??= storageConcurrency(await platform.seekPenalty(task.dir))
     signal.throwIfAborted()
   }
-  const { dir, plan, version, predownload, hpatchz, blacklist, work } = task
+  const { dir, plan, version, predownload, patchReader, blacklist, work } = task
   let last = 0
+  let startBytes = receivedHoYoBytes()
   const activity: HoYoActivity = {
     phase(message, phase, mainProgress) {
       last = 0
+      startBytes = receivedHoYoBytes()
       parentPort?.postMessage({ type: 'phase', message, phase, mainProgress })
     },
     progress(done, total, fraction) {
       const now = Date.now()
-      if (done !== total && now - last < 200) return
-      last = now
-      parentPort?.postMessage({ type: 'progress', done, total, fraction })
+      if ((fraction === undefined ? done !== total : fraction < 1) && now - last < 200) return
+      // A zero-byte start must not suppress the first received prefix before a stall.
+      if (done > 0 || fraction) last = now
+      parentPort?.postMessage({ type: 'progress', done, total, fraction, received: receivedHoYoBytes() - startBytes })
     }
   }
   const opts = { links, categoriesSelected: true, blacklist, skipUnchanged: true, work, activity, concurrency: concurrency?.download }
   const target = plan.kind === 'chunk' ? plan.build : plan.mainBuild
-  const report = (done: number, total: number) => parentPort?.postMessage({ type: 'progress', done, total })
-  const notify = (p: SophonProgress) => {
-    // Completion may also include reused chunks. Never publish those as traffic.
-    if (p.currentFile || !p.downloaded) activity.progress(p.downloaded, p.total, p.fraction)
-  }
+  const notify = (p: SophonProgress) => activity.progress(p.downloaded, p.total, p.fraction)
   if (!prepared && !patch) {
     // Build every list this command needs first, then publish them together.
     // If either fetch fails, a retry starts from scratch instead of skipping
@@ -98,7 +97,7 @@ async function execute(message: SophonCommand, signal: AbortSignal): Promise<voi
   if (plan.kind === 'patch') {
     if (predownload) activity.phase('正在预下载差量包…', 'downloading')
     else activity.phase('正在应用游戏补丁…', 'extracting')
-    await runSophonPatch(plan.patch, version, dir, predownload, hpatchz, blacklist, predownload ? report : activity.progress, signal,
+    await runSophonPatch(plan.patch, version, dir, predownload, patchReader, blacklist, activity.progress, signal,
       links, patch, applied, work, predownload ? concurrency?.download : concurrency?.patch)
   } else {
     activity.phase(predownload ? '正在预下载游戏资源…' : '正在更新游戏资源…', 'downloading')

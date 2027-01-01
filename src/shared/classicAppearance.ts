@@ -40,18 +40,28 @@ export function availableSelection(id: string, state: ThemeRegistrySnapshot): bo
   return extensionEnabled(state, id.split('/')[0])
 }
 export function surfaceWorks(slot: 'materials' | 'ambience', state: ThemeRegistrySnapshot | null) {
-  const works: {value: string; label: string; pack: ThemePack; scope: string}[] = []
+  const works: {value: string; label: string; name: string; pack: ThemePack; scope: string}[] = []
   for (const pack of state?.packs ?? []) {
     const {id, name} = pack.manifest
     if (!extensionEnabled(state, id) || !offersThemeWork(pack, slot)) continue
     if (slot === 'materials') {
       for (const [key, material] of Object.entries(pack.materials))
-        works.push({value: id + '/' + key, label: name + ' · ' + material.name, pack, scope: 'material.' + key})
+        works.push({value: id + '/' + key, label: name + ' · ' + material.name, name: material.name, pack, scope: 'material.' + key})
     } else if (pack.ambienceId) {
-      works.push({value: id, label: name, pack, scope: 'ambience.' + pack.ambienceId})
+      works.push({value: id, label: name, name, pack, scope: 'ambience.' + pack.ambienceId})
     }
   }
   return works
+}
+/** The native blur slot follows the overall theme. An explicit work is pinned
+ * to the app, while a native material such as mica wins over the theme. */
+export function glassEditorSelection(glass: GlassAppearance, state: ThemeRegistrySnapshot | null) {
+  const native = effectiveClassicGlass(glass, state).material
+  const materials = surfaceWorks('materials', state)
+  const pinned = materials.find(item => item.value === glass.work)
+  const inherited = materials.find(item => item.pack.manifest.id === state?.choice.global)
+  const current = native === 'blur' ? pinned ?? inherited : undefined
+  return { native, materials, pinned, inherited, current }
 }
 export function appAmbienceSelection(work: string | null | undefined, state: ThemeRegistrySnapshot) {
   if (work === 'off') return 'off'

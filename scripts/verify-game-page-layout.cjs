@@ -9,6 +9,8 @@ const nativeHitTests = require('./fixtures/native-hit-tests.cjs')
 const output = path.resolve(process.argv[2] || path.join(__dirname, '../out'))
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kl-game-layout-'))
 app.setPath('userData', temp)
+app.setPath('sessionData', temp)
+app.commandLine.appendSwitch('disable-background-networking')
 app.commandLine.appendSwitch('force-device-scale-factor', '1')
 app.disableHardwareAcceleration()
 protocol.registerSchemesAsPrivileged([{
@@ -88,6 +90,7 @@ const answers = {
   'runtime:list': [],
   'linked:list': [],
   'playtime:totals': {},
+  'archive:list': [],
   'fonts:list': [],
   'app:version': 'fixture',
   'launcher:getSettings': { themeAreas: {}, themeLocks: {} },
@@ -116,16 +119,28 @@ const answers = {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function verify() {
+  const fixture = require('./fixtures/interface-review.cjs')
+  const review = process.argv.includes('--review') ? fixture : null
   await app.whenReady()
   const icon = fs.readFileSync(path.join(__dirname, '../resources/icon.png'))
+  const bundledExtensions = require('./fixtures/bundled-extensions.cjs')
   protocol.handle('kevin-media', request => request.url === 'kevin-media://default/icon.png'
     ? new Response(icon, { headers: { 'Content-Type': 'image/png', 'Access-Control-Allow-Origin': '*' } })
-    : new Response(null, { status: 404 }))
+    : bundledExtensions.assetResponse(request) ?? review?.media(request) ?? new Response(null, { status: 404 }))
   ipcMain.handle('annual:read', (_, year) => ({ year, firstYear: year - 1, games: [], cutoff: year + '-01-01', issues: [] }))
   // A packaged Beta can have a higher version than the development checkout.
   const manifest = path.resolve(output, '../package.json')
   const version = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).version : undefined
-  answers['themes:list'].packs.unshift(...require('./fixtures/bundled-extensions.cjs')(version))
+  answers['themes:list'].packs.unshift(...bundledExtensions(version, output))
+  if (review) ipcMain.handle('apps:setHomeModule', (_event, appId, moduleId, patch) => {
+    const game = answers['apps:list'].find(entry => entry.id === appId)
+    assert(game && game.homeModules && typeof moduleId === 'string')
+    assert(Object.keys(patch).every(key => key==='x' || key==='y'), 'Unexpected home module visibility edit')
+    assert([patch.x,patch.y].every(f => Number.isFinite(f) && f>=0 && f<=1))
+    game.homeModules[moduleId] = {...game.homeModules[moduleId], ...patch}
+    return game
+  })
+  if (review) review.populate(answers, entries, version)
   const checks = []
   let runtimeReads = 0
   for (const [channel, value] of Object.entries(answers)) {
@@ -135,26 +150,30 @@ async function verify() {
       return value
     })
   }
+  const setupReview = review && process.argv.includes('--setup-sweep')
+  const existing = setupReview && process.argv.includes('--long')
   const installDir = 'C:\\Example\\KevinLauncher'
-  const dataDir = 'C:\\ExampleData\\' + longLabel
-  const installTarget = { isInstalled: false, version: null, fileCount: 0 }
+  const dataDir = 'C:\\ExampleData\\' + (setupReview && !existing ? 'kevin-launcher' : longLabel)
+  const installTarget = { exists: !!existing, isInstalled: !!existing, version: existing ? '9.0.0' : null, fileCount: 0 }
+  const versionLabel = setupReview ? answers['app:version'] : '1.0.0'
+  const payloadSize = setupReview ? 468435456 : 100
   for (const [channel, value] of Object.entries({
     'installer:info': {
       defaultDir: installDir,
       prefillDir: installDir,
       target: installTarget,
       detected: null,
-      running: [],
-      version: '1.0.0',
-      payloadSize: 100,
+      running: existing ? [installDir + '\\KevinLauncher.exe'] : [],
+      version: versionLabel,
+      payloadSize,
       dataDir,
     },
     'installer:inspect': installTarget,
-    'installer:freeSpace': 200,
+    'installer:freeSpace': existing ? 3200000 : setupReview ? 67890000000 : 200,
     'installer:running': [],
-    'uninstaller:info': { installDir, dataDir, version: '1.0.0', installSize: 100, dataSize: 10 },
+    'uninstaller:info': { installDir, dataDir, version: versionLabel, installSize: payloadSize, dataSize: setupReview ? 2610000000 : 10 },
     'gameDiscovery:scan': { mode: 'quick', candidates: [], warnings: [] },
-    'playtime:summary': { daily: [], totalSec: 0, todaySec: 0, weekSec: 0, monthSec: 0 },
+    'playtime:summary': fixture.summary,
   }))
     ipcMain.handle(channel, () => value)
   let finishInstall
@@ -172,6 +191,7 @@ async function verify() {
     frame: false,
     show: false,
     skipTaskbar: true,
+    focusable: false,
     webPreferences: {
       preload: path.join(output, 'preload/index.js'),
       sandbox: true,
@@ -276,7 +296,7 @@ async function verify() {
     const bounds = row.getBoundingClientRect()
     return {
       width: innerWidth,
-      fullWidth: Math.abs(editor.width - bounds.width) < 1,
+      fullWidth: bounds.width > 40 && editor.height > 0 && Math.abs(editor.width - bounds.width) < 1,
       actionsBelow: [...panel.querySelectorAll(':scope > .btn')].every(button =>
         button.getBoundingClientRect().top > bounds.bottom),
       contained: panel.scrollWidth <= panel.clientWidth && row.scrollWidth <= row.clientWidth,
@@ -286,13 +306,20 @@ async function verify() {
     const geometry = await run('(' + gachaEditorGeometry.toString() + ')()')
     assert.ok(geometry.fullWidth && geometry.actionsBelow && geometry.contained, JSON.stringify(geometry))
   }
+  async function drawTab(id) {
+    await click('.draw-toolbar button[data-seg="' + id + '"]')
+    await until('document.querySelector(\'.draw-toolbar button[data-seg="' + id + '"]\').classList.contains("active")')
+  }
   async function checkGachaLayout() {
     for (const width of [1280, 900, 600, 470]) {
       win.setContentSize(width, 650)
       await until('innerWidth === ' + width)
+      await drawTab('history')
       await delay(120)
-      await checkGachaEditor()
       await checkMenu('.gacha-rank-filter .select-trigger', true)
+      await drawTab('manage')
+      await until('document.querySelector(".gacha-url")?.offsetWidth')
+      await checkGachaEditor()
     }
   }
   async function checkMenu(selector, enforceMargin = false) {
@@ -354,6 +381,11 @@ async function verify() {
         (label) => label.scrollWidth <= label.clientWidth + 1 && label.scrollHeight <= label.clientHeight + 1,
       ),
     }
+  }
+  if (review) {
+    await review.run({ win, run, until, click, button, delay, output, answers, finishInstall: () => finishInstall() })
+    win.destroy()
+    return
   }
   await win.loadURL('about:blank')
   win.webContents.debugger.attach('1.3')
@@ -458,6 +490,7 @@ async function verify() {
   await pickGame(1)
   await nav('抽卡记录')
   await checkMenu('.gacha-rank-filter .select-trigger', true)
+  await drawTab('manage')
   await button('选择历史截图并识别')
   await checkMenu('#nte-batch-category')
   await checkMenu('#nte-batch-rank')
@@ -466,6 +499,7 @@ async function verify() {
   await click('button[aria-label="关闭截图核对"]')
   await pickGame(2)
   await nav('抽卡记录')
+  await drawTab('manage')
   await button('从图片提取文字')
   await checkMenu('#petit-ocr-row')
   await checkMenu('#petit-ocr-field')
@@ -489,9 +523,11 @@ async function verify() {
     await checkMenu('.gacha-rank-filter .select-trigger', true)
   }
   await nav('使用时长')
-  await until('document.querySelector(".heatmap-wrap")')
+  await until('document.querySelectorAll(".heatmap-wrap [data-day]").length === 371')
+  assert.ok(await run(`!!document.querySelector('.hm-days [data-level="4"]')`))
   await nav('关联启动')
-  await until('document.querySelector(".settings-empty")')
+  await until('document.querySelector(".page .empty-title")?.textContent === "还没有关联启动"')
+  assert.ok(await run("!![...document.querySelectorAll('.page button:not(:disabled)')].find(b=>b.textContent.includes('新增关联启动'))"))
   await click('.game-add')
   await checkMenu('[aria-label="绑定游戏模块"]')
   await click('[aria-label="关闭添加应用"]')

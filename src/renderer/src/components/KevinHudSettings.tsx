@@ -86,6 +86,7 @@ import {
   MetricStyleEditor
 } from './KevinHudStyleEditor'
 import { useHudDraft } from './useHudDraft'
+import { useDraftInput } from './useDraftInput'
 import '../assets/kevin-hud-settings.css'
 
 export * from './kevinHudSettingsModel'
@@ -244,11 +245,15 @@ function HotkeyRow({
 
   useEffect(() => setText(value ?? ''), [value])
 
-  const commit = (): void => {
+  const { field } = useDraftInput(action => {
+    if (action === 'cancel') {
+      setText(value ?? '')
+      return
+    }
     const next = normalizeHudHotkey(text)
     setText(next ?? '')
     if (next !== value) onCommit(next)
-  }
+  })
 
   return (
     <HudRow
@@ -263,21 +268,14 @@ function HotkeyRow({
             spellCheck={false}
             aria-label="KEVIN HUD 全局快捷键"
             onChange={(event) => setText(event.target.value)}
-            onBlur={commit}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.currentTarget.blur()
-              } else if (event.key === 'Escape') {
-                setText(value ?? '')
-                event.currentTarget.blur()
-              }
-            }}
+            {...field}
           />
           {text && (
             <button
               type="button"
               className="btn sm ghost"
               title="清除快捷键（留空即不注册）"
+              onMouseDown={event => event.preventDefault()}
               onClick={() => {
                 setText('')
                 if (value !== null) onCommit(null)
@@ -765,6 +763,7 @@ export default function KevinHudSettings(props: KevinHudSettingsProps): ReactEle
             desc="信息更新的快慢；1 秒适合大多数游戏"
             action={
               <Select
+                ariaLabel="HUD 刷新间隔"
                 value={String(draft.sampleSeconds)}
                 options={sampleOptions}
                 onChange={(value) => updateConfig({ sampleSeconds: Number(value) })}
@@ -776,6 +775,7 @@ export default function KevinHudSettings(props: KevinHudSettingsProps): ReactEle
             desc="HUD 出现和收起时从哪个方向滑入"
             action={
               <Select
+                ariaLabel="HUD 进出场方向"
                 value={draft.direction}
                 options={DIRECTION_OPTIONS.map((option) => ({
                   value: option.value,
@@ -848,6 +848,7 @@ export default function KevinHudSettings(props: KevinHudSettingsProps): ReactEle
             desc="主显示器固定在主屏；游戏所在屏会跟着游戏窗口走"
             action={
               <Select
+                ariaLabel="HUD 显示器"
                 value={draft.monitor}
                 options={MONITOR_OPTIONS.map((option) => ({
                   value: option.value,
@@ -1008,6 +1009,7 @@ export default function KevinHudSettings(props: KevinHudSettingsProps): ReactEle
             desc={materialDesc}
             action={
               <Select
+                ariaLabel="HUD 材质"
                 value={effectiveClassicMaterial(draft.material, library)}
                 disabled={!materialEditable}
                 options={[...MATERIAL_OPTIONS, ...(classicCatalog(library)?.materials ?? []).map(m => ({value: m.id, label: m.label}))]}

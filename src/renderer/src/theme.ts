@@ -3,75 +3,23 @@ import {
   type GlassAppearance,
   type GlassMaterial
 } from '@shared/types'
-import { relativeLuminance, scheduleChromeContrast } from './contrast'
+import { scheduleChromeContrast } from './contrast'
+import { accentPalette, foregroundFor, inkRamp, parseCssColor } from './contrastColors'
 import { setLiquidMaterial } from './liquidMaterial'
 import { materialTexturePageKey, materialTextureSession } from './theme/textureSession'
 
-function parseHex(hex: string): { r: number; g: number; b: number } | null {
-  const match = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim())
-  if (!match) return null
-  const value = parseInt(match[1], 16)
-  return { r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255 }
-}
-
-function lighten(hex: string, amount: number): string {
-  const color = parseHex(hex)
-  if (!color) return hex
-  const mix = (v: number): string =>
-    Math.round(v + (255 - v) * amount)
-      .toString(16)
-      .padStart(2, '0')
-  return `#${mix(color.r)}${mix(color.g)}${mix(color.b)}`
-}
-
-/** Default accent (matches the CSS `--brand`), used when an app has no theme colour. */
-const DEFAULT_BRAND = '#3778e5'
-
-/**
- * Foreground of text/icons drawn **directly over the game background** (page
- * titles, pools bar, rail, game row, window buttons). Black or white, chosen by
- * the theme colour's luminance. (Glass surfaces use `--fg*` instead.)
- */
-function applyChromeForeground(hex: string | null): void {
-  const color = parseHex(hex ?? DEFAULT_BRAND) ?? { r: 55, g: 120, b: 229 }
-  const rgb = relativeLuminance(color) > 0.5 ? '16, 19, 26' : '255, 255, 255'
-  const root = document.documentElement
-  root.style.setProperty('--chrome-fg', `rgba(${rgb}, 1)`)
-  root.style.setProperty('--chrome-fg-2', `rgba(${rgb}, 0.72)`)
-  root.style.setProperty('--chrome-fg-3', `rgba(${rgb}, 0.5)`)
-}
-
-/** Apply (or reset) the accent colour used across the whole UI. */
+/** Accent ink is chosen against the accent only. Changing the accent must
+ * never reset wallpaper text while the next sample is being prepared. */
 export function applyTheme(hex: string | null): void {
-  const root = document.documentElement
-  applyChromeForeground(hex)
-  if (!hex) {
-    root.style.removeProperty('--brand')
-    root.style.removeProperty('--brand-hover')
-    root.style.removeProperty('--brand-dim')
-    root.style.removeProperty('--brand-line')
-    root.style.removeProperty('--on-brand')
-    root.style.removeProperty('--on-brand-soft')
-    scheduleChromeContrast()
-    return
+  const style = document.documentElement.style
+  const color = hex && parseCssColor(hex)
+  if (color && hex) {
+    style.setProperty('--brand', hex)
+    for (const [name, value] of Object.entries(accentPalette(color))) style.setProperty(name, value)
+  } else {
+    for (const name of ['--brand', '--brand-hover', '--brand-dim', '--brand-line', '--on-brand', '--on-brand-soft'])
+      style.removeProperty(name)
   }
-  const color = parseHex(hex)
-  root.style.setProperty('--brand', hex)
-  root.style.setProperty('--brand-hover', lighten(hex, 0.18))
-  if (color) {
-    root.style.setProperty('--brand-dim', `rgba(${color.r}, ${color.g}, ${color.b}, 0.18)`)
-    root.style.setProperty('--brand-line', `rgba(${color.r}, ${color.g}, ${color.b}, 0.5)`)
-    // Text / icons drawn on top of the accent colour. Bright accents (close to
-    // white) need dark foregrounds to stay legible.
-    const light = relativeLuminance(color) > 0.5
-    root.style.setProperty('--on-brand', light ? '#10131a' : '#ffffff')
-    root.style.setProperty(
-      '--on-brand-soft',
-      light ? 'rgba(16, 19, 26, 0.6)' : 'rgba(255, 255, 255, 0.6)'
-    )
-  }
-  // `--chrome-fg*` above is only the immediate fallback; the sampled wallpaper /
-  // selection contrast must follow the new brand as soon as the frame settles.
   scheduleChromeContrast()
 }
 
@@ -107,11 +55,6 @@ const TINT_TOKENS: { name: string; dark: Rgba; light: Rgba }[] = [
   { name: '--line-strong', dark: [255, 255, 255, 0.26], light: [0, 0, 0, 0.22] }
 ]
 
-/** Foreground presets, with the alpha used by each `--fg-N` token. */
-const FG_LIGHT = '255, 255, 255'
-const FG_DARK = '24, 27, 34'
-const FG_ALPHA = ['1', '0.72', '0.5', '0.32']
-
 /** Backdrop scrim: interpolated dark → light with the brightness (no hard flip). */
 const SCRIM_DARK: [number, number, number] = [8, 10, 15]
 const SCRIM_LIGHT: [number, number, number] = [236, 240, 246]
@@ -119,8 +62,8 @@ const SCRIM_LIGHT: [number, number, number] = [236, 240, 246]
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t
 
 /** A tiled SVG fractal-noise data URI whose alpha encodes the grain strength. */
-function grainDataUri(grain: number): string {
-  const a = ((Math.max(0, Math.min(100, grain)) / 100) * 0.6).toFixed(3)
+function grainDataUri(opacity: number): string {
+  const a = opacity.toFixed(3)
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120">` +
     `<filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" stitchTiles="stitch"/>` +
@@ -189,12 +132,13 @@ function frostDataUri(grain: number, angle: number): string {
 function moleculeDataUri(grain: number, angle: number): string {
   const a = (Math.max(0, Math.min(100, grain)) / 100) * 0.85
   const node = (x: number, y: number, r: number, gold = true): string =>
-    `<circle cx="${x}" cy="${y}" r="${r}" fill="#1b1240" fill-opacity="${(a * 0.95).toFixed(3)}" ` +
-    `stroke="${gold ? '#e8c87a' : '#b9a8f6'}" stroke-opacity="${(a * 0.95).toFixed(3)}" stroke-width="2.4"/>`
+    // Keep the orbit visible without painting a dark disk beneath the label.
+    `<circle cx="${x}" cy="${y}" r="${r}" fill="#1b1240" fill-opacity="${(a * 0.16).toFixed(3)}" ` +
+    `stroke="${gold ? '#e8c87a' : '#b9a8f6'}" stroke-opacity="${(a * 0.78).toFixed(3)}" stroke-width="1.9"/>`
   const bond = (x1: number, y1: number, x2: number, y2: number, double = false): string => {
     const base =
       `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#9d8bf5" ` +
-      `stroke-opacity="${(a * 0.5).toFixed(3)}" stroke-width="3"/>`
+      `stroke-opacity="${(a * 0.42).toFixed(3)}" stroke-width="2.5"/>`
     if (!double) return base
     const dx = x2 - x1
     const dy = y2 - y1
@@ -276,6 +220,7 @@ let chromeTextureSignature = ''
 let pageTextureSignature = ''
 
 const TEXTURE_TOKENS = [
+  '--glass-texture-tint',
   '--glass-sheen',
   '--glass-repeat',
   '--glass-size',
@@ -299,8 +244,9 @@ function writeTextureField(
   page: string
 ): void {
   const angle = materialTextureSession.angle(material, page)
-  if (material === 'mica' && grain > 0) {
-    setTextureToken(target, '--glass-sheen', grainDataUri(grain))
+  const grainAlpha = material === 'mica' ? Math.max(0, Math.min(100, grain)) * 0.006 : 0
+  if (grainAlpha > 0) {
+    setTextureToken(target, '--glass-sheen', grainDataUri(grainAlpha))
     setTextureToken(target, '--glass-repeat', 'repeat')
     setTextureToken(target, '--glass-size', '140px 140px')
   } else if (material === 'starfrost') {
@@ -321,6 +267,10 @@ function writeTextureField(
     setTextureToken(target, '--glass-size', 'auto')
   }
 
+  // feTurbulence averages half coverage in linear RGB. Store the sRGB
+  // equivalent once so text contrast doesn't decode an SVG for every panel.
+  if (grainAlpha) setTextureToken(target, '--glass-texture-tint', `rgba(186,186,186,${grainAlpha * .5})`)
+  else target.style.removeProperty('--glass-texture-tint')
   const offset = materialTextureSession.offset(material, page)
   setTextureToken(target, '--glass-texture-x', `${offset.x}px`)
   setTextureToken(target, '--glass-texture-y', `${offset.y}px`)
@@ -375,9 +325,8 @@ export function applyMaterialTexturePage(page: string, element: HTMLElement | nu
  * Apply the app's glass appearance.
  *
  * `brightness` tints the surfaces (and the scrim, continuously); `opacity`
- * decides how much the backdrop is allowed through. The foreground **inside
- * glass** (`--fg*`) switches black/white by a contrast threshold on `brightness`.
- * Chrome drawn over the game art uses `--chrome-fg*` (contrast.ts).
+ * the backdrop is allowed through. The opaque tint gives glass its initial
+ * foreground. The contrast pass accounts for the exposed wallpaper per surface.
  */
 export function applyGlass(appearance: GlassAppearance | null | undefined): void {
   const { brightness, opacity, material, blur, saturation, grain } = {
@@ -387,7 +336,6 @@ export function applyGlass(appearance: GlassAppearance | null | undefined): void
   const root = document.documentElement
   const t = Math.max(0, Math.min(100, brightness)) / 100
   const influence = Math.max(0, Math.min(100, opacity)) / 100
-  const lightUi = t >= 0.5
 
   for (const token of SURFACE_TOKENS) {
     const r = Math.round(mix(token.dark[0], token.light[0], t))
@@ -404,11 +352,12 @@ export function applyGlass(appearance: GlassAppearance | null | undefined): void
     root.style.setProperty(token.name, `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`)
   }
 
-  const fg = lightUi ? FG_DARK : FG_LIGHT
-  root.style.setProperty('--fg', `rgba(${fg}, ${FG_ALPHA[0]})`)
-  root.style.setProperty('--fg-2', `rgba(${fg}, ${FG_ALPHA[1]})`)
-  root.style.setProperty('--fg-3', `rgba(${fg}, ${FG_ALPHA[2]})`)
-  root.style.setProperty('--fg-4', `rgba(${fg}, ${FG_ALPHA[3]})`)
+  const tint = SURFACE_TOKENS[0]
+  const [r, g, b] = tint.dark.map((value, index) => Math.round(mix(value, tint.light[index], t)))
+  const surface = { r, g, b, a: 1 }
+  const ink = foregroundFor(surface)
+  const ramp = inkRamp(surface, ink)
+  ramp.forEach((value, i) => root.style.setProperty(i === 0 ? '--fg' : '--fg-' + (i + 1), value))
 
   // Scrim colour lifts with the brightness (never jumps); its *strength* is the
   // background-influence, i.e. it disappears at opacity 100 so the glass reads as
@@ -420,7 +369,7 @@ export function applyGlass(appearance: GlassAppearance | null | undefined): void
   root.style.setProperty('--glass-blur', `${Math.max(0, blur)}px`)
   root.style.setProperty('--glass-saturate', `${Math.max(0, saturation)}%`)
   root.dataset.material = material
-  root.style.colorScheme = lightUi ? 'light' : 'dark'
+  root.style.colorScheme = ink.r < 128 ? 'light' : 'dark'
 
   // Texture: cloud/mica grain, star-frost shards, or the shine light band. The
   // angle and tile origin are deterministic for this launch + page + material,

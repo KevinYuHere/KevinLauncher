@@ -356,6 +356,11 @@ export class Runtime {
     return this.running.has(appId) || this.launching.has(appId)
   }
 
+  /** Includes the interval between reserving a launch and observing its first process. */
+  occupiedIds(): Set<string> {
+    return new Set([...this.running.keys(), ...this.launching])
+  }
+
   list(): RunningApp[] {
     const now = Date.now()
     return [...this.running.values()].map((entry) => ({

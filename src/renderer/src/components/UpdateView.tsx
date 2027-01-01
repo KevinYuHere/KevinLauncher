@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import Icon from './Icon'
+import ScrollText from './ScrollText'
 import type { AppEntry, UpdateInfo, UpdateStatus } from '@shared/types'
 import { defaultLaunchMethod } from '@shared/appEntry'
 import Ring from './Ring'
@@ -12,6 +14,7 @@ interface UpdateViewProps {
   status?: UpdateStatus
   onCheck: (appId: string, detail?: boolean, fresh?: boolean) => Promise<UpdateInfo | null>
   onBack: () => void
+  onCenter?: () => void
   onToast: (message: string) => void
 }
 
@@ -39,6 +42,7 @@ export default function UpdateView({
   status: latestStatus,
   onCheck,
   onBack,
+  onCenter,
   onToast
 }: UpdateViewProps): ReactElement {
   const status = latestStatus ?? IDLE(entry.id)
@@ -153,7 +157,7 @@ export default function UpdateView({
       <div className="page-header">
         <div>
           <h1 className="page-title">
-            {identityV ? '第三方启动器更新 · ' : '更新 · '}{entry.name}
+            <span className="page-heading">{identityV ? '第三方启动器更新' : '更新'}</span><ScrollText className="page-context" text={entry.name} revealOnFocus />
           </h1>
           <p className="page-subtitle">
             {identityV
@@ -174,131 +178,32 @@ export default function UpdateView({
           </p>
         </div>
         <div className="page-actions">
-          <button className="btn ghost" onClick={onBack}>
+          {onCenter && <button className="btn" onClick={onCenter}>更新中心</button>}
+          <button className="btn ghost page-back" onClick={onBack}>
+            <Icon name="chevronLeft" size={16} />
             返回主页
           </button>
         </div>
       </div>
 
       <div className="page-body">
-        <div className="panel">
-          <div className="panel-head">
-            <div className="panel-title">版本信息</div>
-            <button className="btn sm primary" disabled={busy || running} onClick={() => void check(true, true)}>
-              {busy ? '检查中…' : '检查更新'}
-            </button>
-          </div>
-          <div className="panel-body">
-            <dl className="desc">
-              <dt>{identityV ? '当前启动器版本' : '当前版本'}</dt>
-              <dd>{info?.currentVersion ?? '—'}</dd>
-              <dt>{identityV ? '最新启动器版本' : '最新版本'}</dt>
-              <dd>{info?.latestVersion ?? '—'}</dd>
-              {!identityV && (
-                <>
-                  <dt>预下载版本</dt>
-                  <dd>
-                    {info?.preDownloadVersion
-                      ? `${info.preDownloadVersion}${info.preDownloadFinished ? '（已完成）' : ''}`
-                      : '—'}
-                  </dd>
-                </>
-              )}
-              <dt>{identityV ? 'idv-login 位置' : '更新位置'}</dt>
-              <dd>
-                {identityV
-                  ? (idvSource || entry.gameDirectory || '未配置 idv-login，请先选择启动文件')
-                  : (entry.gameDirectory || '未单独设置，使用默认启动方式所在目录')}
-              </dd>
-              {identityV && info?.installerReady && (
-                <>
-                  <dt>安装包状态</dt>
-                  <dd>已下载（尚未确认安装；检查不会自动打开安装包）</dd>
-                </>
-              )}
-              {info && info.hasUpdate && info.mainSizeBytes > 0 && (
-                <>
-                  <dt>{identityV ? '安装包大小' : '更新包大小（原始）'}</dt>
-                  <dd>{formatBytes(info.mainSizeBytes)}</dd>
-                </>
-              )}
-              {info && info.hasUpdate && mainRemaining !== undefined && !info.mainRemainingUnknown && (
-                <>
-                  <dt>预计还需下载</dt>
-                  <dd>
-                    {mainRemaining > 0
-                      ? formatBytes(mainRemaining)
-                      : '0 B（本地内容可直接复用）'}
-                  </dd>
-                </>
-              )}
-              {info && info.hasUpdate && info.mainRemainingUnknown && (
-                <>
-                  <dt>预计还需下载</dt>
-                  <dd>无法精确预估（开始更新后会按校验清单确认）</dd>
-                </>
-              )}
-              {!identityV && info && info.preDownloadVersion && info.preDownloadSizeBytes > 0 && (
-                <>
-                  <dt>预下载大小（原始）</dt>
-                  <dd>{formatBytes(info.preDownloadSizeBytes)}</dd>
-                </>
-              )}
-              {!identityV && info && info.preDownloadVersion && preRemaining !== undefined && (
-                <>
-                  <dt>{info.preDownloadFinished ? '本地缓存' : '预计还需下载'}</dt>
-                  <dd>
-                    {info.preDownloadFinished
-                      ? '0 B（已完成）'
-                      : preRemaining > 0
-                        ? formatBytes(preRemaining)
-                        : '0 B（无需下载）'}
-                  </dd>
-                </>
-              )}
-            </dl>
-            {infoNotice && (
-              <p className="hint" style={{ marginTop: 14 }}>
-                {infoNoticeIsTechnical
-                  ? failureText(
-                    infoNotice,
-                    identityV
-                      ? '读取 idv-login 版本信息失败。请检查网络、GitHub 访问和 idv-login 配置后重试。'
-                      : '读取游戏版本信息失败。请检查网络、磁盘空间和游戏安装目录后重试。'
-                  )
-                  : infoNotice}
-              </p>
-            )}
-            {!identityV && info?.localReuseChecked && !infoNoticeIsTechnical && (info.hasUpdate || info.preDownloadVersion) && (
-              <p className="hint" style={{ marginTop: 14 }}>
-                剩余下载量按本地游戏文件与已验证缓存估算，不是实际传输量。开始任务时会重新确认所需内容，进度中显示已传输的大小。
-              </p>
-            )}
-            {identityV && (
-              <p className="hint" style={{ marginTop: 14 }}>
-                这里只更新 idv-login 第三方启动器，不会更新或改动第五人格游戏本体。检查更新只读取版本与本地安装包状态，不会自动打开安装器；已缓存安装包时按钮显示为「打开安装包」。点击它会先在本机重新校验该安装包的大小和 SHA-256 再打开，不会联网改用新版本；安装包损坏时请点「检查更新」重新检查后再下载。已下载不等于已安装。
-              </p>
-            )}
-          </div>
-        </div>
-
         {hasDownloadCard && (
-          <div className="panel">
+          <div className="panel update-task">
             <div className="panel-head">
-              <div className="panel-title">{identityV ? '第三方启动器下载' : '更新下载'}</div>
+              <div className="panel-title">{identityV ? '第三方启动器下载' : '更新任务'}</div>
               <div className="page-actions">
                 {!identityV && (preActive ? (
                   running ? (
-                    <button className="btn" onClick={() => void window.api.updateCancel(entry.id)}>
+                    <button className="btn primary" onClick={() => void window.api.updateCancel(entry.id)}>
                       暂停预下载
                     </button>
                   ) : (
-                    <button className="btn" onClick={() => void start('preDownload')}>
+                    <button className="btn primary" onClick={() => void start('preDownload')}>
                       继续预下载
                     </button>
                   )
                 ) : preAvailable && !mainActive && !done ? (
-                  <button className="btn" onClick={() => void start('preDownload')}>
+                  <button className={updateActionAvailable ? 'btn' : 'btn primary'} onClick={() => void start('preDownload')}>
                     {failedMode === 'preDownload' ? '重试预下载' : '预下载'}
                   </button>
                 ) : null)}
@@ -433,7 +338,7 @@ export default function UpdateView({
                           : '更新会写入游戏安装目录，只替换有变化的文件。可暂停后继续。开始前请关闭游戏、确认磁盘空间充足，重要文件请先备份。'}
                       </p>
                       {!identityV && preAvailable && (
-                        <p className="hint" style={{ marginTop: 8 }}>
+                        <p className="hint">
                           预下载会提前下载新版本文件，版本开放后再点「更新」完成安装。
                         </p>
                       )}
@@ -450,6 +355,109 @@ export default function UpdateView({
             </div>
           </div>
         )}
+
+        <div className="panel update-details">
+          <div className="panel-head">
+            <div className="panel-title">版本信息</div>
+            <button className={hasDownloadCard ? 'btn sm' : 'btn sm primary'} disabled={busy || running} onClick={() => void check(true, true)}>
+              {busy ? '检查中…' : '检查更新'}
+            </button>
+          </div>
+          <div className="panel-body">
+            <dl className="desc version-summary">
+              <dt>{identityV ? '当前启动器版本' : '当前版本'}</dt>
+              <dd>{info?.currentVersion ?? '—'}</dd>
+              <dt>{identityV ? '最新启动器版本' : '最新版本'}</dt>
+              <dd>{info?.latestVersion ?? '—'}</dd>
+              {!identityV && (
+                <>
+                  <dt>预下载版本</dt>
+                  <dd>
+                    {info?.preDownloadVersion
+                      ? `${info.preDownloadVersion}${info.preDownloadFinished ? '（已完成）' : ''}`
+                      : '—'}
+                  </dd>
+                </>
+              )}
+            </dl>
+            <dl className="desc version-facts">
+              <dt>{identityV ? 'idv-login 位置' : '更新位置'}</dt>
+              <dd>
+                {identityV
+                  ? (idvSource || entry.gameDirectory || '未配置 idv-login，请先选择启动文件')
+                  : (entry.gameDirectory || '未单独设置，使用默认启动方式所在目录')}
+              </dd>
+              {identityV && info?.installerReady && (
+                <>
+                  <dt>安装包状态</dt>
+                  <dd>已下载（尚未确认安装；检查不会自动打开安装包）</dd>
+                </>
+              )}
+              {info && info.hasUpdate && info.mainSizeBytes > 0 && (
+                <>
+                  <dt>{identityV ? '安装包大小' : '更新包大小（原始）'}</dt>
+                  <dd>{formatBytes(info.mainSizeBytes)}</dd>
+                </>
+              )}
+              {info && info.hasUpdate && mainRemaining !== undefined && !info.mainRemainingUnknown && (
+                <>
+                  <dt>预计还需下载</dt>
+                  <dd>
+                    {mainRemaining > 0
+                      ? formatBytes(mainRemaining)
+                      : '0 B（本地内容可直接复用）'}
+                  </dd>
+                </>
+              )}
+              {info && info.hasUpdate && info.mainRemainingUnknown && (
+                <>
+                  <dt>预计还需下载</dt>
+                  <dd>无法精确预估（开始更新后会按校验清单确认）</dd>
+                </>
+              )}
+              {!identityV && info && info.preDownloadVersion && info.preDownloadSizeBytes > 0 && (
+                <>
+                  <dt>预下载大小（原始）</dt>
+                  <dd>{formatBytes(info.preDownloadSizeBytes)}</dd>
+                </>
+              )}
+              {!identityV && info && info.preDownloadVersion && preRemaining !== undefined && (
+                <>
+                  <dt>{info.preDownloadFinished ? '本地缓存' : '预计还需下载'}</dt>
+                  <dd>
+                    {info.preDownloadFinished
+                      ? '0 B（已完成）'
+                      : preRemaining > 0
+                        ? formatBytes(preRemaining)
+                        : '0 B（无需下载）'}
+                  </dd>
+                </>
+              )}
+            </dl>
+            {infoNotice && (
+              <p className="hint">
+                {infoNoticeIsTechnical
+                  ? failureText(
+                    infoNotice,
+                    identityV
+                      ? '读取 idv-login 版本信息失败。请检查网络、GitHub 访问和 idv-login 配置后重试。'
+                      : '读取游戏版本信息失败。请检查网络、磁盘空间和游戏安装目录后重试。'
+                  )
+                  : infoNotice}
+              </p>
+            )}
+            {!identityV && info?.localReuseChecked && !infoNoticeIsTechnical && (info.hasUpdate || info.preDownloadVersion) && (
+              <p className="hint">
+                剩余下载量按本地游戏文件与已验证缓存估算，不是实际传输量。开始任务时会重新确认所需内容，进度中显示已传输的大小。
+              </p>
+            )}
+            {identityV && (
+              <p className="hint">
+                这里只更新 idv-login 第三方启动器，不会更新或改动第五人格游戏本体。检查更新只读取版本与本地安装包状态，不会自动打开安装器；已缓存安装包时按钮显示为「打开安装包」。点击它会先在本机重新校验该安装包的大小和 SHA-256 再打开，不会联网改用新版本；安装包损坏时请点「检查更新」重新检查后再下载。已下载不等于已安装。
+              </p>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   )

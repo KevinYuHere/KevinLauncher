@@ -93,6 +93,8 @@ const screenshotAnalyses = new Map<string, ActiveScreenshotAnalysis>()
 const screenshotBatches = new Map<string, PendingScreenshotBatch>()
 const screenshotCommits = new Set<string>()
 const petitOcrRuns = new Map<string, AbortController>()
+export const historyBusy = (id: string) => endfieldSyncs.has(id) || screenshotAnalyses.has(id) ||
+  screenshotCommits.has(id) || petitOcrRuns.has(id)
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -337,7 +339,7 @@ async function syncEndfield(
   emitProgress({ appId, source: 'endfield', phase: 'saving', message: '正在保存记录与可信检查点…' })
   let added: number
   try {
-    added = await gacha.add(appId, fetched.result.records)
+    added = await gacha.add(appId, fetched.result.records, { online: true, account: key })
   } catch (error) {
     log(`gameHistory: Endfield save failed for ${appId} (${errorName(error)})`)
     throw new Error('保存终末地寻访记录失败；现有记录未被清空')

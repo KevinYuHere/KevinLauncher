@@ -218,6 +218,13 @@ describe('Endfield cross-source record identity', () => {
     expect(plain.every((row) => row.sourceExtra?.server_id === undefined)).toBe(true)
   })
 
+  it('scopes uncertain source ids when the server alone is known', () => {
+    const row = record({ id:'same-source', seq:undefined, sourceExtra:{ server_id:'1', identity_uncertain:true } })
+    const other = { ...row, sourceExtra:{ ...row.sourceExtra, server_id:'2' } }
+    expect(recordIdentity(row)).not.toBe(recordIdentity(other))
+    expect(recordIdentity(row)).not.toBe(recordIdentity({ ...row, sourceExtra:undefined }))
+  })
+
   it('keeps legacy records stable without pretending their server is known', () => {
     const legacy = record({
       id: `endfield:${UID}:character:${POOL}:9`,

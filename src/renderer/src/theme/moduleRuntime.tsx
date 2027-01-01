@@ -102,7 +102,7 @@ export function ModuleCard({pack,def,instance:stored,choice,grip,floating=false}
         el.bind ? moduleValue(def,instance,el.bind,running ? Math.max(now,instance.started?.[el.bind] ?? 0) : now,bindings) : ''
       if (el.kind === 'button') return <button {...attrs} className="btn sm" onClick={() => send(el.id)}
         aria-pressed={el.action?.type === 'timer' ? instance.started?.[el.action.key] !== undefined : undefined}>{el.text}</button>
-      if (el.kind === 'input') return <div {...attrs}><InlineEdit value={String(value)} title={el.text || def.name} placeholder={el.text} onCommit={v => send(el.id,v)} /></div>
+      if (el.kind === 'input') return <div {...attrs}><InlineEdit ariaLabel={el.text || def.name} value={String(value)} title={el.text || def.name} placeholder={el.text} onCommit={v => send(el.id,v)} /></div>
       if (el.kind === 'meter') return <progress {...attrs} max={el.max} value={value === undefined ? undefined : Number(value)} aria-label={el.text || def.name}/>
       if (el.kind === 'drawing') return <img {...attrs} src={themeAsset(pack.manifest.id,el.asset!,pack.assetRevision)} alt={el.text || ''}/>
       if (el.kind === 'text') return <p {...attrs}>{el.text}</p>

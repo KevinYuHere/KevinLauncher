@@ -1,7 +1,6 @@
 import {
   useEffect,
   useId,
-  useRef,
   useState,
   type ReactElement
 } from 'react'
@@ -11,6 +10,7 @@ import {
   type KevinHudGradientStop
 } from '@shared/kevinHudBackground'
 import Collapse from './Collapse'
+import { clampHudNumber, useHudNumberDraft } from './KevinHudRow'
 import ColorPicker from './ColorPicker'
 import Segmented from './Segmented'
 import '../assets/kevin-hud-gradient.css'
@@ -55,11 +55,6 @@ const SHAPE_LABEL: Record<GradientShape, string> = {
   ellipse: '椭圆'
 }
 
-function clampNumber(value: number, min: number, max: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback
-  return Math.min(max, Math.max(min, value))
-}
-
 function formatNumber(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(1)))
 }
@@ -102,7 +97,7 @@ function createStop(stops: readonly KevinHudGradientStop[]): KevinHudGradientSto
 
   return {
     color: normalizeHex(color),
-    position: clampNumber(Math.round((bestStart + bestEnd) / 2), 0, 100, 50)
+    position: clampHudNumber(Math.round((bestStart + bestEnd) / 2), 0, 100, 50)
   }
 }
 
@@ -124,55 +119,18 @@ function GradientNumber({
   unit: string
   onChange: (value: number) => void
 }): ReactElement {
-  const [text, setText] = useState(formatNumber(value))
-  const [editing, setEditing] = useState(false)
-  const cancelRef = useRef(false)
-
-  useEffect(() => {
-    if (!editing) setText(formatNumber(value))
-  }, [value, editing])
-
-  const commit = (): void => {
-    if (!text.trim()) {
-      setText(formatNumber(value))
-      return
-    }
-    const parsed = Number(text.replace(',', '.'))
-    const next = clampNumber(parsed, min, max, value)
-    setText(formatNumber(next))
-    if (next !== value) onChange(next)
-  }
-
+  const field = useHudNumberDraft(value, min, max, onChange, formatNumber)
   return (
     <span className="khg-number">
       <input
         className="input khg-number-input"
         type="number"
-        value={text}
+        {...field}
         min={min}
         max={max}
         step={step}
         aria-label={ariaLabel}
         inputMode="decimal"
-        onFocus={() => setEditing(true)}
-        onChange={(event) => setText(event.target.value)}
-        onBlur={() => {
-          setEditing(false)
-          if (cancelRef.current) {
-            cancelRef.current = false
-            setText(formatNumber(value))
-            return
-          }
-          commit()
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.currentTarget.blur()
-          } else if (event.key === 'Escape') {
-            cancelRef.current = true
-            event.currentTarget.blur()
-          }
-        }}
       />
       <span className="khg-number-unit" aria-hidden="true">
         {unit}
@@ -295,7 +253,7 @@ export default function KevinHudGradientEditor({
                 aria-label="渐变角度"
                 onChange={(event) =>
                   update({
-                    angle: clampNumber(Number(event.target.value), 0, 360, value.angle)
+                    angle: clampHudNumber(Number(event.target.value), 0, 360, value.angle)
                   })
                 }
               />
@@ -416,7 +374,7 @@ export default function KevinHudGradientEditor({
                           aria-label={`色标 ${index + 1} 位置`}
                           onChange={(event) =>
                             updateStop(index, {
-                              position: clampNumber(
+                              position: clampHudNumber(
                                 Number(event.target.value),
                                 0,
                                 100,

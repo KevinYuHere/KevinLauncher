@@ -18,7 +18,9 @@ interface CollapseProps {
    * instead of overlapping.
    */
   header?: ReactNode
-  children: ReactNode
+  /** A deferred body is mounted on demand and kept through the closing animation.
+   * Use this only for editors whose drafts live outside the drawer. */
+  children: ReactNode | (() => ReactNode)
 }
 
 /**
@@ -40,6 +42,29 @@ export default function Collapse({ open, header, children }: CollapseProps): Rea
   const headerRef = useRef<HTMLDivElement>(null)
   const [headerHeight, setHeaderHeight] = useState(0)
   const hasHeader = header != null && header !== false
+  const reveal = useRef<HTMLDivElement | null>(null)
+  const deferred = typeof children === 'function'
+  const [keepBody, setKeepBody] = useState(false)
+
+  useEffect(() => {
+    if (!deferred) return
+    if (open) {
+      setKeepBody(true)
+      return
+    }
+    if (!keepBody) return
+    const transition = reveal.current?.getAnimations().find(animation =>
+      animation instanceof CSSTransition && animation.transitionProperty === 'grid-template-rows'
+    )
+    if (!transition) {
+      setKeepBody(false)
+      return
+    }
+    let current = true
+    const release = (): void => { if (current) setKeepBody(false) }
+    void transition.finished.then(release, release)
+    return () => { current = false }
+  }, [open, deferred, keepBody])
 
   useEffect(() => {
     const el = headerRef.current
@@ -78,13 +103,16 @@ export default function Collapse({ open, header, children }: CollapseProps): Rea
       )}
       <div
         className="collapse-reveal"
-        ref={(el) => { if (el) el.inert = !open }}
+        ref={el => {
+          reveal.current = el
+          if (el) el.inert = !open
+        }}
         aria-hidden={!open}
       >
         <div className="collapse-inner">
           {/* Descendant headers use the accumulated height as their sticky top. */}
           <StickyHeaderOffset.Provider value={inheritedStickyTop + ownStickyHeight}>
-            {children}
+            {deferred ? (open || keepBody) && children() : children}
           </StickyHeaderOffset.Provider>
         </div>
       </div>

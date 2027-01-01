@@ -64,7 +64,11 @@ const api: KevinApi = {
   copyAppAppearance: (target, source, group) => ipcRenderer.invoke('apps:copyAppearance', target, source, group),
   addApp: (input: NewAppEntry) => ipcRenderer.invoke('apps:add', input),
   updateApp: (appId: string, patch: AppSettingsPatch) => ipcRenderer.invoke('apps:update', appId, patch),
-  removeApp: (id: string) => ipcRenderer.invoke('apps:remove', id),
+  removeApp: (id, includePhotos) => ipcRenderer.invoke('apps:remove', id, includePhotos),
+  archivedApps: () => ipcRenderer.invoke('archive:list'),
+  dailyFacts: () => ipcRenderer.invoke('daily:read'),
+  editDailyCard: (id, card) => ipcRenderer.invoke('daily:edit', id, card),
+  restoreArchivedApp: id => ipcRenderer.invoke('archive:restore', id),
   reorderApps: (ids: string[]) => ipcRenderer.invoke('apps:reorder', ids),
   getUiPrefs: () => ipcRenderer.invoke('ui:getPrefs'),
   setGamesRowHidden: (hidden: boolean) => ipcRenderer.invoke('ui:setGamesRowHidden', hidden),
@@ -195,12 +199,14 @@ const api: KevinApi = {
   gachaStats: (appId: string) => ipcRenderer.invoke('gacha:stats', appId),
   gachaPage: (appId: string, group: string, showSecond: boolean, offset: number, rank?: number) =>
     ipcRenderer.invoke('gacha:page', appId, group, showSecond, offset, rank),
-  gachaClear: (appId: string) => ipcRenderer.invoke('gacha:clear', appId),
+  gachaClear: (appId, account) => ipcRenderer.invoke('gacha:clear', appId, account),
+  saveDrawPlan: (appId, account, rule, plan) => ipcRenderer.invoke('gacha:plan', appId, account, rule, plan),
+  saveDrawTicket: (png) => ipcRenderer.invoke('gacha:ticket', png),
   gachaUpdateMiHoYo: (appId: string, url: string, mode?: 'incremental' | 'full') =>
     ipcRenderer.invoke('gacha:updateMiHoYo', appId, url, mode),
   gachaLoginArknights: (appId: string) => ipcRenderer.invoke('gacha:loginArknights', appId),
   gachaScanUrl: (appId: string) => ipcRenderer.invoke('gacha:scanUrl', appId),
-  gachaExport: (appId: string) => ipcRenderer.invoke('gacha:export', appId),
+  gachaExport: (appId, account) => ipcRenderer.invoke('gacha:export', appId, account),
   gachaImport: (appId: string) => ipcRenderer.invoke('gacha:import', appId),
   gachaSavePetitManual: (appId: string, submission: PetitManualSubmission) =>
     ipcRenderer.invoke('gacha:savePetitManual', appId, submission),
@@ -220,6 +226,13 @@ const api: KevinApi = {
     ipcRenderer.invoke('gameHistory:screenshot:commit', appId, batchId, confirmation),
   gameHistoryPetitOcr: (appId: string): Promise<PetitHistoryOcrResult | null> =>
     ipcRenderer.invoke('gameHistory:petit:ocr', appId),
+  updateQueue: change => ipcRenderer.invoke('queue:edit', change),
+  updateCapacity: appId => ipcRenderer.invoke('queue:capacity', appId),
+  onQueueChanged: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('queue:changed', listener)
+    return () => { ipcRenderer.removeListener('queue:changed', listener) }
+  },
   updateInfo: (appId: string, detail?: boolean, fresh?: boolean) =>
     ipcRenderer.invoke('update:info', appId, detail, fresh),
   updateStart: (appId: string, mode: 'update' | 'preDownload', installerRef?: IdentityVInstallerRef) =>

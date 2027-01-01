@@ -28,11 +28,15 @@ vi.mock('../src/main/ipc/context', () => ({
   }
 }))
 vi.mock('../src/main/services/appStore', () => ({
-  AppStore: { load: mocks.load },
-  requireApp: (config: { apps: { id: string }[] }, id: string) => {
-    const entry = config.apps.find((entry) => entry.id === id)
-    if (!entry) throw new Error('应用不存在')
-    return entry
+  AppStore: {
+    findApp: async (id: string) => (await mocks.load()).apps.find((a: {id: string}) => a.id === id),
+    gameBinding: async (id: string, includeArchive: boolean) => {
+      const config = await mocks.load()
+      const apps: {id: string}[] = includeArchive ? [...config.apps, ...config.archivedApps ?? []] : config.apps
+      const entry = apps.find(a => a.id === id)
+      if (!entry) throw new Error('应用不存在')
+      return entry
+    }
   }
 }))
 vi.mock('../src/main/gacha/gachaFiles', () => ({ readGachaArchive: vi.fn() }))
@@ -71,6 +75,12 @@ beforeEach(() => {
 })
 
 describe('gacha IPC admission', () => {
+  it('refuses to clear a UID during an in-flight history sync for that game', async () => {
+    registerGachaIpc(id => id === fixture.id)
+    await expect(call('gacha:clear', fixture.id, '["genshin","42",null]')).rejects.toThrow('正在获取')
+    expect(mocks.clear).not.toHaveBeenCalled()
+  })
+
   it('does not scan the launcher directory when the app has no absolute game path', async () => {
     await expect(call('gacha:scanUrl', fixture.id)).resolves.toBeNull()
     expect(mocks.scan).not.toHaveBeenCalled()
@@ -83,6 +93,15 @@ describe('gacha IPC admission', () => {
     expect(mocks.clear).not.toHaveBeenCalled()
     expect(mocks.exportArchive).not.toHaveBeenCalled()
     expect(mocks.page).not.toHaveBeenCalled()
+  })
+
+  it('admits read-only history from the archive and blocks foreign groups or deletion', async () => {
+    mocks.load.mockResolvedValue({ apps: [], archivedApps: [fixture] })
+    await call('gacha:page',fixture.id,'["genshin","42","301"]',false,0,5)
+    expect(mocks.page).toHaveBeenCalledWith(fixture.id,'["genshin","42","301"]',false,0,40,5)
+    await expect(call('gacha:page',fixture.id,'["zzz","42","2"]',false,0)).rejects.toThrow('已过期')
+    await expect(call('gacha:clear',fixture.id,'["genshin","42",null]')).rejects.toThrow('应用不存在')
+    expect(mocks.clear).not.toHaveBeenCalled()
   })
 
   it('rejects history from a fetch whose associated game changed before persistence', async () => {

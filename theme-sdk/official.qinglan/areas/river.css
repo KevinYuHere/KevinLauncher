@@ -1,0 +1,7 @@
+.surface {
+  background-image: url("assets/landscape.svg");
+  background-size: 100% auto;
+  background-position: center bottom;
+  background-repeat: no-repeat;
+  opacity: .94;
+}

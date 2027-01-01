@@ -31,6 +31,7 @@ import InlineEdit from './InlineEdit'
 import Icon from './Icon'
 import Segmented from './Segmented'
 import Select from './Select'
+import Switch from './Switch'
 
 
 /** Project repository (shown in the "About" section). */
@@ -64,9 +65,19 @@ const REFERENCED_PROJECTS: { name: string; note: string; url: string }[] = [
   }
 ]
 
-// Settings page with two tabs that slide on the card itself (so the frosted
-// glass behind stays put): per-app appearance/background, and launcher-wide
-// icon/font/behavior/backup. All values are controlled by App.tsx.
+// Storage groups describe what each existing command actually clears. Kept
+// data is shown separately and can never become an input to Clean All.
+const CACHE_GROUPS = [
+  { kind: 'staging', name: '旧版本更新残留', action: '清理更新残留', disk: 'staleStaging' },
+  { kind: 'thumbs', name: '图库缩略图', action: '清理缩略图', disk: 'legacyThumbs', memory: 'thumbnailMemory' },
+  { kind: 'wallpaper', name: '壁纸处理缓存', action: '清理壁纸缓存', disk: 'wallpaperDisk', memory: 'wallpaperMemory' },
+  { kind: 'logs', name: '启动器日志', action: '清理日志', disk: 'logs' },
+  { kind: 'models', name: '旧版壁纸模型', action: '清理旧版模型缓存', disk: 'models' }
+] as const
+const RETAINED_GROUPS = [
+  ['未完成的更新', 'retainedStaging'], ['游戏更新缓存', 'gameCache'],
+  ['壁纸与图标文件', 'media'], ['更新备份与恢复文件', 'recovery']
+] as const
 interface SettingsViewProps {
   upgradeDiscovery?: ReleaseOperation
   entry: AppEntry | null
@@ -74,7 +85,8 @@ interface SettingsViewProps {
   onBack: () => void
   /** Merge a partial change into the app (name / addon / dirs / monitors …). */
   onPatchEntry: (patch: AppSettingsPatch) => void
-  onRemove: () => void
+  onRemove: (includePhotos: boolean) => void
+  onOpenHub?: (page: 'archive' | 'daily' | 'downloads') => void
   /** Jump to a module's settings section (auto-expanded). */
   onOpenModuleSettings: (section: 'launch') => void
   launcher: LauncherSettings
@@ -107,7 +119,7 @@ export default function SettingsView({
   addons,
   onBack,
   onPatchEntry,
-  onRemove,
+  onRemove, onOpenHub,
   onOpenModuleSettings,
   launcher,
   version,
@@ -127,6 +139,8 @@ export default function SettingsView({
 }: SettingsViewProps): ReactElement {
   const library = useThemeLibrary()
   const [selectedTab, setTab] = useState<'game' | 'launcher'>(entry ? 'game' : 'launcher')
+  const [backupPhotos, setBackupPhotos] = useState(false)
+  useEffect(() => setBackupPhotos(false), [entry?.id])
   const tab = entry ? selectedTab : 'launcher'
   const [dir, setDir] = useState(1)
   const [exportThemes, setExportThemes] = useState(false)
@@ -174,6 +188,10 @@ export default function SettingsView({
     window: '登录 Windows 后自动打开启动器窗口',
     tray: '登录后静默启动到系统托盘，不显示窗口'
   }
+  const sizeOf = (field: keyof UsageReport): string => {
+    const bytes = usage?.[field]
+    return bytes == null ? '—' : formatBytes(bytes)
+  }
 
   return (
     <div className="page" ref={pageRef}>
@@ -183,23 +201,21 @@ export default function SettingsView({
           <p className="page-subtitle">{tab === 'game' && entry ? `应用 · ${entry.name}` : '启动器本体'}</p>
         </div>
         <div className="page-actions">
-          <button className="btn ghost" onClick={onBack}>
-            返回主页
+          {entry && <Segmented
+            variant="tab"
+            value={tab}
+            onChange={(value) => switchTab(value as 'game' | 'launcher')}
+            options={[
+              { value: 'game', label: '应用设置' },
+              { value: 'launcher', label: '启动器设置' }
+            ]}
+          />}
+          <button className="btn ghost page-back" onClick={onBack}>
+            <Icon name="chevronLeft" size={16} />返回主页
           </button>
         </div>
       </div>
-
       <div className="page-body">
-        {entry && <Segmented
-          variant="tab"
-          value={tab}
-          onChange={(value) => switchTab(value as 'game' | 'launcher')}
-          options={[
-            { value: 'game', label: '应用设置' },
-            { value: 'launcher', label: '启动器设置' }
-          ]}
-        />}
-
         <div
           ref={tabPanelRef}
           className="tab-panel"
@@ -213,6 +229,7 @@ export default function SettingsView({
                 desc="主页与列表中的应用名称"
                 action={
                   <InlineEdit
+                    ariaLabel="应用显示名称"
                     value={entry.name}
                     placeholder="我的应用"
                     onCommit={(value) => onPatchEntry({ name: value })}
@@ -224,6 +241,7 @@ export default function SettingsView({
                 desc={addons.find((a) => a.id === entry.addonId)?.name ?? '未绑定（普通应用）'}
                 action={
                   <Select
+                    ariaLabel="当前应用绑定的游戏模块"
                     value={entry.addonId ?? ''}
                     options={[
                       { value: '', label: '（不绑定）' },
@@ -311,6 +329,7 @@ export default function SettingsView({
                     desc="一般不用填写。用脚本或快捷方式启动时，填写游戏目录内实际运行的进程名，启动器才能确认游戏已运行；多个用英文逗号分隔"
                     action={
                       <InlineEdit
+                        ariaLabel="跟踪进程名"
                         className="wide"
                         value={entry.monitorProcessNames.join(', ')}
                         placeholder="例如：YuanShen.exe"
@@ -327,12 +346,15 @@ export default function SettingsView({
                   />
               </Collapse>
 
-              <div className="settings-group-title">危险操作</div>
+              <div className="settings-group-title">游戏档案馆</div>
+              {entry?.screenshotDirectory && <Row name="归档时备份图库照片"
+                desc="复制图库最近 3000 张照片到启动器数据目录，保留原图。关闭时只保留原路径。"
+                action={<Switch checked={backupPhotos} onChange={setBackupPhotos} title="备份图库照片" />} />}
               <Row
-                name="移除应用"
-                desc="仅从启动器中移除，磁盘上的文件和游戏数据不会被删除"
+                name="移除并归档"
+                desc="保留图标、壁纸、时长和抽卡记录，可从启动器设置中的档案馆恢复。"
                 action={
-                  <button className="btn sm danger" onClick={onRemove}>
+                  <button className="btn sm danger" onClick={() => onRemove(backupPhotos)}>
                     从启动器移除
                   </button>
                 }
@@ -341,6 +363,16 @@ export default function SettingsView({
           ) : (
             <div className="settings">
               {((upgradeDiscovery && !upgradeDiscovery.reviewed) || hasGameProfiles(library)) && <GameDiscovery upgrade={upgradeDiscovery}/>}
+              <div className="settings-group-title">启动器功能</div>
+              <Row name="日常中心" desc="在应用栏显示独立的日常入口，按游戏和账号整理每日目标与体力。"
+                action={<div className="page-actions">{launcher.dailyCenter && <button className="btn sm" onClick={() => onOpenHub?.('daily')}>打开</button>}
+                  <Switch checked={!!launcher.dailyCenter} title="日常中心" onChange={dailyCenter => onSetBehavior({dailyCenter})} /></div>} />
+              <Row name="动态主页" desc="在应用信息卡中显示当前版本、时段、更新状态与近期游玩趋势。"
+                action={<Switch checked={!!launcher.dynamicHome} title="动态主页" onChange={dynamicHome => onSetBehavior({dynamicHome})} />} />
+              <Row name="游戏档案馆" desc="查看已归档的记录、图库和纪念票根，或恢复应用。"
+                action={<button className="btn sm" onClick={() => onOpenHub?.('archive')}>打开档案馆</button>} />
+              <Row name="更新中心" desc="统一安排多个游戏的更新与预下载。"
+                action={<button className="btn sm" onClick={() => onOpenHub?.('downloads')}>管理更新</button>} />
               <div className="settings-group-title">启动行为</div>
               <Row
                 name="点击窗口关闭按钮（×）"
@@ -421,50 +453,37 @@ export default function SettingsView({
                 }
               />
 
-              <div className="settings-section">
+              <div className="settings-section storage-section">
                 <div className="settings-section-title">存储与清理</div>
-                {([
-                  ['旧版本更新残留', 'staleStaging'],
-                  ['未完成更新（保留续传）', 'retainedStaging'],
-                  ['图库缩略图（内存）', 'thumbnailMemory'],
-                  ['图库缩略图（磁盘）', 'legacyThumbs'],
-                  ['壁纸处理缓存（内存）', 'wallpaperMemory'],
-                  ['壁纸处理缓存（磁盘）', 'wallpaperDisk'],
-                  ['旧版本下载的壁纸模型', 'models'],
-                  ['启动器日志', 'logs'],
-                  ['游戏更新缓存', 'gameCache'],
-                  ['壁纸与图标文件', 'media'],
-                  ['更新备份与恢复文件', 'recovery']
-                ] as const).map(([label, field]) => (
-                  <div className="about-line" key={field}>
-                    <span className="about-key">{label}</span>
-                    <span className="usage-value">{usage?.[field] == null ? '—' : formatBytes(usage[field])}</span>
-                  </div>
-                ))}
-                <p className="hint">
-                  全部清理会删除旧版本更新残留、图库缩略图、壁纸处理缓存和日志；正在使用的壁纸与图标不会删除。
-                </p>
-                <div className="media-row" style={{ gap: 8, marginTop: 12 }}>
-                  <button className="btn sm" disabled={cleaningUsage} onClick={() => onCleanUsage(['staging'])}>
-                    清理更新残留
-                  </button>
-                  <button className="btn sm" disabled={cleaningUsage} onClick={() => onCleanUsage(['thumbs'])}>
-                    清理缩略图
-                  </button>
-                  <button className="btn sm" disabled={cleaningUsage} onClick={() => onCleanUsage(['wallpaper'])}>
-                    清理壁纸缓存
-                  </button>
-                  <button className="btn sm" disabled={cleaningUsage} onClick={() => onCleanUsage(['models'])}>清理旧版模型缓存</button>
-                  <button className="btn sm" disabled={cleaningUsage} onClick={() => onCleanUsage(['logs'])}>
-                    清理日志
-                  </button>
-                  <button
-                    className="btn sm ghost"
-                    disabled={cleaningUsage}
-                    onClick={() => onCleanUsage(['staging', 'thumbs', 'wallpaper', 'logs', 'models'])}
-                  >
-                    全部清理
-                  </button>
+                <div className="storage-list">
+                  {CACHE_GROUPS.map(group => (
+                    <div className="storage-row" key={group.kind}>
+                      <span className="about-key">{group.name}</span>
+                      <div className="storage-sizes">
+                        {'memory' in group && (
+                          <span className="usage-value"><small>内存</small> {sizeOf(group.memory)}</span>
+                        )}
+                        <span className="usage-value"><small>磁盘</small> {sizeOf(group.disk)}</span>
+                      </div>
+                      <button className="btn sm" disabled={cleaningUsage} onClick={() => onCleanUsage([group.kind])}>
+                        {group.action}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="about-line storage-summary">
+                  <span className="hint">全部清理仅处理以上五项。未完成的更新仍可续传。</span>
+                  <button className="btn sm ghost" disabled={cleaningUsage}
+                    onClick={() => onCleanUsage(CACHE_GROUPS.map(group => group.kind))}>全部清理</button>
+                </div>
+                <div className="storage-kept">
+                  <div className="settings-name">以下内容会保留</div>
+                  {RETAINED_GROUPS.map(([name, field]) => (
+                    <div className="about-line" key={field}>
+                      <span className="about-key">{name}</span>
+                      <span className="usage-value">{sizeOf(field)}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
 
@@ -511,6 +530,7 @@ export default function SettingsView({
                 }
                 action={
                   <InlineEdit
+                    ariaLabel="下载速度上限（MB/s）"
                     className="wide"
                     value={String(launcher.downloadLimitMbps)}
                     placeholder="0（不限速）"
@@ -532,7 +552,7 @@ export default function SettingsView({
                 }
               />
 
-              <div className="settings-section">
+              <div className="settings-section about-section">
                 <div className="settings-section-title">关于 · 开源与致谢</div>
 
                 <div className="about-line">
@@ -541,7 +561,7 @@ export default function SettingsView({
                     className="about-link"
                     onClick={() => void window.api.openExternal(REPO_URL)}
                   >
-                    {REPO_URL}
+                    <Icon name="link" size={14} />{REPO_URL.replace(/^https?:\/\//, '')}
                   </button>
                 </div>
 
@@ -569,7 +589,7 @@ export default function SettingsView({
                           title={project.url}
                           onClick={() => void window.api.openExternal(project.url)}
                         >
-                          {project.url.replace(/^https?:\/\//, '')}
+                          <Icon name="link" size={14} />{project.url.replace(/^https?:\/\//, '')}
                         </button>
                       </div>
                     ))}

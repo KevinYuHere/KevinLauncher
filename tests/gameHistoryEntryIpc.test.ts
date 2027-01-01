@@ -17,7 +17,7 @@ import type {
 } from '../src/main/gacha/screenshotHistoryTypes'
 import { EndfieldHistoryError } from '../src/main/gacha/endfieldHistoryApi'
 import { parseStoredState, validateEndfieldSyncState } from '../src/main/gacha/endfieldSyncState'
-import { registerGameHistoryImportIpc } from '../src/main/ipc/gameHistoryImport'
+import { historyBusy, registerGameHistoryImportIpc } from '../src/main/ipc/gameHistoryImport'
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -379,7 +379,9 @@ describe('Endfield history entry IPC', () => {
       total: 1,
       checkpointSaved: true
     })
-    expect(mocks.gachaAdd).toHaveBeenCalledWith(ENDFIELD_ID, [record])
+    expect(mocks.gachaAdd).toHaveBeenCalledWith(ENDFIELD_ID, [record], {
+      online: true, account: JSON.stringify(['endfield',UID,SERVER])
+    })
     expect(mocks.broadcast).toHaveBeenCalledWith('gacha:changed', ENDFIELD_ID)
     expect(mocks.broadcast).toHaveBeenCalledWith('gameHistory:progress', expect.objectContaining({
       source: 'endfield', phase: 'saving'
@@ -698,11 +700,14 @@ describe('NTE screenshot history entry IPC', () => {
       NTE_ID, analysis.preview.batchId, screenshotConfirmation(preview)
     ])
     await waitUntil(() => mocks.gachaAdd.mock.calls.length === 1)
+    expect(historyBusy(NTE_ID)).toBe(true)
+    expect(historyBusy(ENDFIELD_ID)).toBe(false)
     await expect(call('gameHistory:screenshot:commit', [
       NTE_ID, analysis.preview.batchId, screenshotConfirmation(preview)
     ])).rejects.toThrow('正在保存')
     pending.resolve(5)
     await expect(first).resolves.toMatchObject({ added: 5 })
+    expect(historyBusy(NTE_ID)).toBe(false)
     expect(mocks.gachaAdd).toHaveBeenCalledOnce()
   })
 

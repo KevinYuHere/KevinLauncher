@@ -276,6 +276,10 @@ export async function restoreSettingsBackup(
       if (ROOT_FILES.has(name.toLowerCase()) || name.toLowerCase().startsWith(`gacha${sep}`)) {
         const result = await loadJsonSafe<unknown>(source)
         if (result.status !== 'ok') throw new Error(`无法读取备份文件：${name}`)
+        // A backup can carry plans, never authorization to run them on this machine.
+        if (key === 'config.json' && isObject(result.value) && Array.isArray(result.value.updateQueue)) {
+          for (const task of result.value.updateQueue) task.hold = '已导入的预约，请核对游戏目录后继续'
+        }
         await writeFileAtomic(next, JSON.stringify(result.value, null, 2))
       } else {
         await fs.mkdir(dirname(next), { recursive: true })

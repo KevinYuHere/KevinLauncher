@@ -3,6 +3,7 @@ import type { UninstallerInfo } from '@shared/types'
 import { failureText, formatBytes } from '../format'
 import Checkbox from './Checkbox'
 import { Aurora } from './Installer'
+import Icon from './Icon'
 
 /**
  * Self-drawn uninstaller, opened by `KevinLauncher.exe --uninstall` — which is
@@ -66,24 +67,25 @@ export default function Uninstaller(): ReactElement {
           disabled={step === 'progress'}
           onClick={() => window.api.windowClose()}
         >
-          ✕
+          <Icon name="close" size={16} />
         </button>
       </header>
 
-      <main className="setup-main">
+      <main className="setup-main" key={step}>
+        {error && <div className="setup-warn setup-warn-block" role="alert">{error}</div>}
         {step === 'confirm' ? (
           <section className="setup-panel">
             <h1 className="setup-title-lg">卸载 KevinLauncher</h1>
             <p className="setup-sub">
-              将移除程序、快捷方式、Windows 卸载入口和开机自启设置。安装目录中你自己添加的文件会保留。
+              将移除程序、快捷方式、Windows 卸载入口和开机自启设置。你在安装目录中自行添加的文件会保留。
             </p>
 
             <ul className="setup-list">
-              <li>
+              <li className="setup-list-path">
                 <span>安装位置</span>
                 <em>{info?.installDir ?? '…'}</em>
               </li>
-              <li>
+              <li className="setup-list-path">
                 <span>安装目录占用</span>
                 <em>{info ? formatBytes(info.installSize) : '正在计算…'}</em>
               </li>
@@ -94,26 +96,18 @@ export default function Uninstaller(): ReactElement {
                 checked={keepUserData}
                 onChange={setKeepUserData}
                 label={<>
-                  保留用户数据{info
-                    ? `（${formatBytes(info.dataSize)}，含应用列表、使用时长、抽卡记录、图标与壁纸）`
-                    : '（正在计算大小…）'}
+                  <b>保留用户数据</b>
+                  <small>{info ? formatBytes(info.dataSize) : '正在计算大小…'}</small>
                   {info && <em className="setup-check-path">{info.dataDir}</em>}
                 </>}
               />
             </div>
-            <p className="setup-note">默认保留。重新安装后可继续使用这些数据。</p>
-
-            {!keepUserData && (
-              <div className="setup-warn">
-                取消勾选后，这个用户数据目录会被<b>永久删除</b>，无法恢复。
-              </div>
-            )}
-            {error && <div className="setup-warn setup-warn-block" role="alert">{error}</div>}
+            <p className="setup-note">用户数据包括应用列表、使用时长、抽卡记录、图标和壁纸。保留后，重新安装时可以继续使用。</p>
           </section>
         ) : (
           <section className="setup-panel">
             <h1 className="setup-title-lg">正在卸载</h1>
-            <p className="setup-sub">请不要关闭此窗口。移交完成后程序会自动退出。</p>
+            <p className="setup-sub">请保持此窗口打开。交给后台卸载程序后，窗口会自动关闭。</p>
             <div className="setup-bar" role="progressbar" aria-label="卸载进度">
               <span className="setup-bar-indeterminate" />
             </div>
@@ -127,6 +121,11 @@ export default function Uninstaller(): ReactElement {
       <footer className="setup-actions">
         {step === 'confirm' ? (
           <>
+            {!keepUserData && (
+              <div className="setup-warn" role="alert">
+                卸载时会<b>永久删除</b>上面的用户数据目录，无法恢复。
+              </div>
+            )}
             <button className="btn" onClick={() => window.api.windowClose()}>
               取消
             </button>

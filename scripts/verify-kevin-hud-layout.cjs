@@ -44,6 +44,7 @@ const ROOT = path.resolve(__dirname, '..')
 const PROFILE_PREFIX = 'kl-kevin-hud-layout-'
 const CHILD_REPORT_ENV = 'KEVIN_HUD_LAYOUT_CHILD_REPORT'
 const EVIDENCE_ENV = 'KEVIN_HUD_LAYOUT_EVIDENCE'
+const OFFSCREEN = process.env.KEVIN_HUD_LAYOUT_OFFSCREEN === '1'
 const HARD_TIMEOUT_MS = 45_000
 const WIDTH = 448
 const HEIGHT = 48
@@ -173,6 +174,9 @@ try {
   rendererPath = resolved.renderer
   preloadPath = resolved.preload
   prepareProfile()
+  // Geometry assertions are in integer CSS pixels. Match those coordinates
+  // even when Windows scales the monitor to a fractional device factor.
+  if (OFFSCREEN) app.commandLine.appendSwitch('force-device-scale-factor', '1')
   app.setName('kevin-hud-layout-smoke')
   app.setPath('userData', profilePaths.userData)
   app.setPath('sessionData', profilePaths.sessionData)
@@ -229,7 +233,7 @@ function relaunchUnderElectron() {
     {
       stdio: 'inherit',
       env: environment,
-      windowsHide: false
+      windowsHide: OFFSCREEN
     }
   )
   let reportWritten = false
@@ -2311,6 +2315,15 @@ async function mountScenario({ label, width, height, frame }) {
   const url = pathToFileURL(rendererPath)
   url.searchParams.set('kevinHud', '1')
   await win.loadURL(url.href)
+  if (OFFSCREEN) {
+    // A native Windows window can be taller than a 48 px HUD. The test
+    // surface must still use the exact unscaled viewport from the scenario.
+    win.webContents.enableDeviceEmulation({
+      screenPosition: 'desktop', screenSize: { width, height }, viewSize: { width, height },
+      viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 1, scale: 1
+    })
+    await until(execute, `innerWidth === ${width} && innerHeight === ${height}`, 'HUD viewport')
+  }
   await until(execute, `document.readyState === 'complete'`, `${label} document ready`)
   await until(
     execute,
@@ -2331,7 +2344,7 @@ async function mountScenario({ label, width, height, frame }) {
   assert.equal(bridge.nodeRequire, 'undefined', 'The HUD renderer must not expose Node require().')
 
   try {
-    win.showInactive()
+    if (!OFFSCREEN) win.showInactive()
   } catch {
     // Visibility is only needed so Chromium keeps layout/animation frames live.
   }
@@ -2378,6 +2391,7 @@ function createFixtureWindow(fixturePreload, width, height) {
     title: 'Kevin HUD layout smoke',
     webPreferences: {
       preload: fixturePreload,
+      offscreen: OFFSCREEN,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

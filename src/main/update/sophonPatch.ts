@@ -11,8 +11,8 @@ import { md5File } from '../services/hash'
 import { allowGameFileWrite } from '../services/writableGameFile'
 import { stagedWrites } from '../services/diskSpace'
 import { runTaskProcess } from '../services/taskProcess'
-import { sophonTemporaryFile, temporaryGameFile } from './hoyoTemp'
-import { hpatchzArgs } from './hoyoPatchArgs'
+import { sophonTemporaryFile } from './hoyoTemp'
+import { patchFilePath } from './hoyoPatchArgs'
 import { downloadGameFile, downloadManifest, getHoYoMetadata, hoyoFetch } from './hoyoNetwork'
 
 const CHUNK_API = 'https://downloader-api.mihoyo.com/downloader/sophon_chunk/api'
@@ -453,6 +453,8 @@ export async function collectPatchFiles(build: PatchBuild, version: string, blac
 }
 
 export interface PatchEstimateOptions {
+  /** Entries already classified in the detailed check. No second manifest pass. */
+  onOutput?: (bytes: number) => void
   /** Also look for resumable files created by 3.1.5 in this job's workspace. */
   work?: string
   /** Exact remaining bytes from the target CHUNK manifest for targets whose base cannot be patched. */
@@ -518,6 +520,7 @@ export async function estimatePatchTransfer(build: PatchBuild, version: string, 
     for (const task of group.tasks) {
       signal.throwIfAborted()
       if (!await targetNeeded(verifier, task)) continue
+      settings.onOutput?.(task.asset.size)
       if (!await sourceReady(verifier, task)) {
         repairs.set(resourceKey(task.asset.assetName), task)
         continue
@@ -550,18 +553,17 @@ export async function estimatePatchTransfer(build: PatchBuild, version: string, 
 
 interface PatchApplyContext {
   dir: string
-  work?: string
   withSpace: ReturnType<typeof stagedWrites>
   links?: HardLinkService
-  hpatchz: string
+  patchReader: string
   group: PatchGroup
   task: PatchTask
   signal: AbortSignal
   count: (bytes: number) => void
 }
 
-/** A complete archive supplies just the range consumed by the native patcher. */
-async function extractRange(blob: string, output: string, chunk: PatchChunk, signal: AbortSignal): Promise<void> {
+/** An unencoded entry is already the output file. */
+async function copyRawEntry(blob: string, output: string, chunk: PatchChunk, signal: AbortSignal): Promise<void> {
   if (!chunk.patchLength) {
     await fs.writeFile(output, '', { flag: 'wx' })
     return
@@ -571,7 +573,7 @@ async function extractRange(blob: string, output: string, chunk: PatchChunk, sig
     createWriteStream(output, { flags: 'wx' }), { signal })
 }
 
-async function applyPatchTask({ dir, work, links, hpatchz, group, task, signal, count, withSpace }: PatchApplyContext): Promise<void> {
+async function applyPatchTask({ dir, links, patchReader, group, task, signal, count, withSpace }: PatchApplyContext): Promise<void> {
   const { asset, chunk } = task
   const target = gamePath(dir, resourcePath(asset.assetName))
   const source = chunk.originalFileName ? gamePath(dir, resourcePath(chunk.originalFileName)) : undefined
@@ -598,16 +600,14 @@ async function applyPatchTask({ dir, work, links, hpatchz, group, task, signal, 
   const cached = await fileMatches(blob, group.size, group.md5, signal)
   const tmp = target + '.tmp'
   const raw = !source && (task.mode === 0 || task.mode === 1)
-  const range = cached
-    ? work ? temporaryGameFile(dir, work, 'patch-slices', target) : tmp + '.slice'
-    : slicePath(dir, group.name, chunk.patchOffset)
+  const input = cached ? blob : slicePath(dir, group.name, chunk.patchOffset)
   await requirePlainGamePath(dir, tmp)
-  await requirePlainGamePath(dir, range)
-  await withSpace(asset.size + (cached && raw ? 0 : chunk.patchLength), async () => {
+  if (!cached) await requirePlainGamePath(dir, input)
+  await withSpace(asset.size + (cached ? 0 : chunk.patchLength), async () => {
     if (!cached) {
       const url = group.category.diffUrlPrefix + '/' + group.name + group.category.diffSuffix
       await retryHoYo(() => downloadGameFile({
-        url, path: range, size: chunk.patchLength, offset: chunk.patchOffset, signal, onProgress: count
+        url, path: input, size: chunk.patchLength, offset: chunk.patchOffset, signal, onProgress: count
       }), signal)
     }
     signal.throwIfAborted()
@@ -615,16 +615,14 @@ async function applyPatchTask({ dir, work, links, hpatchz, group, task, signal, 
     await allowGameFileWrite(tmp)
     await fs.rm(tmp, { force: true })
     try {
-      if (cached) {
-        if (!raw) {
-          await fs.mkdir(dirname(range), { recursive: true })
-          await fs.rm(range, { force: true })
-        }
-        await extractRange(blob, raw ? tmp : range, chunk, signal)
-      } else if (raw) {
-        await fs.copyFile(range, tmp)
+      if (raw) {
+        if (cached) await copyRawEntry(input, tmp, chunk, signal)
+        else await fs.copyFile(input, tmp)
+      } else {
+        const args = [source ?? '', input, tmp].map(patchFilePath)
+        if (cached) args.push(String(chunk.patchOffset), String(chunk.patchLength))
+        await runTaskProcess(patchReader, args, { signal })
       }
-      if (!raw) await runTaskProcess(hpatchz, hpatchzArgs(source ?? '', range, tmp), { signal })
       signal.throwIfAborted()
       // A patch exception above leaves the base intact. After successful
       // generation, even an invalid result is handled by the repair step.
@@ -635,13 +633,12 @@ async function applyPatchTask({ dir, work, links, hpatchz, group, task, signal, 
       void links?.insert(target, asset.size, asset.md5)
     } finally {
       await fs.rm(tmp, { force: true }).catch(() => undefined)
-      if (cached && !raw) await fs.rm(range, { force: true }).catch(() => undefined)
     }
   })
 }
 
 export async function runSophonPatch(build: PatchBuild, version: string, dir: string, predownload: boolean,
-  hpatchz: string, blacklist: string[], progress: (done: number, total: number) => void, signal: AbortSignal,
+  patchReader: string, blacklist: string[], progress: (done: number, total: number) => void, signal: AbortSignal,
   links?: HardLinkService, prepared?: Awaited<ReturnType<typeof collectPatchFiles>>, finished = new Set<string>(),
   work?: string, concurrency?: number
 ): Promise<void> {
@@ -666,15 +663,18 @@ export async function runSophonPatch(build: PatchBuild, version: string, dir: st
     return
   }
 
-  const count = resourceProgress(tasks.reduce((sum, task) => sum + task.chunk.patchLength, 0), progress)
+  // Installation progress follows the target files, including locally reused patches.
+  const outputBytes = tasks.reduce((sum, task) => sum + task.asset.size, 0)
+  const total = outputBytes || tasks.reduce((sum, task) => sum + task.chunk.patchLength, 0)
+  const count = resourceProgress(total, progress)
   await forEachResource(tasks, signal, async (task, token) => {
     const { asset, chunk } = task
     if (!finished.has(asset.assetName)) {
-      await applyPatchTask({ dir, work: checked, links, hpatchz, group: byTask.get(task)!, task, signal: token,
+      await applyPatchTask({ dir, links, patchReader, group: byTask.get(task)!, task, signal: token,
         count: bytes => count(asset.assetName, bytes), withSpace })
       finished.add(asset.assetName)
     }
-    count(asset.assetName, chunk.patchLength)
+    count(asset.assetName, outputBytes ? asset.size : chunk.patchLength)
   }, true, concurrency)
   signal.throwIfAborted()
   await removeOutdatedFiles(dir, deletes.map(resourcePath), links)

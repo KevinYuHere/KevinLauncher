@@ -5,9 +5,10 @@ import {
 import type { AppEntry, GalleryItem } from '@shared/types'
 import { galleryImageKey, subscribeThumbnail, type Thumb } from '../gallery/thumbs'
 import { masonryLayout, verticalTile, visibleTiles, type TileBox } from '../gallery/masonry'
-import { failureText } from '../format'
+import { failureText, formatBytes, formatPhotoTime } from '../format'
 import { showToast } from './toast'
 import Icon from './Icon'
+import ScrollText from './ScrollText'
 
 const OVERSCAN = 420
 const NO_ITEMS: GalleryItem[] = []
@@ -47,13 +48,16 @@ function GalleryTile({
     })
   }, [item, onAspect, active])
   const openActions = (): void => { void window.api.galleryContextMenu(item.path) }
+  const date = formatPhotoTime(item.mtimeMs)
+  const size = formatBytes(item.size)
   return (
     <button
       type="button"
       className="gallery-thumb"
       data-tile-index={index}
+      data-slim={box.h < 64 || undefined}
       style={{ position: 'absolute', left: box.x, top: box.y, width: box.w, height: box.h }}
-      aria-label={`查看 ${item.name}`}
+      aria-label={`查看 ${item.name}，${date}，${size}`}
       title={item.name}
       onFocus={onFocus}
       onKeyDown={(event) => {
@@ -65,15 +69,27 @@ function GalleryTile({
       onClick={() => void window.api.galleryOpenViewer(paths, index)}
       onContextMenu={(event) => { event.preventDefault(); openActions() }}
     >
-      {thumb ? <img src={thumb.url} alt="" draggable={false} />
-        : <span className={failed ? 'thumb-placeholder' : 'thumb-skeleton'} />}
+      {thumb ? (
+        <>
+          <img src={thumb.url} alt="" draggable={false} />
+          <span className="thumb-caption" aria-hidden="true">
+            <time>{date}</time><span>{size}</span>
+          </span>
+        </>
+      ) : failed ? (
+        <span className="thumb-placeholder">
+          <Icon name="gallery" size={20} />
+          <span>缩略图不可用</span>
+        </span>
+      ) : <span className="thumb-skeleton" aria-hidden="true" />}
     </button>
   )
 }
 
 export default function GalleryView({ entry, active, range, onClearRange, onBack, onEdit }: GalleryViewProps): ReactElement {
   const dir = entry.screenshotDirectory
-  const scope = JSON.stringify([entry.id, dir])
+  const hasSource = !!(dir || entry.savedPhotos?.length)
+  const scope = JSON.stringify([entry.id, dir, entry.archivedAt, entry.savedPhotos?.length])
   const [listing, setListing] = useState<{ scope: string; items: GalleryItem[] }>()
   const [error, setError] = useState<{ scope: string; message: string }>()
   const [loading, setLoading] = useState(false)
@@ -94,7 +110,7 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
   const paths = useMemo(() => items.map((item) => item.path), [items])
 
   useEffect(() => {
-    if (!dir) {
+    if (!hasSource) {
       setLoading(false)
       return
     }
@@ -116,12 +132,12 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
       }
     ).finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [entry.id, dir, scope, refreshNumber])
+  }, [entry.id, hasSource, scope, refreshNumber])
 
   // Offering a known folder is read-only and only applies when there is no
   // configured directory. The main process re-checks it again before saving.
   useEffect(() => {
-    if (dir || !entry.addonId) {
+    if (hasSource || !entry.addonId || entry.archivedAt) {
       setSuggestion(null)
       return
     }
@@ -132,7 +148,7 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
       () => { if (current) setSuggestion(null) }
     )
     return () => { current = false }
-  }, [entry.id, entry.addonId, entry.gameDirectory, dir])
+  }, [entry.id, entry.addonId, entry.gameDirectory, hasSource, entry.archivedAt])
 
   const useSuggestedDirectory = async (): Promise<void> => {
     if (applyingSuggestion || choosingDirectory) return
@@ -203,7 +219,7 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
 
   const hasItems = items.length > 0
   const listingError = error?.scope === scope ? error : undefined
-  const showGrid = Boolean(dir && hasItems && !listingError)
+  const showGrid = Boolean(hasSource && hasItems && !listingError)
   useLayoutEffect(() => {
     const page = pageRef.current
     const grid = gridRef.current
@@ -269,9 +285,9 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
     <div className="page gallery-page" ref={pageRef}>
       <div className="page-header">
         <div>
-          <h1 className="page-title">{range ? '本次游戏截图' : '图库'} · {entry.name}</h1>
+          <h1 className="page-title"><span className="page-heading">{range ? '本次游戏截图' : '图库'}</span><ScrollText className="page-context" text={entry.name} revealOnFocus /></h1>
           <p className="page-subtitle" aria-live="polite">
-            {dir
+            {hasSource
               ? listingError
                 ? '读取失败'
                 : loading
@@ -282,24 +298,25 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
         </div>
         <div className="page-actions">
           {range && <button className="btn" onClick={onClearRange}>查看全部截图</button>}
-          {dir && (
+          {dir && !(entry.archivedAt && entry.savedPhotos?.length) && (
             <button className="btn" onClick={() => void window.api.openPath(dir)}>
               打开截图文件夹
             </button>
           )}
           <button
             className="btn"
-            disabled={!dir || loading}
+            disabled={!hasSource || loading}
             aria-label="刷新截图列表"
             onClick={() => setRefreshNumber((n) => n + 1)}
           >
             刷新
           </button>
-          <button className="btn ghost" onClick={onBack}>返回主页</button>
+          <button className="btn ghost page-back" onClick={onBack}>
+            <Icon name="chevronLeft" size={16} />{entry.archivedAt ? '返回档案馆' : '返回主页'}</button>
         </div>
       </div>
       <div className="page-body" aria-busy={loading}>
-        {!dir ? (
+        {!hasSource ? (
           <div className="panel"><div className="empty">
             <div className="empty-icon" aria-hidden="true"><Icon name="gallery" size={28} /></div>
             <div className="empty-title">还没有设置截图目录</div>
@@ -343,7 +360,7 @@ export default function GalleryView({ entry, active, range, onClearRange, onBack
           <div className="panel"><div className="empty" role="alert">
             <div className="empty-title">无法读取截图目录</div>
             <div>{listingError.message}</div>
-            <button className="btn primary" style={{ marginTop: 12 }} onClick={onEdit}>打开设置</button>
+            <button className="btn primary" style={{ marginTop: 12 }} onClick={onEdit}>{entry.archivedAt ? '返回档案馆' : '打开设置'}</button>
           </div></div>
         ) : !hasItems ? (
           <div className="panel"><div className="empty">

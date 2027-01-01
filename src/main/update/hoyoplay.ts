@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import type { UpdateInfo } from '@shared/types'
+import type { UpdateFootprint, UpdateInfo } from '@shared/types'
 import { estimateChunkTransfer, getSophonBuild } from './sophon'
 import { getSophonPlan, selectCategories } from './sophonPlan'
 import { gamePath, getScenario, selectionFiles } from './hoyoFiles'
@@ -77,6 +77,7 @@ export interface PackageFile {
   url: string
   md5?: string
   size: number
+  outputSize?: number
   name: string
   /** Voice-language field for audio packages (`zh-cn`, …); absent for game pkgs. */
   language?: string
@@ -93,6 +94,7 @@ interface RawPkg {
   url?: string
   md5?: string
   size?: string
+  decompressed_size?: string
 }
 interface RawMajor {
   res_list_url?: string
@@ -141,6 +143,8 @@ function toFile(pkg: RawPkg & { language?: string }): PackageFile {
     url,
     md5: pkg.md5,
     size: Number(pkg.size ?? 0),
+    ...(Number.isSafeInteger(Number(pkg.decompressed_size)) && Number(pkg.decompressed_size) > 0
+      ? { outputSize: Number(pkg.decompressed_size) } : {}),
     name: basename(url),
     language: pkg.language
   }
@@ -177,6 +181,7 @@ export interface HoYoUpdateCheckOptions {
 }
 
 interface TransferTarget {
+  footprint?: UpdateFootprint
   /** Advertised package/patch bytes before local reuse. */
   advertised: number
   /** Exact local-reuse estimate; only present for a detailed check. */
@@ -186,6 +191,8 @@ interface TransferTarget {
 }
 
 interface DetailOutcome {
+  mainFootprint?: UpdateFootprint
+  preDownloadFootprint?: UpdateFootprint
   mainRemainingBytes?: number
   preDownloadRemainingBytes?: number
   mainRemainingUnknown?: boolean
@@ -250,18 +257,22 @@ async function chunkTarget(
   const advertised = advertisedPlanBytes(plan, localVersion)
   if (!detail) return { advertised }
   const work = gameWorkKey(game, localVersion, target.tag, predownload ? 'preDownload' : 'update')
+  let outputs = 0
+  const onOutput = (bytes: number) => { outputs += bytes }
   if (plan.kind === 'patch') {
     const repairs: string[] = []
     const remaining = await estimatePatchTransfer(plan.patch, localVersion, gameDir, filters.blacklist,
       predownload, signal, {
         work,
+        onOutput,
         onNeedsVerification: targets => repairs.push(...targets)
       })
-    return { advertised, remaining: checkedBytes(remaining), conservative: repairs.length > 0 }
+    return { advertised, remaining: checkedBytes(remaining), conservative: repairs.length > 0,
+      footprint: { format: 'LDIFF', outputs, transfer: remaining } }
   }
   const remaining = await estimateChunkTransfer(plan.build, plan.localBuild, gameDir, filters.blacklist,
-    predownload, signal)
-  return { advertised, remaining: checkedBytes(remaining) }
+    predownload, signal, onOutput)
+  return { advertised, remaining: checkedBytes(remaining), footprint: { format: 'CHUNK', outputs, transfer: remaining } }
 }
 
 async function packageTarget(
@@ -273,11 +284,14 @@ async function packageTarget(
   if (!detail) return { advertised }
   const work = gameWorkKey(game, localVersion, pkg.version, predownload ? 'preDownload' : 'update')
   const remaining = checkedBytes(await estimatePackageTransfer(gameDir, files, work, signal))
+  const outputs = files.every(file => file.outputSize !== undefined)
+    ? files.reduce((sum, file) => sum + file.outputSize!, 0) : undefined
+  const footprint: UpdateFootprint = { format: 'FILE', transfer: remaining, outputs }
   // The final verification re-downloads missing game files from the resource
   // list. A zero archive estimate therefore cannot promise a zero-byte task.
   return !predownload && remaining === 0
-    ? { advertised, conservative: true }
-    : { advertised, remaining }
+    ? { advertised, conservative: true, footprint }
+    : { advertised, remaining, footprint }
 }
 
 export async function getHoYoUpdateInfo(
@@ -387,6 +401,7 @@ export async function getHoYoUpdateInfo(
           if (info.hasUpdate) {
             const target = await chunkTarget(game, scanDir, mainBranch, mainBranch, localVersion, audio,
               filters, scenario, scanSignal, true, false)
+            out.mainFootprint = target.footprint
             if (target.remaining !== undefined && !(target.conservative && target.remaining === 0)) {
               out.mainRemainingBytes = target.remaining
             }
@@ -398,12 +413,14 @@ export async function getHoYoUpdateInfo(
           if (pdNewer && preBranch) {
             const target = await chunkTarget(game, scanDir, mainBranch, preBranch, localVersion, audio,
               filters, scenario, scanSignal, true, true)
+            out.preDownloadFootprint = target.footprint
             if (target.remaining !== undefined) out.preDownloadRemainingBytes = target.remaining
           }
         } else if (mode === 'package') {
           if (mainPackage && info.hasUpdate) {
             const target = await packageTarget(game, scanDir, localVersion, mainPackage, audio,
               true, false, scanSignal)
+            out.mainFootprint = target.footprint
             if (target.remaining !== undefined) {
               out.mainRemainingBytes = target.remaining
             } else {
@@ -414,6 +431,7 @@ export async function getHoYoUpdateInfo(
           if (prePackage && pdNewer) {
             const target = await packageTarget(game, scanDir, localVersion, prePackage, audio,
               true, true, scanSignal)
+            out.preDownloadFootprint = target.footprint
             if (target.remaining !== undefined) out.preDownloadRemainingBytes = target.remaining
           }
         }
@@ -427,6 +445,8 @@ export async function getHoYoUpdateInfo(
       })
       if (outcome) {
         info.localReuseChecked = true
+        if (outcome.mainFootprint) info.mainFootprint = outcome.mainFootprint
+        if (outcome.preDownloadFootprint) info.preDownloadFootprint = outcome.preDownloadFootprint
         if (outcome.mainRemainingBytes !== undefined) info.mainRemainingBytes = outcome.mainRemainingBytes
         if (outcome.preDownloadRemainingBytes !== undefined) {
           info.preDownloadRemainingBytes = outcome.preDownloadRemainingBytes

@@ -75,16 +75,21 @@ export function useGameUpdates(apps: AppEntry[], view: string, currentId: string
     })
   }, [checks, checkUpdate])
 
+  // The central queue can keep running while no renderer is attached. Recover
+  // in-memory status only; never request a game version or read a cache here.
+  const statusIds = JSON.stringify(view === 'downloads' ? apps.filter(a => a.addonId).map(a => a.id) :
+    currentId ? [currentId] : [])
   useEffect(() => {
-    if (!currentId) return
     let alive = true
-    const revision = updateProgressRevisions.current.get(currentId)
-    void window.api.updateStatus(currentId).then((status) => {
-      if (!alive || revision !== updateProgressRevisions.current.get(currentId)) return
-      setUpdateStatuses((prev) => ({ ...prev, [currentId]: status }))
-    }).catch(console.error)
+    for (const id of JSON.parse(statusIds) as string[]) {
+      const revision = updateProgressRevisions.current.get(id)
+      void window.api.updateStatus(id).then(status => {
+        if (!alive || revision !== updateProgressRevisions.current.get(id)) return
+        setUpdateStatuses(prev => ({ ...prev, [id]: status }))
+      }).catch(console.error)
+    }
     return () => { alive = false }
-  }, [currentId])
+  }, [statusIds])
 
   return { updateInfos, updateStatuses, checkUpdate }
 }

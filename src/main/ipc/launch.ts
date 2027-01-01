@@ -113,7 +113,7 @@ export async function assertGameLaunchAllowed(directory: string): Promise<void> 
   }
 }
 
-export function registerLaunchIpc(): void {
+export function registerLaunchIpc(installReserved?: (id: string) => boolean): void {
   handleIpc('apps:launch', async (e, id: string, methodId?: string) => {
     const store = await AppStore.load()
     const entry = store.apps.find((a) => a.id === id)
@@ -140,6 +140,7 @@ export function registerLaunchIpc(): void {
         directories.add(await realDirectoryPath(candidate).catch(() => candidate))
       }
       for (const directory of directories) await assertGameLaunchAllowed(directory)
+      if (installReserved?.(id)) throw new Error('游戏正在更新，请等更新完成后再启动')
     } catch (error) {
       return { ok: false, pid: null, elevated: false, error: launchError(error) }
     }

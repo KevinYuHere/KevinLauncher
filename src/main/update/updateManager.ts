@@ -15,7 +15,7 @@ import type { HoYoGame } from './hoyoplay'
 import { prepareHoYoJob } from './hoyoJob'
 import { HoYoWorkerStopped } from './hoyoWorker'
 import type { HoYoPhase, HoYoSteps } from './hoyoSchedule'
-import { withHoYoNetwork } from './hoyoNetwork'
+import { receivedHoYoBytes, withHoYoNetwork } from './hoyoNetwork'
 import { currentAppVersion } from '../services/appVersion'
 import { trialBuild } from '@shared/buildIdentity'
 import {
@@ -117,6 +117,10 @@ export class UpdateManager {
     }
   }
 
+  hasActiveWork(): boolean {
+    return this.stopping || this.activeInstalls.size > 0 || this.stopSimulation.size > 0
+  }
+
   status(appId: string): UpdateStatus {
     const job = this.jobs.get(appId)
     return job ? { ...job.status, appId } : IDLE(appId)
@@ -146,7 +150,7 @@ export class UpdateManager {
   }
 
   async start(
-    appId: string, mode: UpdateMode, game: AddonId, gameDir: string, entry?: AppEntry
+    appId: string, mode: UpdateMode, game: AddonId, gameDir: string, entry?: AppEntry, beforeClaim?: () => void
   ): Promise<void> {
     if (this.stopping) throw new Error('启动器正在退出')
     let existing = this.jobs.get(appId)
@@ -175,6 +179,9 @@ export class UpdateManager {
     }
     if (actualDirectory && isFileSystemRoot(actualDirectory)) throw new Error('不能更新磁盘根目录')
     const directory = actualDirectory.toLowerCase()
+    // A manual task can arrive while the scheduled task awaits directory resolution.
+    // Recheck before it could join or supersede any running installation.
+    beforeClaim?.()
     while (!this.stopping) {
       const conflict = [...this.activeInstalls.values()].find(run => directoriesOverlap(run.directory, directory))
       if (conflict && (conflict.directory !== directory || conflict.game !== game)) {
@@ -428,18 +435,25 @@ export class UpdateManager {
     const userData = app.getPath('userData')
     const launcherVersion = currentAppVersion()
     const { signal } = controller
-    const progress = (done: number, total: number, fraction?: number): void => {
+    let startBytes = 0
+    const progress = (done: number, total: number, fraction?: number, received?: number): void => {
       if (status.phase === 'downloading') {
         status.downloadedBytes = done
         status.totalBytes = total
+      } else if (total > 0) {
+        status.work = { done, total, unit: status.message === '正在准备更新清单…' ? 'items' : 'bytes' }
       }
+      status.receivedBytes = received ?? receivedHoYoBytes() - startBytes
       status.progress = fraction ?? (total > 0 ? Math.min(1, done / total) : 0)
       this.emitProgress(status)
     }
     const phase = (message: string, next: HoYoPhase, mainProgress?: 0 | 1): void => {
       status.phase = next
       status.mainProgress = mainProgress
+      delete status.work
       status.progress = status.downloadedBytes = status.totalBytes = 0
+      startBytes = receivedHoYoBytes()
+      status.receivedBytes = 0
       status.message = message
       this.emit(status)
     }
@@ -453,8 +467,9 @@ export class UpdateManager {
       }
       if (!context) {
         const hpatchz = app.isPackaged ? join(process.resourcesPath, 'hpatchz.exe') : join(app.getAppPath(), 'resources', 'hpatchz.exe')
+        const patchReader = join(app.isPackaged ? join(__dirname, '..') : join(app.getAppPath(), 'out'), 'native', 'KevinPatch.exe')
         const steps = await prepareHoYoJob(game, gameDir, mode,
-          { userData, launcherVersion, hpatchz, worker: sophonWorkerPath }, signal, { phase, progress })
+          { userData, launcherVersion, hpatchz, patchReader, worker: sophonWorkerPath }, signal, { phase, progress })
         context = { directory, mode, steps }
         this.hoyoContexts.set(game, context)
       }
